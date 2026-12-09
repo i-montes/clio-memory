@@ -1,6 +1,6 @@
 # clio-memory en la nube: una memoria para todos los equipos
 
-Fecha: 2026-12-09 · Estado: borrador para aprobar · Entregas: 1 (subir) y 2 (varios equipos escriben)
+Fecha: 2026-12-09 · Estado: aprobado por Iván el 2026-12-09 · Entregas: 1 (subir) y 2 (varios equipos escriben)
 
 Este documento es el diseño. La entrega 1 está diseñada entera; la entrega 2 está esbozada y tendrá su propio diseño cuando llegue. Si un plan y este documento chocan, manda este documento.
 
@@ -14,11 +14,12 @@ Iván lo pidió el 2026-12-09, con sus palabras:
 - **Legible en D1.** Eligió que Cloudflare guarde las memorias en claro, en D1 (no cifradas, no Postgres).
 - **Se sabe de dónde vino cada memoria:** qué agente y desde qué equipo, «en el caso de que haya una memoria colocada mal».
 - **Una aplicación futura** suya se conectará a esa base.
+- **El proyecto es público.** «No queda en mi base de datos, queda en la base de datos del usuario.» Cada persona que instala clio-memory crea el Worker y el D1 **en su propia cuenta de Cloudflare**; no hay ningún servicio central, ni de Iván ni del proyecto.
 
 ## Metas, no-metas y anti-metas
 
 **Metas de la entrega 1**
-1. Tras un «sí» en `setup`/`update`, la memoria local entera queda en un D1 de la cuenta de Iván, y cada cambio posterior sube solo.
+1. Tras un «sí» en `setup`/`update`, la memoria local entera queda en un D1 de la cuenta de Cloudflare de quien lo instala, y cada cambio posterior sube solo.
 2. Sin internet todo funciona como hoy; lo pendiente sube cuando vuelve la conexión.
 3. La copia de D1 basta para **restaurar** la memoria en una máquina vacía.
 4. En D1 cada memoria se lee con SQL corriente y dice agente, sesión y equipo.
@@ -32,6 +33,7 @@ Iván lo pidió el 2026-12-09, con sus palabras:
 - Que una memoria purgada siga legible en D1.
 - Que la nube permita saltarse las reglas del motor (cuota, detector de secretos, cuarentena).
 - Tener que rehacer el formato o la base de D1 para la entrega 2.
+- Que el binario, el Worker o la documentación lleven algo de una cuenta concreta (un id de cuenta, una URL, un subdominio): todo sale de la sesión de Wrangler de cada persona.
 
 ## Restricciones (lo que hay hoy)
 
@@ -158,7 +160,8 @@ Otras órdenes, todas de la persona: `setup cloud --check` (estado y versión de
 
 - El token son 256 bits; solo viaja por HTTPS y por la entrada estándar de `curl` y `wrangler`.
 - **Límite real:** `cloud.json` tiene la misma protección que `memory.db` y que `temis.json` (0600, del usuario). Un agente con una shell libre como ese usuario ya puede leer y reescribir la memoria local; con el token puede además leer y escribir la copia de la nube, y el Worker no puede repetir las reglas del motor (cuota, detector, cuarentena): solo comprueba forma, orden y `prev_hash`. Los agentes en jaula (Clio) o en sandbox no alcanzan esa carpeta. El seguro de «orden de la persona» evita el accidente, no el ataque.
-- Lo que sí se puede endurecer después sin rehacer nada: leer el token de la bóveda de Clio donde exista (como ya hace Temis por el socket del gateway).
+- El token **no va en la bóveda de Clio** (decidido con Iván): la persona tiene que poder verlo para llevarlo a otro equipo, y `cloud link` se lo muestra a ella en su terminal.
+- **Es público**: el código del Worker lo lee cualquiera, así que su única defensa es el token; nada en él confía en que el cliente sea el nuestro.
 
 ### La aplicación futura
 
@@ -189,6 +192,7 @@ Se diseña cuando exista el segundo equipo. Lo que la entrega 1 ya le deja listo
 - Cómo probar el Worker sin Cloudflare (funciones puras con `node:test` y `node:sqlite`, o miniflare).
 - Los hashes de las tablas pequeñas y el troceo exacto.
 - Los textos de los pasos y de `doctor`.
+- La documentación para cualquier persona (README y `docs/instalador.md`): qué se crea en su cuenta, que cabe en el plan gratis de Cloudflare, qué queda legible y cómo borrarlo.
 - Cómo sacar el `database_id` y la URL de la salida de Wrangler.
 - De dónde sale el azar del token (`/dev/urandom` o una dependencia ya presente).
 
@@ -198,7 +202,7 @@ Se diseña cuando exista el segundo equipo. Lo que la entrega 1 ya le deja listo
 2. `usage` no sube: tras restaurar, el orden por uso empieza de cero.
 3. La purga la aplica el Worker con la misma regla; el equipo no puede reescribir el pasado de la nube por otra vía.
 4. `--remove` no borra nada en Cloudflare: muestra las órdenes.
-5. El token vive en `cloud.json` (0600), como el de Temis; no en la bóveda de Clio. Ver el límite en «Seguridad».
+5. (Confirmada por Iván.) El token vive en `cloud.json` (0600), como el de Temis; no en la bóveda de Clio. Ver el límite en «Seguridad».
 6. La subida tarda hasta 5 s tras una escritura del demonio y hasta 30 min tras una de Clio; `purge` espera la suya.
 7. En la entrega 1 un segundo equipo no puede subir: solo restaurar y tomar el relevo. El equipo que queda atrás sigue escribiendo en local con un aviso.
 8. La pregunta de la nube se hace también bajo `--yes` cuando hay terminal: es la única excepción.

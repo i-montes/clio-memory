@@ -1110,4 +1110,70 @@ mod tests {
         // nothing was kept: the next setup asks again
         assert_eq!(cloud::load(&env.data), Ok(Answer::Unasked));
     }
+
+    use crate::test_fakes as fakes;
+
+    // `update` in a terminal: an older Worker is deployed again with the same token, once; the
+    // version it answered with is noted, so the next run asks nothing and deploys nothing.
+    #[test]
+    fn offer_brings_an_old_worker_up_to_date_once() {
+        let (t, env) = home();
+        let bin = t.path().join("bin");
+        fakes::fake_wrangler(
+            &bin,
+            fakes::WranglerOpts {
+                session: true,
+                database: true,
+                ..fakes::WranglerOpts::default()
+            },
+        );
+        // older until the fake wrangler deployed
+        let b = bin.display();
+        fakes::fake_cloud_curl(
+            &bin,
+            &format!("[ -f '{b}/deployed.jsonc' ] || worker_version=0"),
+        );
+        let cfg = cloud::Config {
+            url: fakes::FAKE_WORKER_URL.into(),
+            token: "ab".repeat(32),
+            device: "portatil".into(),
+        };
+        cloud::save(&env.data, &cfg).expect("cloud.json");
+        let deploys = || {
+            fakes::calls(&bin, "wrangler")
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "deploy"))
+                .count()
+        };
+
+        let mut s = Script::default();
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        assert_eq!(deploys(), 1, "{:?}", s.steps);
+        assert!(s.asked.is_empty(), "{:?}", s.asked);
+        assert_eq!(
+            std::fs::read_to_string(bin.join("secret"))
+                .expect("secret")
+                .trim(),
+            cfg.token
+        );
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Yes(cfg)));
+        assert_eq!(
+            cloud::state(&env.data).worker_version,
+            Some(cloud::WORKER_VERSION)
+        );
+
+        let mut again = Script::default();
+        assert!(cloud_run(&mut again, &env, true, true));
+        assert_eq!(deploys(), 1, "{:?}", again.steps);
+        assert!(
+            again.steps.iter().all(|st| st.what != "Worker"),
+            "{:?}",
+            again.steps
+        );
+        assert!(
+            again.notes.iter().all(|n| !n.contains("Worker")),
+            "{:?}",
+            again.notes
+        );
+    }
 }

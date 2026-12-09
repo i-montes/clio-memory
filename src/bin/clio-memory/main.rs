@@ -10,6 +10,11 @@ mod commands;
 mod output;
 mod palette;
 mod setup_flow;
+/// The integration tests' fake programs (`wrangler`, `curl`), for the flow's own tests.
+#[cfg(test)]
+#[allow(dead_code, clippy::unwrap_used)] // test helpers: panicking is the failure mode
+#[path = "../../../tests/common/fakes.rs"]
+mod test_fakes;
 mod tui;
 mod write;
 
@@ -748,7 +753,8 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // a person at a terminal answers; without one, each question takes its default
+    // The prompts read the keys from /dev/tty whatever stdin is; a piped stdin (`--token-stdin`)
+    // is a script, so then every question takes its default.
     let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let mut screen = setup_flow::Plain { asks };
     let connected = match url {

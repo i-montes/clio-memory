@@ -162,9 +162,14 @@ pub fn login(w: &Wrangler) -> Result<(), String> {
     }
 }
 
-/// The JSON a `--json` command printed (from its first `[`: some print a line before it).
+/// The JSON a `--json` command printed: from the first line that starts with `[` (some print a
+/// line before it, which may hold a `[` of its own).
 fn json_of(out: &str) -> Result<Value, String> {
-    let from = out.find('[').unwrap_or(0);
+    let from = out
+        .match_indices('[')
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || out[..i].ends_with('\n'))
+        .unwrap_or(0);
     serde_json::from_str(&out[from..])
         .map_err(|e| format!("wrangler contestó algo que no se entiende: {e}"))
 }
@@ -265,6 +270,14 @@ mod tests {
             Some("https://clio-memory.ana.workers.dev")
         );
         assert_eq!(worker_url("https://example.com only"), None);
+    }
+
+    #[test]
+    fn the_json_starts_at_a_line_that_opens_with_a_bracket() {
+        let out =
+            "▲ [WARNING] a newer wrangler is out\n[{\"uuid\":\"u\",\"name\":\"clio-memory\"}]\n";
+        assert_eq!(json_of(out).expect("json")[0]["uuid"], "u");
+        assert!(json_of("[WARNING] only words").is_err());
     }
 
     #[test]

@@ -84,6 +84,21 @@ pub fn state(data: &Path) -> State {
         .unwrap_or_default()
 }
 
+/// Notes the version of the Worker that just answered (setup's own `GET /v1/state`): a pass with
+/// nothing to upload never asks, and an old number left here would ask for a redeploy again.
+/// Skipped while a pass holds `cloud.lock`: that pass writes the state itself.
+pub fn note_worker_version(data: &Path, version: u32) -> Result<(), String> {
+    let Some(_lock) = crate::platform::try_lock(&data.join("cloud.lock"))
+        .map_err(|e| format!("cloud.lock: {e}"))?
+    else {
+        return Ok(());
+    };
+    let mut st = state(data);
+    st.worker_version = Some(version);
+    let value = serde_json::to_value(&st).map_err(|e| e.to_string())?;
+    write_private(data, &state_path(data), &value)
+}
+
 /// Operations the cloud does not have yet; 0 when the cloud is off.
 pub fn pending(data: &Path) -> u64 {
     if !matches!(load(data), Ok(Answer::Yes(_))) {

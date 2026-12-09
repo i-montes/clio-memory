@@ -67,7 +67,7 @@ pub fn offer(screen: &mut dyn Screen, env: &Env, terminal: bool) {
         },
         Ok(Answer::Yes(cfg)) => {
             let seen = cloud::state(&env.data).worker_version;
-            let version = seen.or_else(|| version_of(&ask_state(&cfg, 10).ok()?));
+            let version = seen.or_else(|| version_of(&ask_state(&curl_of(env), &cfg, 10).ok()?));
             if version.is_some_and(|v| v < WORKER_VERSION) {
                 screen.note("El Worker de tu nube es de una versión anterior: se despliega el de esta.");
                 let _ = connect(screen, env);
@@ -83,9 +83,14 @@ fn version_of(state: &Value) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
-/// `GET /v1/state` with the real `curl`: the cloud's answer, or why there was none.
-fn ask_state(cfg: &Config, max_time: u32) -> Result<Value, String> {
-    let (status, body) = curl_call(PathBuf::from("curl"), max_time)(cfg, "GET", "/v1/state", None)?;
+/// The `curl` on the machine's `PATH`.
+fn curl_of(env: &Env) -> PathBuf {
+    env.program("curl").unwrap_or_else(|| "curl".into())
+}
+
+/// `GET /v1/state`: the cloud's answer, or why there was none.
+fn ask_state(curl: &Path, cfg: &Config, max_time: u32) -> Result<Value, String> {
+    let (status, body) = curl_call(curl.to_path_buf(), max_time)(cfg, "GET", "/v1/state", None)?;
     match status {
         200 => serde_json::from_str::<Value>(&body)
             .ok()
@@ -129,20 +134,32 @@ fn hostname() -> String {
 /// needs nothing deployed; an existing database is reused; its token and its device stay.
 pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     let data = &env.data;
+    let curl = curl_of(env);
     let saved = match cloud::load(data) {
         Ok(Answer::Yes(cfg)) => Some(cfg),
         Ok(_) => None,
         Err(e) => return fail(screen, "nube", e),
     };
     match &saved {
-        Some(cfg) => {
-            if let Ok(state) = ask_state(cfg, 30)
-                && version_of(&state).is_some_and(|v| v >= WORKER_VERSION)
-            {
+        Some(cfg) => match ask_state(&curl, cfg, 30) {
+            Ok(state) if version_of(&state).is_some_and(|v| v >= WORKER_VERSION) => {
                 step(screen, "Worker", Ok(format!("ya responde en {}", cfg.url)))?;
-                return finish(screen, data, cfg.clone(), &state);
+                return finish(screen, data, &curl, cfg.clone(), &state);
             }
-        }
+            // an older Worker: deployed again below, only in its own account and at its address
+            Ok(_) => {}
+            // not reached, or it refused this device's token: nothing is deployed from here
+            Err(e) => {
+                return fail(
+                    screen,
+                    "nube",
+                    format!(
+                        "no se llegó a la nube de este equipo ({}): {e}; no se desplegó nada",
+                        cfg.url
+                    ),
+                );
+            }
+        },
         None => secrets(screen, data)?,
     }
 
@@ -184,6 +201,18 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             )?;
             id
         }
+        // the database of a cloud already connected is never made anew (in another account)
+        Ok(None) if saved.is_some() => {
+            let url = saved.as_ref().map(|c| c.url.as_str()).unwrap_or_default();
+            return fail(
+                screen,
+                "base",
+                format!(
+                    "la base {} no está en esta cuenta de Cloudflare: la nube de este equipo está en {url}",
+                    wrangler::NAME
+                ),
+            );
+        }
         Ok(None) => match wrangler::create_database(&w) {
             Ok(id) => {
                 step(screen, "base", Ok(format!("{} creada", wrangler::NAME)))?;
@@ -206,9 +235,20 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
         }
         Err(e) => return fail(screen, "Worker", e),
     };
+    if let Some(cfg) = saved.as_ref().filter(|c| c.url != url) {
+        return fail(
+            screen,
+            "Worker",
+            format!(
+                "quedó en {url}, pero la nube de este equipo está en {}: la sesión de Wrangler es de otra cuenta. cloud.json no cambió; `wrangler delete --name {}` quita lo que se desplegó allí",
+                cfg.url,
+                wrangler::NAME
+            ),
+        );
+    }
     let cfg = Config { url, token, device };
-    match ask_state(&cfg, 30) {
-        Ok(state) => finish(screen, data, cfg, &state),
+    match ask_state(&curl, &cfg, 30) {
+        Ok(state) => finish(screen, data, &curl, cfg, &state),
         Err(e) => {
             // kept, so a run again deploys with the same token
             if let Err(e) = cloud::save(data, &cfg) {
@@ -251,8 +291,9 @@ pub fn join(
         }
     };
     let cfg = Config { url, token, device };
-    match ask_state(&cfg, 30) {
-        Ok(state) => finish(screen, &env.data, cfg, &state),
+    let curl = curl_of(env);
+    match ask_state(&curl, &cfg, 30) {
+        Ok(state) => finish(screen, &env.data, &curl, cfg, &state),
         Err(e) => fail(screen, "nube", format!("{e}: no se guardó nada")),
     }
 }
@@ -261,6 +302,7 @@ pub fn join(
 fn finish(
     screen: &mut dyn Screen,
     data: &Path,
+    curl: &Path,
     cfg: Config,
     state: &Value,
 ) -> Result<Config, String> {
@@ -280,12 +322,16 @@ fn finish(
     if let Err(e) = cloud::save(data, &cfg) {
         return fail(screen, "nube", e);
     }
+    // a pass with nothing to upload never asks: what answered now is what the next setup sees
+    if let Some(v) = version_of(state) {
+        let _ = cloud::note_worker_version(data, v);
+    }
     step(
         screen,
         "nube",
         Ok(format!("conectada: {} como «{}»", cfg.url, cfg.device)),
     )?;
-    first_upload(screen, data, &cfg)?;
+    first_upload(screen, data, curl, &cfg)?;
     Ok(cfg)
 }
 
@@ -305,7 +351,12 @@ fn others(screen: &mut dyn Screen, data: &Path, other: &str) -> Result<Config, S
 }
 
 /// Step 7: everything goes up, and the cloud's last operation is compared with this one's.
-fn first_upload(screen: &mut dyn Screen, data: &Path, cfg: &Config) -> Result<(), String> {
+fn first_upload(
+    screen: &mut dyn Screen,
+    data: &Path,
+    curl: &Path,
+    cfg: &Config,
+) -> Result<(), String> {
     const WHAT: &str = "primera subida";
     if !data.join(DB_FILE).exists() {
         step(
@@ -316,13 +367,17 @@ fn first_upload(screen: &mut dyn Screen, data: &Path, cfg: &Config) -> Result<()
         return Ok(());
     }
     screen.note("Subiendo la memoria a la nube…");
-    let ops = match cloud::sync(data, &*curl_call(PathBuf::from("curl"), 60)) {
+    let ops = match cloud::sync(data, &*curl_call(curl.to_path_buf(), 60)) {
         Pass::Uploaded { ops } => ops,
         Pass::Nothing => 0,
+        Pass::Busy => {
+            step(screen, WHAT, Ok("otra pasada ya está subiendo".into()))?;
+            return Ok(());
+        }
         other => return fail(screen, WHAT, said(&other).err().unwrap_or_default()),
     };
     let here = local_last(data);
-    let there = ask_state(cfg, 30).map(|s| s["last_op"].as_i64());
+    let there = ask_state(curl, cfg, 30).map(|s| s["last_op"].as_i64());
     match there {
         Ok(Some(there)) if there == here => step(
             screen,
@@ -440,7 +495,7 @@ fn configured(data: &Path) -> Result<Config, String> {
 /// `setup cloud --check`: whether the Worker answers, and its version.
 pub fn check(data: &Path) -> Result<Vec<String>, String> {
     let cfg = configured(data)?;
-    let state = ask_state(&cfg, 30)?;
+    let state = ask_state(Path::new("curl"), &cfg, 30)?;
     let version = version_of(&state).unwrap_or_default();
     let older = if version < WORKER_VERSION {
         format!(" (este binario trae la v{WORKER_VERSION}: `clio-memory setup cloud` la despliega)")

@@ -55,6 +55,8 @@ agents:
                               input (never an argument), only https is accepted (http only to
                               this machine, or anywhere with --allow-http), and nothing is kept
                               before Temis answered with it
+  setup --pending            the setup's questions never answered, one id per line (today
+                              memory.cloud); asks and writes nothing
   setup cloud [--check | --remove | --url URL --token-stdin [--allow-http]
               | --restore [--allow-http] | --ask]
                               keep the memory also in a Cloudflare Worker with a D1 database in
@@ -236,6 +238,8 @@ pub enum Command {
         /// `--ask`: only the question `setup` asks (for `clio update`), in a terminal and once.
         ask: bool,
     },
+    /// `setup --pending`: the ids of the setup's questions never answered, one per line.
+    SetupPending,
     /// `cloud link`: the link code, to a terminal unless `force`.
     CloudLink {
         force: bool,
@@ -683,6 +687,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                 (["sync"], false) => Command::CloudSync,
                 _ => return usage("cloud link [--force], cloud status or cloud sync"),
             }
+        }
+        "setup" if rest.0.iter().any(|a| a == "--pending") => {
+            rest.switch("--pending");
+            if !rest.0.is_empty() {
+                return usage("setup --pending takes nothing else");
+            }
+            Command::SetupPending
         }
         "setup" => {
             let replace = rest.switch("--replace");

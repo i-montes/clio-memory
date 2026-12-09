@@ -9,6 +9,7 @@ mod cloud_flow;
 mod commands;
 mod output;
 mod palette;
+mod questions;
 mod setup_flow;
 /// The integration tests' fake programs (`wrangler`, `curl`), for the flow's own tests.
 #[cfg(test)]
@@ -184,6 +185,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             cloud(command, commands::data_of(&db))
+        }
+        Ok(args::Parsed::Run(args::Cli {
+            command: args::Command::SetupPending,
+            db,
+            ..
+        })) => {
+            // it only reads, so an agent may count
+            for id in questions::pending(commands::data_of(&db)) {
+                output::line(id);
+            }
+            ExitCode::SUCCESS
         }
         Ok(args::Parsed::Run(args::Cli {
             command: args::Command::Update,

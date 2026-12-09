@@ -747,10 +747,31 @@ fn bad_uses_of_setup_cloud_are_usage_errors() {
         &["cloud"],
         &["cloud", "link", "extra"],
         &["cloud", "status", "--force"],
+        &["setup", "--pending", "--yes"],
+        &["setup", "--pending", "model"],
+        &["setup", "--pending", "--agents", "codex"],
     ] {
         let o = m.run(args);
         assert_eq!(code(&o), 2, "{args:?}: {}", said(&o));
     }
+}
+
+#[test]
+fn setup_pending_lists_the_cloud_until_it_is_answered() {
+    let m = machine();
+    let o = m.run(&["setup", "--pending"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "memory.cloud\n");
+    assert!(!m.data.join("cloud.json").exists());
+    // an agent may count: --pending asks and writes nothing
+    let mut cmd = m.cmd(&["setup", "--pending"]);
+    cmd.env("CLIO_MEMORY_AGENT", "codex");
+    let o = m.run_with(cmd, "");
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "memory.cloud\n");
+    clio_memory::cloud::decline(&m.data).unwrap();
+    let o = m.run(&["setup", "--pending"]);
+    assert_eq!((code(&o), o.stdout.is_empty()), (0, true), "{}", said(&o));
 }
 
 /// This machine's name as `setup cloud` offers it for the device.

@@ -1,0 +1,329 @@
+//! Wrangler, Cloudflare's command line, as `setup cloud` drives it in the person's own account: the
+//! database `clio-memory` and the Worker `clio-memory`. Every call runs in a private folder of its
+//! own (so no Wrangler config of wherever the person stands is read), and the token only ever goes
+//! on `secret put`'s standard input.
+
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+use crate::cloud::{DATABASE_ID_PLACEHOLDER, WORKER_FILES};
+
+/// The name of the database and of the Worker in the person's account.
+pub const NAME: &str = "clio-memory";
+
+/// How Wrangler is run: `wrangler`, or `npx` with `["--yes", "wrangler@4"]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wrangler {
+    pub program: PathBuf,
+    pub prefix: Vec<String>,
+}
+
+/// `wrangler` on the `PATH`, else `npx --yes wrangler@4`; `None` with neither.
+pub fn find_wrangler(path_env: &OsStr) -> Option<Wrangler> {
+    let find = |name: &str| {
+        std::env::split_paths(path_env)
+            .map(|dir| dir.join(name))
+            .find(|p| super::agents::is_executable(p))
+    };
+    if let Some(program) = find("wrangler") {
+        return Some(Wrangler {
+            program,
+            prefix: Vec::new(),
+        });
+    }
+    find("npx").map(|program| Wrangler {
+        program,
+        prefix: vec!["--yes".into(), "wrangler@4".into()],
+    })
+}
+
+/// A private folder (0700) removed on drop; with a database id, the Worker's files in it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(database_id: Option<&str>) -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "clio-memory-cloud-{}-{nanos}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        // not recursive: a folder already there (someone else's) is an error, never reused
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        let scratch = Scratch(dir);
+        if let Some(id) = database_id {
+            for (name, text) in WORKER_FILES {
+                let text = text.replace(DATABASE_ID_PLACEHOLDER, id);
+                let path = scratch.0.join(name);
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Wrangler {
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.prefix).args(args).current_dir(dir);
+        cmd
+    }
+
+    /// Its standard output, or why it failed: its last lines, which say it.
+    fn run(&self, dir: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+        let mut cmd = self.command(dir, args);
+        cmd.stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let what = format!("wrangler {}", args[..args.len().min(2)].join(" "));
+        let mut child = super::retry_busy(|| cmd.spawn())
+            .map_err(|e| format!("{what}: no se pudo correr: {e}"))?;
+        if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+            // one that exits early closes the pipe: its status says why
+            let _ = pipe.write_all(text.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("{what}: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if out.status.success() {
+            return Ok(stdout);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let text = if stderr.trim().is_empty() {
+            stdout.as_str()
+        } else {
+            &stderr
+        };
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let last = lines[lines.len().saturating_sub(3)..].join(" / ");
+        Err(format!(
+            "{what}: {}",
+            last.chars().take(300).collect::<String>()
+        ))
+    }
+
+    /// A fresh empty folder to run in.
+    fn bare(&self, args: &[&str]) -> Result<String, String> {
+        self.run(&Scratch::new(None)?.0, args, None)
+    }
+}
+
+/// `whoami --json` exits 0: there is a session (or `CLOUDFLARE_API_TOKEN`).
+pub fn logged_in(w: &Wrangler) -> bool {
+    Scratch::new(None).is_ok_and(|dir| {
+        w.command(&dir.0, &["whoami", "--json"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// `wrangler login` on the person's terminal: it opens the browser.
+pub fn login(w: &Wrangler) -> Result<(), String> {
+    let dir = Scratch::new(None)?;
+    let status = w
+        .command(&dir.0, &["login"])
+        .status()
+        .map_err(|e| format!("wrangler login: no se pudo correr: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("wrangler login no abrió la sesión ({status})"))
+    }
+}
+
+/// The JSON a `--json` command printed: from the first line that starts with `[` (some print a
+/// line before it, which may hold a `[` of its own).
+fn json_of(out: &str) -> Result<Value, String> {
+    let from = out
+        .match_indices('[')
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || out[..i].ends_with('\n'))
+        .unwrap_or(0);
+    serde_json::from_str(&out[from..])
+        .map_err(|e| format!("wrangler contestó algo que no se entiende: {e}"))
+}
+
+/// The id (`uuid`) of the database `clio-memory` in `d1 list --json`, if there is one.
+pub fn database_id(w: &Wrangler) -> Result<Option<String>, String> {
+    let list = json_of(&w.bare(&["d1", "list", "--json"])?)?;
+    Ok(list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|db| db["name"] == NAME)
+        .and_then(|db| db["uuid"].as_str())
+        .map(str::to_owned))
+}
+
+/// `d1 create clio-memory`; its id, as `d1 list` then says it.
+pub fn create_database(w: &Wrangler) -> Result<String, String> {
+    w.bare(&["d1", "create", NAME])?;
+    database_id(w)?.ok_or_else(|| format!("wrangler d1 create no dejó la base {NAME}"))
+}
+
+/// Where D1's log stands, read before any Wrangler write: whose it is is told by its last operation
+/// (and the writer it names), never by a device's name alone.
+#[derive(Debug, Default, PartialEq)]
+pub struct D1Head {
+    /// The device D1 names as the writer, if any.
+    pub writer: Option<String>,
+    /// Its last operation (0 without one) and that operation's hash (`meta.last_op_hash`).
+    pub last_op: i64,
+    pub last_op_hash: Option<String>,
+}
+
+/// D1's writer and last operation, with a read-only `--command`. A database without the tables yet
+/// has none of them.
+pub fn d1_head(w: &Wrangler, database_id: &str) -> Result<D1Head, String> {
+    let dir = Scratch::new(Some(database_id))?;
+    let sql = "SELECT (SELECT name FROM devices WHERE writer = 1) AS writer, \
+               (SELECT COALESCE(MAX(id), 0) FROM operations) AS last_op, \
+               (SELECT value FROM meta WHERE key = 'last_op_hash') AS last_op_hash";
+    let out = match w.run(
+        &dir.0,
+        &[
+            "d1",
+            "execute",
+            NAME,
+            "--remote",
+            "--json",
+            "--yes",
+            "--command",
+            sql,
+        ],
+        None,
+    ) {
+        Ok(out) => out,
+        Err(e) if e.contains("no such table") => return Ok(D1Head::default()),
+        Err(e) => return Err(e),
+    };
+    let row = &json_of(&out)?[0]["results"][0];
+    let text = |k: &str| row[k].as_str().map(str::to_owned);
+    Ok(D1Head {
+        writer: text("writer"),
+        last_op: row["last_op"]
+            .as_i64()
+            .ok_or("wrangler contestó algo que no se entiende: sin last_op")?,
+        last_op_hash: text("last_op_hash"),
+    })
+}
+
+/// The Worker, deployed with the files of this binary bound to `database_id`: the schema applied
+/// (`CREATE … IF NOT EXISTS`), `deploy`, then the token as the secret `CLIO_TOKEN`. Its address:
+/// the first `https://….workers.dev` `deploy` printed.
+pub fn deploy(w: &Wrangler, database_id: &str, token: &str) -> Result<String, String> {
+    let dir = Scratch::new(Some(database_id))?;
+    w.run(
+        &dir.0,
+        &[
+            "d1",
+            "execute",
+            NAME,
+            "--remote",
+            "--file",
+            "schema.sql",
+            "--yes",
+        ],
+        None,
+    )?;
+    let out = w.run(&dir.0, &["deploy"], None)?;
+    let url =
+        worker_url(&out).ok_or("wrangler deploy no dijo la dirección del Worker (…workers.dev)")?;
+    w.run(&dir.0, &["secret", "put", "CLIO_TOKEN"], Some(token))?;
+    Ok(url)
+}
+
+/// The first `https://<…>.workers.dev` in `out`.
+fn worker_url(out: &str) -> Option<String> {
+    out.split_whitespace()
+        .filter(|w| w.starts_with("https://"))
+        .map(|w| w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .find(|w| w.ends_with(".workers.dev"))
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workers_address_is_the_first_workers_dev() {
+        let out = "Uploaded clio-memory (1.2 sec)\nSee https://developers.cloudflare.com/x\nDeployed clio-memory triggers (0.3 sec)\n  https://clio-memory.ana.workers.dev\n  https://otro.ana.workers.dev\n";
+        assert_eq!(
+            worker_url(out).as_deref(),
+            Some("https://clio-memory.ana.workers.dev")
+        );
+        assert_eq!(
+            worker_url("at https://clio-memory.ana.workers.dev/.").as_deref(),
+            Some("https://clio-memory.ana.workers.dev")
+        );
+        assert_eq!(worker_url("https://example.com only"), None);
+    }
+
+    #[test]
+    fn the_json_starts_at_a_line_that_opens_with_a_bracket() {
+        let out =
+            "▲ [WARNING] a newer wrangler is out\n[{\"uuid\":\"u\",\"name\":\"clio-memory\"}]\n";
+        assert_eq!(json_of(out).expect("json")[0]["uuid"], "u");
+        assert!(json_of("[WARNING] only words").is_err());
+    }
+
+    #[test]
+    fn npx_stands_in_for_wrangler() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = std::env::temp_dir().join(format!("clio-wr-{}", std::process::id()));
+        let (a, b) = (t.join("a"), t.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).expect("dir");
+        }
+        let exe = |p: PathBuf| {
+            std::fs::write(&p, "#!/bin/sh\n").expect("write");
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        let path = std::env::join_paths([&a, &b]).expect("path");
+        assert_eq!(find_wrangler(&path), None);
+        exe(b.join("npx"));
+        let w = find_wrangler(&path).expect("npx");
+        assert_eq!(
+            (w.program, w.prefix),
+            (b.join("npx"), vec!["--yes".into(), "wrangler@4".to_owned()])
+        );
+        exe(b.join("wrangler"));
+        assert_eq!(
+            find_wrangler(&path).expect("wrangler").program,
+            b.join("wrangler")
+        );
+        let _ = std::fs::remove_dir_all(&t);
+    }
+}

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clio_memory::agent::caller::{Caller, caller};
+use clio_memory::cloud::Pass;
 use clio_memory::{
     ActorId, ActorKind, Engine, Error, ImportOpts, JobKind, JobState, OpenMode, Origin, Proposal,
     Quota, RunOpts, Signal, SystemClock,
@@ -36,7 +37,7 @@ pub fn as_person() -> bool {
 pub const PERSONS_ONLY: &str = "esta orden es de la persona: córrela tú en una terminal (o pon CLIO_MEMORY_AS_PERSON=1 si eres tú quien la corre desde un agente)";
 
 /// An accident guard, not a barrier: an agent with a shell can set the variable. `actor` is the
-/// global `--actor`; `main` checks `uninstall --data` and `setup temis` with this same function. `caller` is only
+/// global `--actor`; `main` checks `uninstall --data`, `setup temis` and the cloud's orders with this same function. `caller` is only
 /// run for a guarded command without `as_person` (finding the caller can spawn `ps`).
 pub fn persons_only(
     command: &Command,
@@ -56,6 +57,8 @@ pub fn persons_only(
         Command::Uninstall { data, .. } => *data,
         // it keeps a credential and points the sleep at a server that gets memory text
         Command::SetupTemis { .. } => true,
+        // the cloud keeps the whole memory, and its token reads and writes it
+        Command::SetupCloud { .. } | Command::CloudLink { .. } | Command::CloudStatus => true,
         _ => false,
     };
     if persons && !as_person && caller().agent != "cli" {
@@ -71,6 +74,42 @@ pub fn run(cli: &Cli) -> Result<ExitCode, String> {
         &|| caller(None),
         as_person(),
     )?;
+    let done = apply(cli);
+    // before leaving, what was written goes to the cloud; whatever happens there, the order stands
+    let pass = clio_memory::cloud::sync_default(crate::commands::data_of(&cli.db), 10);
+    if matches!(cli.command, Command::Purge { .. })
+        && done.is_ok()
+        && let Some(said) = purge_in_the_cloud(&pass)
+    {
+        line(&said);
+    }
+    done
+}
+
+/// What `purge` says of its pass; nothing without a cloud.
+fn purge_in_the_cloud(pass: &Pass) -> Option<String> {
+    Some(match pass {
+        Pass::Off => return None,
+        Pass::Nothing | Pass::Uploaded { .. } => "purgada también en la nube".into(),
+        Pass::Offline(_) => "sin conexión: se purgará en la nube al volver".into(),
+        Pass::Busy => "otra subida está en curso; se purgará en la nube en la próxima".into(),
+        Pass::Displaced { writer } => displaced(writer),
+        Pass::Refused(why) => format!(
+            "la nube no aceptó el cambio: {} (clio-memory doctor lo explica)",
+            crate::output::from_cloud(why)
+        ),
+    })
+}
+
+/// The line that says this device's writes no longer reach the cloud.
+pub fn displaced(writer: &str) -> String {
+    format!(
+        "aviso: la nube no recibe lo de este equipo: ahora escribe «{}» (clio-memory doctor lo explica)",
+        crate::output::from_cloud(writer)
+    )
+}
+
+fn apply(cli: &Cli) -> Result<ExitCode, String> {
     let created_new = matches!(cli.command, Command::Import { .. }) && !cli.db.exists();
     // the input is opened before the database so a bad path cannot leave a new empty file behind
     let import_input = match &cli.command {
@@ -233,10 +272,7 @@ pub fn run(cli: &Cli) -> Result<ExitCode, String> {
                 remove_new_database(&cli.db);
             }
             let s = result.map_err(|e| match e {
-                Error::InvalidState => {
-                    "the database already has data: import restores into a new, empty file"
-                        .to_string()
-                }
+                Error::InvalidState => clio_memory::cloud::restore::NOT_EMPTY.to_string(),
                 other => other.to_string(),
             })?;
             line(&format!(

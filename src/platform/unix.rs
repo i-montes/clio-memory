@@ -71,6 +71,18 @@ pub fn try_lock(path: &Path) -> Result<Option<File>> {
     }
 }
 
+/// Takes an exclusive `flock` on `path` (created 0600 if missing), waiting for whoever holds it;
+/// held while the file is open.
+pub fn lock(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

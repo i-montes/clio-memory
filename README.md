@@ -26,7 +26,7 @@ clio-memory es la **memoria propia de un agente**. Guarda lo que vale la pena re
 
 ## Qué sale de esta máquina
 
-- Nada sale, salvo las descargas de `setup` y `update` y, **solo si tú lo configuraste** con `clio-memory setup temis`, el contenido de los recuerdos parecidos que el sueño le pregunta a Temis (ver «El sueño con Temis»), únicamente al servidor que pusiste.
+- Nada sale, salvo las descargas de `setup` y `update` y lo que **tú configuraste**: con `clio-memory setup temis`, el contenido de los recuerdos parecidos que el sueño le pregunta a Temis (ver «El sueño con Temis»), únicamente al servidor que pusiste; con un sí a la nube, la memoria entera, a tu propia cuenta de Cloudflare (ver «La memoria en la nube»).
 - ONNX Runtime trae telemetría de Microsoft: clio-memory la apaga con `ORT_DISABLE_TELEMETRY=1` (el binario se vuelve a ejecutar con la variable puesta) y no carga el runtime sin ella.
 - Un programa que use la biblioteca debe llamar a `clio_memory::private_runtime()` al empezar.
 
@@ -62,6 +62,17 @@ Si configuraste [Temis](docs/motor.md#the-sleep) (`clio-memory setup temis --url
 `setup temis` verifica el servidor antes de guardar (`<datos>/temis.json`, 0600): `--check` lo vuelve a preguntar, `--remove` lo quita, `--allow-http` admite `http` fuera de esta máquina (por defecto solo `https`). `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN` mandan sobre todo; después, si el baúl de Clio está abierto y guarda la llave (`temis`, destino `jev:api.imontes.dev`), el sueño la toma de ahí y no hace falta `temis.json`; si no, el archivo. Como guarda una credencial y manda texto de tu memoria a un servidor, **solo la persona puede correrlo**: un agente no.
 
 Medido el 2026-11-15 con el servicio real sobre los 28 pares de `bench/recall` ([bench/temis/results.md](bench/temis/results.md)): con el umbral en 0,80 se doblan 8 de 12 paráfrasis y 0 de 8 pares que solo se parecen (el mayor queda en 0,36). Su `conflicts_with` no es de fiar (3 falsos en 20 pares sin contradicción), y por eso solo sirve para no doblar. Son pocos pares, escritos por la misma mano: es una primera medida.
+
+## La memoria en la nube
+
+Es opcional. Con un sí a la pregunta de `setup` o `update` (o con `clio-memory setup cloud`), clio-memory crea un Worker y una base D1 **en tu propia cuenta de Cloudflare**, con tu sesión de Wrangler, y sube ahí toda la memoria. No hay ningún servicio del proyecto en medio, y cabe en el plan gratis.
+
+- La memoria de tu equipo sigue siendo la principal. Cada cambio sube solo, poco después; sin internet todo funciona igual y lo pendiente sube al volver la conexión.
+- En D1 todo queda **legible**, sin cifrar, también lo que está en cuarentena. Una purga llega también a la nube, pero el *Time Travel* de D1 guarda lo purgado hasta 30 días (7 en el plan gratis).
+- Con la copia, `clio-memory setup cloud --restore` trae la memoria a una máquina vacía. En esta versión escribe un solo equipo: dos a la vez llega en una versión próxima.
+- `clio-memory doctor` dice si la nube está al día.
+
+Qué se crea, qué queda legible, el límite de la clave, cómo restaurar, desconectar y borrar: [docs/instalador.md](docs/instalador.md#la-nube).
 
 ## Instalar
 
@@ -229,6 +240,8 @@ clio-memory export copia.jsonl
 clio-memory sleep --dry-run --now   # qué haría el sueño ahora, sin cambiar nada
 clio-memory sleep --report    # el informe del último sueño
 clio-memory setup temis --url URL   # que el sueño pregunte a Temis (token por la entrada estándar)
+clio-memory setup cloud       # guarda la memoria también en tu cuenta de Cloudflare
+clio-memory cloud status      # si la nube está conectada y qué falta por subir
 clio-memory doctor           # la salud de la memoria y de cada agente que encuentra
 clio-memory uninstall        # la quita de los agentes (ver «Desinstalar»)
 clio-memory --help            # todo lo demás
@@ -250,7 +263,10 @@ En Clio la memoria tiene además a **Jev**, que es opcional y vive solo en Clio.
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
+node --test 'cloud/*.test.mjs'   # el Worker de la nube
 ```
+
+Las pruebas de punta a punta de la nube corren el Worker con Node (`cloud/dev-server.mjs`, sobre `node:sqlite`, Node 24 o más nuevo). Sin `node` se saltan; con `CLIO_MEMORY_REQUIRE_NODE=1`, como en la CI, fallan.
 
 ## Licencia
 

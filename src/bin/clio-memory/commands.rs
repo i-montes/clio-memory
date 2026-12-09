@@ -313,6 +313,8 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
     let agents = machine.map(agent_report).unwrap_or_default();
     let agents_ok = agents.iter().all(|(_, h, _)| *h != Health::Fail);
     let shadow = machine.and_then(|env| shadowing(env).map(|o| shadowing_note(env, &o)));
+    let (cloud_ok, cloud) = cloud_line(&cli.db, machine.map(|env| env.home.as_path()));
+    let checks_ok = checks_ok && cloud_ok;
     if cli.json {
         let agents: Vec<_> = agents
             .iter()
@@ -340,6 +342,7 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
         if let Err(e) = &daemon {
             out["daemon"] = serde_json::json!({ "ok": false, "detail": e });
         }
+        out["cloud"] = serde_json::json!({ "ok": cloud_ok, "detail": cloud });
         json(&out)?;
     } else {
         match &report {
@@ -372,6 +375,11 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
                 None => "info temis: no configurado (clio-memory setup temis --url URL)".into(),
             },
         );
+        line(&format!(
+            "{} nube: {}",
+            if cloud_ok { "info" } else { "FAIL" },
+            clean(&cloud)
+        ));
         if let Some(note) = &shadow {
             line(&format!("--   {}", clean(note)));
         }
@@ -389,6 +397,72 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
     } else {
         ExitCode::from(1)
     })
+}
+
+/// Where the cloud stands, from `cloud.json` and `cloud-state.json`: it never calls the network.
+/// Only a `cloud.json` that cannot be read is a failure (`false`).
+fn cloud_line(db: &std::path::Path, home: Option<&std::path::Path>) -> (bool, String) {
+    use clio_memory::cloud::{self, Answer, WORKER_VERSION};
+    let data = data_of(db);
+    match cloud::load(data) {
+        Err(e) => return (false, e),
+        Ok(Answer::Yes(_)) => {}
+        Ok(_) => {
+            return (
+                true,
+                "sin conectar (clio-memory setup cloud la conecta)".into(),
+            );
+        }
+    }
+    let st = cloud::state(data);
+    let pending = cloud::pending(data);
+    let mut said = if let Some(writer) = &st.displaced_by {
+        format!(
+            "otro equipo escribe ahora: «{}», y lo de este equipo ya no sube. Para volver a \
+             subir: guarda una copia con `clio-memory export ARCHIVO`, {}. Unir los dos llega en \
+             una versión próxima",
+            crate::output::from_cloud(writer),
+            crate::cloud_flow::start_again(data)
+        )
+    } else if pending > 0 || st.stopped_with.is_some() {
+        let other;
+        let why = match st.last_error.as_deref() {
+            Some("unauthorized") => {
+                "la nube no acepta la clave de este equipo; `clio-memory setup cloud --check` lo \
+                 comprueba"
+            }
+            Some("diverged") => "la historia de la nube no es la de este equipo",
+            Some("protocol") => {
+                "la nube habla otro protocolo: corre clio-memory update en una terminal"
+            }
+            Some(said) => {
+                other = crate::output::from_cloud(said);
+                &other
+            }
+            None => "esperan la próxima pasada",
+        };
+        match pending {
+            0 => format!("la subida está detenida ({why})"),
+            1 => format!("1 cambio sin subir ({why})"),
+            n => format!("{n} cambios sin subir ({why})"),
+        }
+    } else {
+        let now = SystemClock.now();
+        match st.last_ok {
+            Some(at) => format!(
+                "al día (última subida {})",
+                crate::cloud_flow::ago(now - at)
+            ),
+            None => "al día (nada subido todavía)".into(),
+        }
+    };
+    if st.worker_version.is_some_and(|v| v < WORKER_VERSION) {
+        said.push_str(" · el Worker es viejo: corre clio-memory update en una terminal");
+    }
+    if !home.is_some_and(clio_memory::setup::sleep_present) {
+        said.push_str(" · sin timer del sueño: solo sube al usar la memoria");
+    }
+    (true, said)
 }
 
 /// What `doctor` says when the memory's file is not there yet.

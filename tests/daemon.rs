@@ -755,3 +755,95 @@ fn status_says_when_the_daemon_is_older_and_leaves_with_the_next_call() {
     );
     daemon.join().unwrap();
 }
+
+/// A folder linked to the fake cloud, whose daemon finds the fake `curl` (which runs `before`)
+/// first and waits `delay_ms` before a pass.
+/// 2 s a call; the eight small tables of a first pass (one call each) take 2 s together.
+const TWO_SECONDS_A_CALL: &str =
+    r#"case "$config" in *'/v1/tables"'*) sleep 0.25;; *) sleep 2;; esac"#;
+
+fn linked(before: &str, delay_ms: &str) -> (Folder, PathBuf) {
+    let mut f = folder("30");
+    let bin = f.home.join("bin");
+    common::fakes::fake_cloud_curl(&bin, before);
+    common::fakes::link_fake_cloud(&f.data);
+    f.launch.env.extend([
+        // `sh` launches the daemon
+        ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
+        ("CLIO_MEMORY_CLOUD_DELAY_MS".into(), delay_ms.into()),
+    ]);
+    (f, bin)
+}
+
+fn save(f: &Folder, text: &str) -> Value {
+    let call = json!({"op": "call", "client": "claude-code", "session": "s1",
+        "cwd": f.home, "tool": "memory_save", "args": {"text": text, "kind": "semantic"}});
+    request(&f.data, Some(&f.launch), &call).unwrap()
+}
+
+/// Waits up to 20 s for `done`.
+fn eventually(done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn the_daemon_uploads_shortly_after_a_write() {
+    let (f, bin) = linked("", "1000");
+    // two writes inside the delay: one pass, later, carries both
+    for text in ["usa cargo test", "usa cargo build"] {
+        let answer = save(&f, text);
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    assert!(common::fakes::cloud_calls(&bin).is_empty(), "not inline");
+    assert!(eventually(|| !common::fakes::posted_ops(&bin).is_empty()));
+    std::thread::sleep(Duration::from_millis(1500));
+    let posted = common::fakes::posted_ops(&bin);
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(posted[0].contains("cargo test") && posted[0].contains("cargo build"));
+    let gets = common::fakes::cloud_calls(&bin)
+        .iter()
+        .filter(|c| c.contains("/v1/state"))
+        .count();
+    assert_eq!(gets, 1, "one pass");
+}
+
+#[test]
+fn the_daemon_answers_before_it_uploads() {
+    let (f, bin) = linked(TWO_SECONDS_A_CALL, "0");
+    f.status();
+    let start = Instant::now();
+    let answer = save(&f, "usa cargo test");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    // the pass that was running meanwhile
+    assert!(eventually(|| !common::fakes::posted_ops(&bin).is_empty()));
+}
+
+#[test]
+fn a_write_during_a_pass_goes_up_after_it() {
+    // 2 s a call: the first pass runs from 2 s to 8 s and reads the memory at 4 s
+    let (f, bin) = linked(TWO_SECONDS_A_CALL, "2000");
+    save(&f, "usa cargo test");
+    std::thread::sleep(Duration::from_secs(5));
+    // its pass, at 7 s, finds the first one running and tries again at 9 s
+    save(&f, "usa cargo build");
+    assert!(
+        eventually(|| common::fakes::posted_ops(&bin)
+            .iter()
+            .any(|p| p.contains("cargo build"))),
+        "{:?}",
+        common::fakes::cloud_calls(&bin)
+    );
+    assert!(!common::fakes::posted_ops(&bin)[0].contains("cargo build"));
+}

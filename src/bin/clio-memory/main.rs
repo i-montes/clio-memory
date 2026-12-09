@@ -5,10 +5,16 @@
 
 mod agent_cli;
 mod args;
+mod cloud_flow;
 mod commands;
 mod output;
 mod palette;
 mod setup_flow;
+/// The integration tests' fake programs (`wrangler`, `curl`), for the flow's own tests.
+#[cfg(test)]
+#[allow(dead_code, clippy::unwrap_used)] // test helpers: panicking is the failure mode
+#[path = "../../../tests/common/fakes.rs"]
+mod test_fakes;
 mod tui;
 mod write;
 
@@ -52,7 +58,8 @@ fn main() -> ExitCode {
             let terminal = std::io::IsTerminal::is_terminal(&std::io::stderr());
             // In a terminal (and no `--yes`) the TUI; else the plain lines.
             let mut tui;
-            let mut plain = setup_flow::Plain;
+            // with `--yes` in a terminal it asks only the cloud's question
+            let mut plain = setup_flow::Plain { asks: terminal };
             let screen: &mut dyn setup_flow::Screen = if setup_flow::interactive(yes, terminal) {
                 let mode = palette::color_mode(
                     std::env::var("COLORTERM").ok().as_deref(),
@@ -155,6 +162,28 @@ fn main() -> ExitCode {
                     ExitCode::from(code)
                 }
             }
+        }
+        Ok(args::Parsed::Run(args::Cli {
+            command:
+                ref command @ (args::Command::SetupCloud { .. }
+                | args::Command::CloudLink { .. }
+                | args::Command::CloudStatus
+                | args::Command::CloudSync),
+            actor,
+            db,
+            ..
+        })) => {
+            // before anything is read, asked or changed: a refusal leaves everything as it was
+            if let Err(message) = write::persons_only(
+                command,
+                actor.as_deref(),
+                &|| clio_memory::agent::caller::caller(None),
+                write::as_person(),
+            ) {
+                output::error(&format!("error: {message}"));
+                return ExitCode::from(1);
+            }
+            cloud(command, commands::data_of(&db))
         }
         Ok(args::Parsed::Run(args::Cli {
             command: args::Command::Update,
@@ -663,7 +692,7 @@ fn setup_temis(
     };
     // Everything that is a bad use is refused before the token is read or anything is called.
     let url = temis::check_url(url, allow_http).map_err(|e| (2, e))?;
-    let token = read_temis_token().map_err(|e| (1, e))?;
+    let token = read_token("Token de Temis").map_err(|e| (1, e))?;
     if token.chars().count() < 24 {
         return Err((
             2,
@@ -682,10 +711,10 @@ fn setup_temis(
 }
 
 /// The token: typed without echo in a terminal, else the first line of the standard input.
-fn read_temis_token() -> Result<String, String> {
+fn read_token(prompt: &str) -> Result<String, String> {
     use std::io::{BufRead, IsTerminal};
     let token = if std::io::stdin().is_terminal() {
-        cliclack::password("Token de Temis")
+        cliclack::password(prompt)
             .interact()
             .map_err(|e| format!("no se pudo leer el token: {e}"))?
     } else {
@@ -697,6 +726,101 @@ fn read_temis_token() -> Result<String, String> {
         line
     };
     Ok(token.trim().to_owned())
+}
+
+/// `setup cloud` and `cloud …`, once `persons_only` let them through. The guided steps print as
+/// `setup`'s do; any that fails makes the exit code 1 (2 for a bad URL).
+fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
+    use std::io::IsTerminal;
+    let terminal = std::io::stdout().is_terminal();
+    let (url, allow_http, restore) = match command {
+        args::Command::SetupCloud { check: true, .. } => {
+            return done(machine(data).and_then(|env| cloud_flow::check(&env)));
+        }
+        args::Command::SetupCloud { remove: true, .. } => return done(cloud_flow::remove(data)),
+        // `clio update`'s way to the question: asked once, only with a terminal; never fails it
+        args::Command::SetupCloud { ask: true, .. } => {
+            let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            return done(machine(data).map(|env| {
+                cloud_flow::offer(&mut setup_flow::Plain { asks }, &env, asks);
+                vec![]
+            }));
+        }
+        args::Command::CloudLink { force } => {
+            return done(cloud_flow::link(data, terminal, *force));
+        }
+        args::Command::CloudStatus => return done(cloud_flow::status(data)),
+        args::Command::CloudSync => return done(cloud_flow::sync(data)),
+        args::Command::SetupCloud {
+            url,
+            allow_http,
+            restore,
+            ..
+        } => (url.as_deref(), *allow_http, *restore),
+        _ => unreachable!("main only sends the cloud's orders here"),
+    };
+    let env = match machine(data) {
+        Ok(env) => env,
+        Err(message) => {
+            output::error(&format!("error: {message}"));
+            return ExitCode::from(1);
+        }
+    };
+    // The prompts read the keys from /dev/tty whatever stdin is; a piped stdin (`--token-stdin`)
+    // is a script, so then every question takes its default.
+    let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let mut screen = setup_flow::Plain { asks };
+    if restore {
+        let restored = cloud_flow::restore(
+            &mut screen,
+            &env,
+            || read_token("Código de enlace (`clio-memory cloud link` en el otro equipo)"),
+            allow_http,
+        );
+        return match restored {
+            Ok(_) => {
+                output::line(
+                    "Listo: la memoria de la nube está en este equipo. La búsqueda por significado estará lista cuando se recalculen los vectores.",
+                );
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                output::error(&format!("error: {message}"));
+                ExitCode::from(1)
+            }
+        };
+    }
+    let connected = match url {
+        Some(url) => {
+            // a bad URL is refused before the token is read
+            let url = match clio_memory::cloud::check_url(url, allow_http) {
+                Ok(url) => url,
+                Err(message) => {
+                    output::error(&format!("error: {message}"));
+                    return ExitCode::from(2);
+                }
+            };
+            match read_token("Clave de la nube") {
+                Ok(token) => cloud_flow::join(&mut screen, &env, &url, &token, allow_http),
+                Err(e) => Err(e),
+            }
+        }
+        None => cloud_flow::connect(&mut screen, &env),
+    };
+    match connected {
+        Ok(cfg) => {
+            output::line(&format!(
+                "Listo: la memoria sube sola a {}. Para otro equipo, `clio-memory cloud link` da el código.",
+                cfg.url
+            ));
+            ExitCode::SUCCESS
+        }
+        // the step that failed said why; a token that could not be read, not yet
+        Err(message) => {
+            output::error(&format!("error: {message}"));
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// `clio-memory sleep`: one night, or with `--report` the last night's report.

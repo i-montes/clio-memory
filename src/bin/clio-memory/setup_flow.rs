@@ -43,8 +43,8 @@ pub struct SetupArgs {
     pub data: Option<PathBuf>,
 }
 
-/// How the flow shows itself and asks. Every `choose_*` and `confirm` returns `None` when the
-/// person cancelled.
+/// How the flow shows itself and asks. Every `choose_*`, `confirm` and `input` returns `None` when
+/// the person cancelled.
 pub trait Screen {
     fn header(&mut self, version: &str);
     fn machine(&mut self, os: &str, arch: &str);
@@ -60,6 +60,8 @@ pub trait Screen {
         current: ModelChoice,
     ) -> Option<ModelChoice>;
     fn confirm(&mut self, question: &str, default: bool) -> Option<bool>;
+    /// A line of text, `default` when the person just presses enter.
+    fn input(&mut self, question: &str, default: &str) -> Option<String>;
     fn step(&mut self, step: &Step);
     /// A download of `label` starts (`total` bytes, when known): the returned function gets the
     /// bytes so far, many times a second.
@@ -69,9 +71,12 @@ pub trait Screen {
     fn done(&mut self, agents: &[AgentId], failed: bool);
 }
 
-/// One line per event on stdout, nothing drawn or redrawn: for no terminal (a pipe, a log). Asked
-/// anything, it answers what was proposed.
-pub struct Plain;
+/// One line per event on stdout, nothing drawn or redrawn: for no terminal (a pipe, a log), and for
+/// `--yes`. Asked anything, it answers what was proposed, unless `asks`: then `confirm` and
+/// `input` ask on the terminal (with `--yes` the flow asks only the cloud's question).
+pub struct Plain {
+    pub asks: bool,
+}
 
 impl Plain {
     fn line(text: &str) {
@@ -108,8 +113,24 @@ impl Screen for Plain {
         Some(current)
     }
 
-    fn confirm(&mut self, _question: &str, default: bool) -> Option<bool> {
-        Some(default)
+    fn confirm(&mut self, question: &str, default: bool) -> Option<bool> {
+        if !self.asks {
+            return Some(default);
+        }
+        cliclack::confirm(question)
+            .initial_value(default)
+            .interact()
+            .ok()
+    }
+
+    fn input(&mut self, question: &str, default: &str) -> Option<String> {
+        if !self.asks {
+            return Some(default.to_owned());
+        }
+        cliclack::input(question)
+            .default_input(default)
+            .interact()
+            .ok()
     }
 
     fn step(&mut self, step: &Step) {
@@ -509,6 +530,9 @@ pub fn run(screen: &mut dyn Screen, env: &Env, args: SetupArgs) -> ExitCode {
             Err(e) => screen.note(&format!("Ojo: no se pudo detener el demonio: {e}.")),
         }
     }
+    // The cloud's one question (also with `--yes`), or an older Worker brought up to date: last,
+    // and whatever happens there, the exit code is the agents' and the model's.
+    crate::cloud_flow::offer(screen, env, args.terminal);
     // Only the agents that are here: a config left by an uninstalled one opens nothing.
     let here: Vec<AgentId> = connected(env)
         .into_iter()
@@ -696,7 +720,8 @@ mod tests {
 
     #[test]
     fn plain_never_asks_and_proposes_what_it_was_given() {
-        let mut p = Plain;
+        let mut p = Plain { asks: false };
+        assert_eq!(p.input("¿?", "portatil"), Some("portatil".to_owned()));
         assert_eq!(p.confirm("¿?", false), Some(false));
         assert_eq!(p.confirm("¿?", true), Some(true));
         assert_eq!(
@@ -710,6 +735,8 @@ mod tests {
     use clio_memory::setup::agents::Env;
     use clio_memory::setup::plan::connected;
 
+    type Hook = Box<dyn FnMut(&str)>;
+
     /// Answers from a script and keeps what it was shown.
     #[derive(Default)]
     struct Script {
@@ -722,7 +749,10 @@ mod tests {
         answers: Vec<bool>,
         asked: Vec<String>,
         steps: Vec<Step>,
+        notes: Vec<String>,
         done: Option<Vec<AgentId>>,
+        /// Runs at each `confirm`, with its question, before it is answered.
+        on_confirm: Option<Hook>,
     }
 
     impl Screen for Script {
@@ -744,8 +774,14 @@ mod tests {
                 self.asked.len() < self.answers.len(),
                 "unexpected question: {question}"
             );
+            if let Some(hook) = self.on_confirm.as_mut() {
+                hook(question);
+            }
             self.asked.push(question.to_owned());
             Some(self.answers[self.asked.len() - 1])
+        }
+        fn input(&mut self, _: &str, default: &str) -> Option<String> {
+            Some(default.to_owned())
         }
         fn step(&mut self, step: &Step) {
             self.steps.push(step.clone());
@@ -753,7 +789,9 @@ mod tests {
         fn download(&mut self, _: &str, _: Option<u64>) -> Box<dyn Fn(u64) + '_> {
             Box::new(|_| {})
         }
-        fn note(&mut self, _: &str) {}
+        fn note(&mut self, text: &str) {
+            self.notes.push(text.to_owned());
+        }
         fn done(&mut self, agents: &[AgentId], _: bool) {
             self.done = Some(agents.to_vec());
         }
@@ -787,6 +825,8 @@ mod tests {
             bin_dir: None,
             service: &no_service,
         };
+        // the cloud's question was answered: the tests of the agents and the model see no more
+        clio_memory::cloud::decline(&env.data).expect("cloud.json");
         (t, env)
     }
 
@@ -988,5 +1028,549 @@ mod tests {
         assert!(!granite.exists(), "{:?}", s.steps);
         assert!(!t.path().join("curl.log").exists());
         assert!(s.steps.iter().all(|st| st.outcome.is_ok()), "{:?}", s.steps);
+    }
+
+    // ---- the cloud's question ----
+
+    use clio_memory::cloud::{self, Answer};
+
+    /// `run` with no model, `--yes` and a terminal as given; whether it ended well.
+    fn cloud_run(s: &mut Script, env: &Env, yes: bool, terminal: bool) -> bool {
+        let args = SetupArgs {
+            yes,
+            terminal,
+            model: Some(ModelChoice::None),
+            curl: "/nonexistent/curl".into(),
+            ..SetupArgs::default()
+        };
+        format!("{:?}", run(s, env, args)) == format!("{:?}", ExitCode::SUCCESS)
+    }
+
+    /// A home whose cloud was never asked about.
+    fn unasked() -> (tempfile::TempDir, Env<'static>) {
+        let (t, env) = home();
+        std::fs::remove_file(cloud::config_path(&env.data)).expect("cloud.json");
+        (t, env)
+    }
+
+    #[test]
+    fn the_question_is_asked_once_even_with_yes() {
+        let (_t, env) = unasked();
+        let mut s = Script {
+            answers: vec![false],
+            ..Script::default()
+        };
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        assert_eq!(s.asked, [crate::cloud_flow::QUESTION]);
+        assert_eq!(cloud::load(&env.data), Ok(Answer::No));
+        let mut again = Script::default();
+        assert!(cloud_run(&mut again, &env, true, true));
+        assert!(again.asked.is_empty(), "{:?}", again.asked);
+    }
+
+    #[test]
+    fn without_a_terminal_nothing_is_asked() {
+        let (_t, env) = unasked();
+        for yes in [false, true] {
+            let mut s = Script::default();
+            assert!(cloud_run(&mut s, &env, yes, false));
+            assert!(s.asked.is_empty(), "{:?}", s.asked);
+        }
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Unasked));
+    }
+
+    #[test]
+    fn an_unreadable_cloud_json_is_said_and_nothing_is_asked() {
+        let (_t, env) = unasked();
+        std::fs::write(cloud::config_path(&env.data), "{").expect("write");
+        let mut s = Script::default();
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        assert!(s.asked.is_empty(), "{:?}", s.asked);
+        assert!(
+            s.steps
+                .iter()
+                .any(|st| st.what == "nube" && st.outcome.is_err()),
+            "{:?}",
+            s.steps
+        );
+    }
+
+    // The PATH of `home()` has only clio-memory: the cloud's step says how, and setup ends well.
+    #[test]
+    fn without_wrangler_or_npx_it_says_how_and_the_rest_goes_on() {
+        let (_t, env) = unasked();
+        let mut s = Script {
+            answers: vec![true],
+            ..Script::default()
+        };
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        let wrangler = s
+            .steps
+            .iter()
+            .find(|st| st.what == "Wrangler")
+            .expect("the Wrangler step");
+        assert!(
+            wrangler.outcome.as_ref().is_err_and(|e| e.contains("Node")),
+            "{wrangler:?}"
+        );
+        assert!(s.done.is_some());
+        // nothing was kept: the next setup asks again
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Unasked));
+    }
+
+    use crate::test_fakes as fakes;
+
+    // `update` in a terminal: an older Worker is deployed again with the same token, once; the
+    // version it answered with is noted, so the next run asks nothing and deploys nothing.
+    #[test]
+    fn offer_brings_an_old_worker_up_to_date_once() {
+        let (t, env) = home();
+        let bin = t.path().join("bin");
+        fakes::fake_wrangler(
+            &bin,
+            fakes::WranglerOpts {
+                session: true,
+                database: true,
+                // a connected device always is its cloud's writer
+                writer: Some("portatil"),
+                ..fakes::WranglerOpts::default()
+            },
+        );
+        // older until the fake wrangler deployed
+        let b = bin.display();
+        fakes::fake_cloud_curl(
+            &bin,
+            &format!("[ -f '{b}/deployed.jsonc' ] || worker_version=0"),
+        );
+        let cfg = cloud::Config {
+            url: fakes::FAKE_WORKER_URL.into(),
+            token: "ab".repeat(32),
+            device: "portatil".into(),
+        };
+        cloud::save(&env.data, &cfg).expect("cloud.json");
+        let deploys = || {
+            fakes::calls(&bin, "wrangler")
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "deploy"))
+                .count()
+        };
+
+        let mut s = Script::default();
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        assert_eq!(deploys(), 1, "{:?}", s.steps);
+        assert!(s.asked.is_empty(), "{:?}", s.asked);
+        assert_eq!(
+            std::fs::read_to_string(bin.join("secret"))
+                .expect("secret")
+                .trim(),
+            cfg.token
+        );
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Yes(cfg)));
+        assert_eq!(
+            cloud::state(&env.data).worker_version,
+            Some(cloud::WORKER_VERSION)
+        );
+
+        let mut again = Script::default();
+        assert!(cloud_run(&mut again, &env, true, true));
+        assert_eq!(deploys(), 1, "{:?}", again.steps);
+        assert!(
+            again.steps.iter().all(|st| st.what != "Worker"),
+            "{:?}",
+            again.steps
+        );
+        assert!(
+            again.notes.iter().all(|n| !n.contains("Worker")),
+            "{:?}",
+            again.notes
+        );
+    }
+
+    /// Built at run time so no key-shaped literal sits in the repository.
+    fn key() -> String {
+        format!("AKIA{}", "ABCDEFGHIJKLMNOP")
+    }
+
+    /// The device that writes to a dev cloud, named `writer`, with a memory of its own.
+    struct DeviceA {
+        engine: clio_memory::Engine,
+        scope: clio_memory::ScopeId,
+        ana: clio_memory::ActorId,
+        db: PathBuf,
+        cfg: cloud::Config,
+    }
+
+    impl DeviceA {
+        fn new(dir: &Path, dev: &fakes::DevCloud, writer: &str) -> Self {
+            use clio_memory::{ActorKind, Engine, OpenMode, Quota};
+            let db = dir.join("memory.db");
+            let engine = Engine::open(
+                &db,
+                OpenMode::ReadWrite,
+                std::sync::Arc::new(clio_memory::SystemClock),
+            )
+            .expect("engine");
+            let scope = engine.create_scope("main", "es").expect("scope");
+            let ana = engine
+                .register_actor("ana", ActorKind::Person, Quota::default())
+                .expect("actor");
+            let cfg = cloud::Config {
+                url: dev.url.clone(),
+                token: dev.token.clone(),
+                device: writer.into(),
+            };
+            cloud::save(dir, &cfg).expect("cloud.json");
+            DeviceA {
+                engine,
+                scope,
+                ana,
+                db,
+                cfg,
+            }
+        }
+
+        fn note(&self, content: &str, title: Option<&str>) -> clio_memory::MemoryId {
+            self.engine
+                .propose(clio_memory::Proposal {
+                    scope: self.scope,
+                    actor: self.ana,
+                    kind: clio_memory::MemoryType::Semantic,
+                    content: content.into(),
+                    topic_key: None,
+                    origin: clio_memory::Origin::User,
+                    session: None,
+                    episode: None,
+                    source: None,
+                    valid_from: None,
+                    valid_to: None,
+                    title: title.map(str::to_owned),
+                    category: None,
+                })
+                .expect("propose")
+                .memory
+        }
+
+        /// Written before today's detector: `MARCA` becomes a key in every text behind the
+        /// engine's back, then everything goes up.
+        fn plant_and_sync(&self) {
+            let conn = rusqlite::Connection::open(&self.db).expect("sqlite");
+            for sql in [
+                "UPDATE operations SET changes = replace(changes, 'MARCA', ?1), reason = replace(reason, 'MARCA', ?1)",
+                "UPDATE memories SET content = replace(content, 'MARCA', ?1)",
+            ] {
+                conn.execute(sql, [key()]).expect("update");
+            }
+            assert!(matches!(
+                cloud::sync_default(self.db.parent().expect("dir"), 30),
+                cloud::Pass::Uploaded { .. }
+            ));
+        }
+
+        fn dump(&self, table: &str) -> String {
+            let call = cloud::http::curl_call("curl".into(), 30);
+            call(&self.cfg, "GET", &format!("/__dump/{table}"), None)
+                .expect("dump")
+                .1
+        }
+    }
+
+    fn restored_engine(env: &Env) -> clio_memory::Engine {
+        clio_memory::Engine::open(
+            &env.data.join("memory.db"),
+            clio_memory::OpenMode::ReadOnly,
+            std::sync::Arc::new(clio_memory::SystemClock),
+        )
+        .expect("restored")
+    }
+
+    // `setup cloud --restore` saying yes to both questions, on a machine named like the device
+    // that writes: the restored one takes another name, the secret stays out here, and the pass
+    // after the take-over purges it in the cloud too.
+    #[test]
+    fn a_restore_without_the_secrets_takes_over_and_purges_them_up_there() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let writer = cloud::device_name(&crate::cloud_flow::hostname());
+        let a = DeviceA::new(a_dir.path(), &dev, &writer);
+        let clean = a.note("una nota limpia", None);
+        let tainted = a.note(
+            "la clave vieja MARCA del servidor",
+            Some("credencial vieja"),
+        );
+        a.plant_and_sync();
+
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true, true],
+            ..Script::default()
+        };
+        let restored = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        // a long hostname (macOS runners) is shortened before its `-2`
+        assert!(
+            restored.device != writer
+                && restored.device.ends_with("-2")
+                && writer.starts_with(restored.device.trim_end_matches("-2")),
+            "{} beside {writer}",
+            restored.device
+        );
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Yes(restored.clone())));
+        assert_eq!(
+            s.asked,
+            [
+                "1 memoria parece llevar un secreto: ¿restaurar sin ella?".to_owned(),
+                format!("¿Este equipo pasa a ser el que escribe? «{writer}» dejará de subir."),
+            ]
+        );
+        let here = restored_engine(&env);
+        assert!(here.get(tainted).is_err());
+        assert!(here.get(clean).is_ok());
+        assert_eq!(cloud::pending(&env.data), 0, "{:?}", s.steps);
+        let last = s.steps.last().expect("a step");
+        assert!(
+            last.outcome.as_ref().is_ok_and(
+                |l| l.contains("1 purgadas también en la nube") && !l.contains("Cloudflare")
+            ),
+            "{last:?}"
+        );
+        // the old device is displaced, and the cloud keeps no trace of the secret
+        a.note("el viejo sigue escribiendo", None);
+        assert_eq!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Displaced {
+                writer: restored.device.clone()
+            }
+        );
+        for t in ["memories", "operations", "pins", "relations"] {
+            let rows = a.dump(t);
+            assert!(
+                !rows.contains(&key()) && !rows.contains("credencial"),
+                "{t}: {rows}"
+            );
+        }
+    }
+
+    // A secret in the reason of an operation: the memory comes back purged and nothing of it is
+    // in the file here, but a purge never rewrites a reason, so the flow says it stays up there.
+    #[test]
+    fn a_secret_in_a_reason_is_said_to_stay_in_the_cloud() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        let clean = a.note("una nota limpia", None);
+        let gone = a.note("una nota que se olvida", None);
+        a.engine
+            .forget(gone, a.ana, "ya no sirve: MARCA")
+            .expect("forget");
+        a.plant_and_sync();
+
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true, true],
+            ..Script::default()
+        };
+        crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        const STAYS: &str = "1 memoria llevaba el secreto en el motivo de una operación: ese texto sigue en el registro de la nube y solo se borra a mano en Cloudflare (D1)";
+        assert!(s.notes.iter().any(|n| n.contains(STAYS)), "{:?}", s.notes);
+        let last = s.steps.last().expect("a step");
+        assert!(
+            last.outcome
+                .as_ref()
+                .is_ok_and(|l| l.contains(STAYS) && !l.contains("purgadas")),
+            "{last:?}"
+        );
+        let here = restored_engine(&env);
+        assert!(here.get(gone).is_err());
+        assert!(here.get(clean).is_ok());
+        drop(here);
+        let mut bytes = Vec::new();
+        for f in ["memory.db", "memory.db-wal"] {
+            bytes.extend(std::fs::read(env.data.join(f)).unwrap_or_default());
+        }
+        assert!(!String::from_utf8_lossy(&bytes).contains(&key()));
+        // what the flow said: the reason is still in the cloud's log
+        assert!(a.dump("operations").contains(&key()));
+    }
+
+    // The old device writes between the export and the take-over: this one does not take over.
+    #[test]
+    fn a_write_during_the_restore_stops_the_take_over() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let cfg = a.cfg.clone();
+        let a_path = a_dir.path().to_owned();
+        let mut a = Some(a);
+
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true],
+            on_confirm: Some(Box::new(move |q: &str| {
+                if q.contains("pasa a ser el que escribe")
+                    && let Some(a) = a.take()
+                {
+                    a.note("escrita mientras se restaura", None);
+                    assert_eq!(
+                        cloud::sync_default(&a_path, 30),
+                        cloud::Pass::Uploaded { ops: 1 }
+                    );
+                }
+            })),
+            ..Script::default()
+        };
+        let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&cfg)), true)
+            .expect_err("no take-over");
+        assert_eq!(
+            e,
+            format!(
+                "«portatil» escribió mientras restaurabas: este equipo no tomó el relevo; {}",
+                crate::cloud_flow::start_again(&env.data)
+            )
+        );
+        let call = cloud::http::curl_call("curl".into(), 30);
+        let (_, state) = call(&cfg, "GET", "/v1/state", None).expect("state");
+        let state: serde_json::Value = serde_json::from_str(&state).expect("json");
+        assert_eq!(state["writer"], "portatil");
+    }
+
+    // A pass between the restore and the take-over sees the old writer and stops the passes; the
+    // take-over just made this device the writer, so that stop does not outlive it.
+    #[test]
+    fn a_stop_seen_before_the_take_over_does_not_outlive_it() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let (_t, env) = home();
+        let data = env.data.clone();
+        let mut s = Script {
+            answers: vec![true],
+            on_confirm: Some(Box::new(move |q: &str| {
+                if q.contains("pasa a ser el que escribe") {
+                    assert_eq!(
+                        cloud::sync_default(&data, 30),
+                        cloud::Pass::Displaced {
+                            writer: "portatil".into()
+                        }
+                    );
+                }
+            })),
+            ..Script::default()
+        };
+        crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        let last = s.steps.last().expect("a step");
+        assert!(
+            last.outcome.as_ref().is_ok_and(|l| !l.contains("aviso")),
+            "{last:?}"
+        );
+        let st = cloud::state(&env.data);
+        assert_eq!((st.stopped_with, st.displaced_by), (None, None));
+    }
+
+    // The two take-overs that fail without a newer write (no answer to the check, the writer
+    // refused) say the same way back as the others.
+    #[test]
+    fn a_failed_take_over_says_how_to_start_again() {
+        let again = |env: &Env| crate::cloud_flow::start_again(&env.data);
+        // the check gets no answer: the cloud is gone when the question is answered
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let cfg = a.cfg.clone();
+        let mut dev = Some(dev);
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true],
+            on_confirm: Some(Box::new(move |q: &str| {
+                if q.contains("pasa a ser el que escribe") {
+                    dev.take();
+                }
+            })),
+            ..Script::default()
+        };
+        let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&cfg)), true)
+            .expect_err("no take-over");
+        assert!(
+            e.contains("este equipo no tomó el relevo; escribe todavía «portatil»; ")
+                && e.ends_with(&again(&env)),
+            "{e}"
+        );
+
+        // the check answers, `POST /v1/writer` does not: a `curl` that fails only that call
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let (_t, env) = home();
+        let curl = env.path[0].join("curl");
+        std::fs::write(
+            &curl,
+            "#!/bin/sh\nconfig=$(cat)\ncase \"$config\" in *v1/writer*) echo 'curl: (7) Failed to connect' >&2; exit 7;; esac\nprintf '%s' \"$config\" | exec curl \"$@\"\n",
+        )
+        .expect("curl");
+        std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("mode");
+        let mut s = Script {
+            answers: vec![true],
+            ..Script::default()
+        };
+        let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .expect_err("no take-over");
+        assert!(
+            e.contains("la memoria quedó aquí, pero escribe todavía «portatil»; ")
+                && e.ends_with(&again(&env)),
+            "{e}"
+        );
+    }
+
+    // A writer's name of 40 characters: `<name>-2` would be cleaned back to it; the name offered
+    // is shortened, and a name that still cannot differ is refused instead of asked forever.
+    #[test]
+    fn a_device_name_beside_a_long_writer_never_loops() {
+        let long = "a".repeat(40);
+        let mut s = Script::default();
+        assert_eq!(
+            crate::cloud_flow::device_beside(&mut s, &long, long.clone()),
+            Ok(format!("{}-2", "a".repeat(38)))
+        );
+        let taken = format!("{}-2", "a".repeat(38));
+        let mut s = Script::default();
+        let refused = crate::cloud_flow::device_beside(&mut s, &taken, taken.clone());
+        assert!(
+            refused.as_ref().is_err_and(|e| e.contains("otro nombre")),
+            "{refused:?}"
+        );
     }
 }

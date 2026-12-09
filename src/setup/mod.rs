@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use sha2::{Digest, Sha256};
 
 pub mod agents;
+pub mod cloud;
 pub mod config_file;
 pub mod instructions;
 pub mod mcp;
@@ -50,7 +51,7 @@ pub fn update(url: &str) -> Result<(), String> {
     let status = Command::new("sh")
         .args([
             "-c",
-            r#"s=$(curl -fsSL --proto-redir =https --retry 3 "$1") || exit 90; shift; sh -c "$s" sh "$@""#,
+            r#"s=$(curl -q -fsSL --proto-redir =https --retry 3 "$1") || exit 90; shift; sh -c "$s" sh "$@""#,
             "sh",
             url,
             "--yes",
@@ -700,7 +701,7 @@ pub fn install_runtime(
 /// Downloads `url` to `to` with `curl`.
 pub fn curl_get(curl: &Path, url: &str, to: &Path) -> Result<(), String> {
     let ok = Command::new(curl)
-        .args(["-fL", "--retry", "3", "--progress-bar", "-o"])
+        .args(["-q", "-fL", "--retry", "3", "--progress-bar", "-o"])
         .arg(to)
         .arg(url)
         .status()
@@ -743,7 +744,7 @@ pub fn curl_get_watching(
     on_bytes: &dyn Fn(u64),
 ) -> Result<(), String> {
     let mut cmd = Command::new(curl);
-    cmd.args(["-fsSL", "--retry", "3", "-o"])
+    cmd.args(["-q", "-fsSL", "--retry", "3", "-o"])
         .arg(to)
         .arg(url)
         .stdin(Stdio::null())

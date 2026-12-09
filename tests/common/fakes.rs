@@ -154,3 +154,192 @@ esac
         ),
     )
 }
+
+/// A fake `curl` that answers as the cloud's Worker: it appends what it reads on stdin (its
+/// `--config`) to `<dir>/curl.log`, with a `----` line after each call, runs `before` (shell,
+/// e.g. `sleep 2`, `exit 6`, `writer='"otro"'` for another device writing, `worker_version=0`
+/// for an older Worker, `protocol=0` for one of another protocol, or `last_op=9` and
+/// `last_op_hash='"h"'` for a log that far), then answers a `GET` with an empty cloud and anything
+/// else with `{"ok":true}`. Its `PATH` is its own, so
+/// the `PATH` it is found on can be its folder alone.
+pub fn fake_cloud_curl(dir: &Path, before: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let bin = dir.join("curl");
+    std::fs::write(
+        &bin,
+        format!(
+            r#"#!/bin/sh
+PATH=/usr/bin:/bin
+config=$(cat)
+printf '%s\n----\n' "$config" >> '{log}'
+writer=null
+worker_version=1
+protocol=1
+last_op=0
+last_op_hash=null
+{before}
+case "$config" in
+  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":$protocol,\"worker_version\":$worker_version,\"writer\":$writer,\"last_op\":$last_op,\"last_decision\":0,\"last_op_hash\":$last_op_hash,\"tables\":{{}}}}";;
+  *) printf '%s\n200' '{{"ok":true}}';;
+esac
+"#,
+            log = dir.join("curl.log").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// The `--config` of each call the fake `curl` received.
+pub fn cloud_calls(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("curl.log")).unwrap_or_default();
+    text.split_terminator("----\n").map(str::to_owned).collect()
+}
+
+/// The calls that uploaded operations (`POST /v1/ops`).
+pub fn posted_ops(dir: &Path) -> Vec<String> {
+    cloud_calls(dir)
+        .into_iter()
+        .filter(|c| c.contains("/v1/ops\""))
+        .collect()
+}
+
+/// `<data>/cloud.json` linking `data` to a cloud the fake `curl` plays, as the device `portatil`.
+pub fn link_fake_cloud(data: &Path) {
+    clio_memory::cloud::save(
+        data,
+        &clio_memory::cloud::Config {
+            url: "https://nube.test".into(),
+            token: "ab".repeat(32),
+            device: "portatil".into(),
+        },
+    )
+    .unwrap();
+}
+
+/// What the fake `wrangler` finds when it starts. Each is a file in its folder (`session`,
+/// `database`, `deploy-fails`, `writer`), so a test can add or take one away between runs; so is
+/// D1's last operation, `<dir>/last_op` (`<id> <last_op_hash>`; none: an empty log).
+#[derive(Default)]
+pub struct WranglerOpts {
+    /// `whoami` answers (else only after `login`).
+    pub session: bool,
+    /// `d1 list` has the database `clio-memory`.
+    pub database: bool,
+    /// `deploy` fails.
+    pub deploy_fails: bool,
+    /// The device D1's `devices` names as the writer.
+    pub writer: Option<&'static str>,
+}
+
+/// The id of the database the fake `wrangler` lists.
+pub const FAKE_DATABASE_ID: &str = "0f0e0d0c-1111-2222-3333-444455556666";
+/// The Worker's address the fake `wrangler deploy` prints.
+pub const FAKE_WORKER_URL: &str = "https://clio-memory.una-cuenta.workers.dev";
+
+/// A fake `wrangler` (Wrangler 4's commands and answers): it logs its arguments to
+/// `<dir>/wrangler.log` like the other fakes, keeps what `secret put` read on its standard input in
+/// `<dir>/secret`, and the `wrangler.jsonc` it deployed in `<dir>/deployed.jsonc`.
+pub fn fake_wrangler(dir: &Path, opts: WranglerOpts) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let mark = |name: &str, on: bool| {
+        if on {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+    };
+    mark("session", opts.session);
+    mark("database", opts.database);
+    mark("deploy-fails", opts.deploy_fails);
+    if let Some(w) = opts.writer {
+        std::fs::write(dir.join("writer"), w).unwrap();
+    }
+    write_program(
+        dir,
+        "wrangler",
+        &format!(
+            r#"PATH=/usr/bin:/bin
+d='{dir}'
+case "$1 $2" in
+  "whoami --json") [ -f "$d/session" ] || {{ echo "You are not authenticated. Please run wrangler login." >&2; exit 1; }}
+    echo '{{"loggedIn":true}}';;
+  "login "*) touch "$d/session";;
+  "d1 list") if [ -f "$d/database" ]; then echo '[{{"uuid":"{id}","name":"clio-memory"}}]'; else echo '[]'; fi;;
+  "d1 create") touch "$d/database"; echo "Successfully created DB 'clio-memory'";;
+  "d1 execute") case "$*" in
+      *--command*) w=$(cat "$d/writer" 2>/dev/null); n=0; h=null
+        if [ -n "$w" ]; then w="\"$w\""; else w=null; fi
+        if [ -f "$d/last_op" ]; then read -r n h < "$d/last_op"; h="\"$h\""; fi
+        printf '[{{"results":[{{"writer":%s,"last_op":%s,"last_op_hash":%s}}],"success":true}}]' "$w" "$n" "$h";;
+      *) cp schema.sql "$d/schema.applied";;
+    esac;;
+  "deploy ") if [ -f "$d/deploy-fails" ]; then echo "A request to the Cloudflare API failed." >&2; exit 1; fi
+    cp wrangler.jsonc "$d/deployed.jsonc"
+    printf 'Uploaded clio-memory
+Deployed clio-memory triggers
+  {url}
+Current Version ID: 1
+';;
+  "secret put") cat > "$d/secret"; echo "Success! Uploaded secret CLIO_TOKEN";;
+  *) echo "fake wrangler: $*" >&2; exit 2;;
+esac
+"#,
+            dir = dir.display(),
+            id = FAKE_DATABASE_ID,
+            url = FAKE_WORKER_URL,
+        ),
+    )
+}
+
+/// `node cloud/dev-server.mjs` on a free port of this machine, stopped on drop.
+pub struct DevCloud {
+    child: std::process::Child,
+    pub url: String,
+    pub token: String,
+}
+
+impl Drop for DevCloud {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A dev cloud, or `None` with a notice when `node` is missing; with `CLIO_MEMORY_REQUIRE_NODE=1`
+/// a missing `node` fails the test instead.
+pub fn dev_cloud() -> Option<DevCloud> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_node {
+        assert!(
+            std::env::var("CLIO_MEMORY_REQUIRE_NODE").as_deref() != Ok("1"),
+            "CLIO_MEMORY_REQUIRE_NODE=1 and there is no node"
+        );
+        eprintln!("skipped: no node on the PATH to serve cloud/dev-server.mjs");
+        return None;
+    }
+    // built at run time so no token-shaped literal sits in the repository
+    let token = "ef".repeat(32);
+    let mut child = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/cloud/dev-server.mjs"))
+        .env("CLIO_TOKEN", &token)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    // keep reading what it prints, so a later line cannot fail on a closed pipe
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    let url = line
+        .trim()
+        .strip_prefix("listening ")
+        .unwrap_or_else(|| panic!("dev-server said {line:?}"))
+        .to_owned();
+    Some(DevCloud { child, url, token })
+}

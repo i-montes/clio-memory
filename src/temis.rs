@@ -144,13 +144,18 @@ pub fn from_data(data: &Path) -> Option<Temis> {
 
 /// Written whole, 0600, or not at all.
 pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
-    let path = config_path(data);
-    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    crate::agent::memory::private_dir(data)?;
-    let mut text = serde_json::to_string_pretty(
+    write_private(
+        data,
+        &config_path(data),
         &json!({"url": cfg.url, "token": cfg.token, "model": cfg.model}),
     )
-    .map_err(|e| fail(&e))?;
+}
+
+/// `value` as pretty JSON in `path` (in the private folder `data`): written whole, 0600, or not at all.
+pub(crate) fn write_private(data: &Path, path: &Path, value: &Value) -> Result<(), String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    crate::agent::memory::private_dir(data)?;
+    let mut text = serde_json::to_string_pretty(value).map_err(|e| fail(&e))?;
     text.push('\n');
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
@@ -159,7 +164,7 @@ pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
         .and_then(|mut f| {
             f.write_all(text.as_bytes()).map_err(|e| fail(&e))?;
             f.sync_all().map_err(|e| fail(&e))?;
-            std::fs::rename(&tmp, &path).map_err(|e| fail(&e))
+            std::fs::rename(&tmp, path).map_err(|e| fail(&e))
         });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -169,8 +174,11 @@ pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
 
 /// Whether there was a file to remove.
 pub fn remove(data: &Path) -> Result<bool, String> {
-    let path = config_path(data);
-    match std::fs::remove_file(&path) {
+    remove_file(&config_path(data))
+}
+
+pub(crate) fn remove_file(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -180,7 +188,12 @@ pub fn remove(data: &Path) -> Result<bool, String> {
 /// `https`, or `http` to this machine (or anywhere with `allow_http`); the URL without its trailing
 /// slash. Nothing that could change what `curl` reads from its config (quotes, spaces, `@`, `?`).
 pub fn check_url(url: &str, allow_http: bool) -> Result<String, String> {
-    let bad = |why: &str| format!("la URL de Temis no sirve: {why}");
+    check_url_of("Temis", url, allow_http)
+}
+
+/// `check_url` for the server called `who` in its messages.
+pub(crate) fn check_url_of(who: &str, url: &str, allow_http: bool) -> Result<String, String> {
+    let bad = |why: &str| format!("la URL de {who} no sirve: {why}");
     let url = url.trim();
     if url
         .chars()
@@ -218,7 +231,7 @@ pub fn check_url(url: &str, allow_http: bool) -> Result<String, String> {
 pub type Post = dyn Fn(&Config, &str, Option<&str>) -> Result<(u16, String), String> + Send + Sync;
 
 /// A `\` or `"` in a `curl` config value would end or bend it; so would a line break.
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
@@ -261,37 +274,63 @@ pub fn curl_config(cfg: &Config, path: &str, body: Option<&str>) -> String {
 
 /// The real `Post`: `curl --config -` with the config on its standard input.
 pub fn curl_post(curl: PathBuf) -> Box<Post> {
-    Box::new(move |cfg, path, body| {
-        // What curl says on stderr, one short line, without the token (raw or escaped).
-        let scrub = |s: &str| {
-            let line = s.lines().next().unwrap_or("").trim();
-            let line = line.replace(&cfg.token, "…").replace(&esc(&cfg.token), "…");
-            line.chars().take(120).collect::<String>()
-        };
-        let mut cmd = Command::new(&curl);
-        cmd.args(["--config", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = crate::setup::retry_busy(|| cmd.spawn())
-            .map_err(|e| format!("no se pudo ejecutar curl: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // A curl that exits early closes the pipe: its status says why.
-            let _ = stdin.write_all(curl_config(cfg, path, body).as_bytes());
-        }
-        let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-        if !out.status.success() {
-            let said = scrub(&String::from_utf8_lossy(&out.stderr));
-            return Err(format!("curl falló ({}): {said}", out.status));
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let (body, code) = text.rsplit_once('\n').ok_or("curl no devolvió un código")?;
-        let code = code
-            .trim()
-            .parse()
-            .map_err(|_| "curl no devolvió un código")?;
-        Ok((code, body.to_owned()))
-    })
+    Box::new(move |cfg, path, body| run_curl(&curl, &curl_config(cfg, path, body), &cfg.token))
+}
+
+/// The most a call to the cloud or to Temis reads of an answer.
+pub(crate) const MAX_BODY: u64 = 64 * 1024 * 1024;
+
+/// Runs `curl --config -` with `config` on its standard input: (status, body), or a short reason
+/// without `token` (raw or escaped). The config must end with `write-out = "\n%{http_code}"`.
+pub(crate) fn run_curl(curl: &Path, config: &str, token: &str) -> Result<(u16, String), String> {
+    use std::io::Read;
+    // What curl says on stderr, one short line, without the token.
+    let scrub = |s: &str| {
+        let line = s.lines().next().unwrap_or("").trim();
+        let line = line.replace(token, "…").replace(&esc(token), "…");
+        line.chars().take(120).collect::<String>()
+    };
+    let mut cmd = Command::new(curl);
+    // `-q` first: the person's ~/.curlrc is not read (a `trace-ascii` there would write the token)
+    cmd.args(["-q", "--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = crate::setup::retry_busy(|| cmd.spawn())
+        .map_err(|e| format!("no se pudo ejecutar curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A curl that exits early closes the pipe: its status says why.
+        let _ = stdin.write_all(config.as_bytes());
+    }
+    // `max-filesize` stops a body that says its size; this, one that does not
+    let mut body = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(MAX_BODY + 16)
+            .read_to_end(&mut body)
+            .map_err(|e| format!("curl: {e}"))?;
+    }
+    if body.len() as u64 > MAX_BODY {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("la respuesta pasa de {} MB", MAX_BODY >> 20));
+    }
+    let mut stderr = Vec::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_end(&mut stderr);
+    }
+    let status = child.wait().map_err(|e| format!("curl: {e}"))?;
+    if !status.success() {
+        let said = scrub(&String::from_utf8_lossy(&stderr));
+        return Err(format!("curl falló ({status}): {said}"));
+    }
+    let text = String::from_utf8_lossy(&body);
+    let (body, code) = text.rsplit_once('\n').ok_or("curl no devolvió un código")?;
+    let code = code
+        .trim()
+        .parse()
+        .map_err(|_| "curl no devolvió un código")?;
+    Ok((code, body.to_owned()))
 }
 
 pub struct Temis {

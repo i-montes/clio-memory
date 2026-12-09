@@ -1850,3 +1850,81 @@ fn sleep_asks_temis_when_it_is_set() {
         assert!(!text.contains(&token), "{}", f.display());
     }
 }
+
+/// A memory folder with a scope `clio` and the fake cloud linked, beside the fake `curl`'s `bin`;
+/// `write` runs on the file at `at` (real seconds) before the sleep.
+fn linked_night(
+    at: i64,
+    write: impl FnOnce(&Engine, ScopeId, ActorId),
+) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let t = short_dir();
+    let (data, bin) = (t.path().join("data"), t.path().join("bin"));
+    fakes::fake_cloud_curl(&bin, "");
+    std::fs::create_dir_all(&data).unwrap();
+    {
+        let e = Engine::open(
+            &db(&data),
+            OpenMode::ReadWrite,
+            Arc::new(FixedClock::new(at)),
+        )
+        .unwrap();
+        let scope = e.create_scope("clio", "es").unwrap();
+        let agent = e
+            .register_actor("agente", ActorKind::Agent, Quota::default())
+            .unwrap();
+        write(&e, scope, agent);
+    }
+    fakes::link_fake_cloud(&data);
+    (t, data, bin)
+}
+
+fn real_now() -> i64 {
+    SystemClock.now()
+}
+
+#[test]
+fn the_sleep_uploads_even_when_it_skips() {
+    let (_t, data, bin) = linked_night(real_now(), |e, scope, agent| {
+        e.propose(prop(scope, agent, "recién escrito")).unwrap();
+    });
+    let o = clio_in(&data, &bin).arg("sleep").output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("en uso"),
+        "it skipped: {o:?}"
+    );
+    let posted = fakes::posted_ops(&bin);
+    assert!(!posted.is_empty(), "{:?}", fakes::cloud_calls(&bin));
+    assert!(posted[0].contains("recién"), "{}", posted[0]);
+}
+
+#[test]
+fn the_sleep_uploads_its_own_purges() {
+    let (_t, data, bin) = linked_night(real_now() - 40 * DAY, |e, scope, agent| {
+        let id = e
+            .propose(prop(scope, agent, "descartado hace mucho"))
+            .unwrap()
+            .memory;
+        e.forget(id, agent, "ya no vale").unwrap();
+    });
+    let o = clio_in(&data, &bin)
+        .args(["sleep", "--now"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let purged = open(&data, NOW)
+        .operations_after(OpId(0), usize::MAX)
+        .unwrap()
+        .iter()
+        .any(|op| op.kind == OpKind::Purge);
+    assert!(purged, "the sleep purged: {o:?}");
+    let posted = fakes::posted_ops(&bin);
+    assert!(
+        posted.first().is_some_and(|p| !p.contains("Purge")),
+        "{posted:?}"
+    );
+    assert!(
+        posted.last().is_some_and(|p| p.contains("Purge")),
+        "{posted:?}"
+    );
+}

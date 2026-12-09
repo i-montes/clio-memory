@@ -112,10 +112,12 @@ pub fn serve_with(
         }
     }
     // Before the model is let go: whatever still waits for a vector (written by anyone).
-    if let Some(s) = &state.session
-        && let Err(why) = s.finish()
-    {
-        eprintln!("clio-memory mcp: vectores pendientes: {why}");
+    if let Some(s) = &state.session {
+        if let Err(why) = s.finish() {
+            eprintln!("clio-memory mcp: vectores pendientes: {why}");
+        }
+        // served here: no daemon takes what it wrote to the cloud
+        crate::cloud::sync_default(data, 10);
     }
     Ok(())
 }
@@ -145,24 +147,24 @@ pub(crate) fn project_in(
 /// The actor of a client: `mcp:` and its name, lowercased, `[a-z0-9-]` only, at most 40
 /// characters; `mcp:cliente` when nothing is left.
 pub fn actor_of(client: &str) -> String {
-    let mut name = String::new();
-    for c in client.to_lowercase().chars() {
+    match clean_name(client) {
+        n if n.is_empty() => "mcp:cliente".into(),
+        n => format!("mcp:{n}"),
+    }
+}
+
+/// `name` lowercased, `[a-z0-9-]` only (no repeated or edge dashes), at most 40 characters;
+/// empty when nothing is left.
+pub(crate) fn clean_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
         let c = if c.is_ascii_alphanumeric() { c } else { '-' };
-        if !(c == '-' && (name.is_empty() || name.ends_with('-'))) {
-            name.push(c);
+        if !(c == '-' && (out.is_empty() || out.ends_with('-'))) {
+            out.push(c);
         }
     }
-    let name: String = name
-        .trim_end_matches('-')
-        .chars()
-        .take(MAX_CLIENT)
-        .collect();
-    let name = name.trim_end_matches('-');
-    if name.is_empty() {
-        "mcp:cliente".into()
-    } else {
-        format!("mcp:{name}")
-    }
+    let out: String = out.trim_end_matches('-').chars().take(MAX_CLIENT).collect();
+    out.trim_end_matches('-').to_owned()
 }
 
 /// What the daemon did with one tool call.
@@ -212,7 +214,8 @@ pub fn ask_daemon(
 
 /// One tool call from the command line (`clio-memory m`), by `caller`: to the daemon when
 /// `launch` is given, else (or when the daemon cannot be reached) in this process, with a
-/// session for this one call. What the agent should know goes to stderr.
+/// session for this one call. What the agent should know goes to stderr. With whether it was
+/// served in this process (then no daemon takes its writes to the cloud).
 pub fn call_once(
     data: &Path,
     cwd: &Path,
@@ -221,7 +224,7 @@ pub fn call_once(
     caller: &Caller,
     tool: &str,
     args: &Value,
-) -> Result<String, String> {
+) -> (Result<String, String>, bool) {
     const WHO: &str = "clio-memory m";
     // The daemon fixes a session's project at its first call, and one agent session can run
     // `m` in several folders: one daemon session per folder (and so one budget per folder).
@@ -233,9 +236,9 @@ pub fn call_once(
                 if let Some(n) = note {
                     eprintln!("{WHO}: {n}");
                 }
-                return answer;
+                return (answer, false);
             }
-            Asked::TooLong(why) => return Err(why),
+            Asked::TooLong(why) => return (Err(why), false),
             Asked::Failed(why) => eprintln!("{WHO}: sin demonio ({why}): atiendo en este proceso"),
         }
     }
@@ -250,7 +253,7 @@ pub fn call_once(
     if let Err(why) = s.finish() {
         eprintln!("{WHO}: vectores pendientes: {why}");
     }
-    answer
+    (answer, true)
 }
 
 struct State {

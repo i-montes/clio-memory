@@ -2,6 +2,9 @@
 
 pub mod fakes;
 
+#[allow(unused_imports)] // not every test file serves a cloud
+pub use fakes::{DevCloud, dev_cloud};
+
 use std::path::PathBuf;
 
 use clio_memory::*;
@@ -326,4 +329,29 @@ pub fn short_dir() -> TempDir {
         .prefix("cm")
         .tempdir_in("/tmp")
         .unwrap()
+}
+
+/// `clio-memory --db <data>/memory.db`, as the person, with no daemon, only `bin` on the `PATH`
+/// (where a fake `curl` may be), and `home` beside `data` as its home.
+pub fn clio_in(data: &std::path::Path, bin: &std::path::Path) -> std::process::Command {
+    let home = data.parent().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_clio-memory"));
+    cmd.arg("--db")
+        .arg(data.join("memory.db"))
+        .env("HOME", home)
+        .env("PATH", bin)
+        .env("USER", "tester")
+        .env("CLIO_MEMORY_AGENT", "cli")
+        .env("CLIO_MEMORY_NO_DAEMON", "1")
+        .env_remove("CLIO_MEMORY_AS_PERSON")
+        .env_remove("CLIO_MEMORY_CLOUD_DELAY_MS")
+        .env_remove("CLIO_MEMORY_TEMIS_URL")
+        .env_remove("CLIO_MEMORY_TEMIS_TOKEN")
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLIO_PROJECT")
+        .env_remove("XDG_RUNTIME_DIR")
+        .stdin(std::process::Stdio::null());
+    cmd
 }

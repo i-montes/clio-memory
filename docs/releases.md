@@ -17,6 +17,15 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.15.0
+
+La memoria puede guardarse también en la nube de la persona: un Worker con una base D1 en su propia cuenta de Cloudflare.
+
+- **La pregunta, una vez.** `setup`, `update` y `clio update`, en una terminal, preguntan si quieres una copia en tu Cloudflare (por defecto «no»). Con «sí» buscan Wrangler (o `npx`), abren tu sesión, crean la base y el Worker `clio-memory`, guardan la URL y una clave nueva en `<datos>/cloud.json` (0600) y suben toda la memoria. `clio-memory setup cloud` lo hace cuando quieras.
+- **Sube sola.** El demonio, cada orden que escribe y el sueño suben lo que falta; sin red todo sigue local y sube al volver. Las purgas borran el texto también en la nube.
+- **Otro equipo.** `clio-memory cloud link` da el código de enlace; `clio-memory setup cloud --restore` trae la memoria de la nube a un equipo vacío. Escribir desde dos equipos a la vez llega en una versión próxima.
+- **Ver cómo va.** `clio-memory cloud status`, `cloud sync` y una línea «Nube» en `doctor`.
+
 ### v0.14.0
 
 ONNX Runtime vuelve a bajarse, y una sesión ya no tiene topes.

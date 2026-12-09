@@ -35,6 +35,16 @@ pub fn clean(text: &str) -> String {
         .collect()
 }
 
+/// What the cloud said (a device's name, an error, a number), as it may be shown: cleaned and cut
+/// to 64 characters. A Worker is never trusted to answer printable or short.
+pub fn from_cloud(text: &str) -> String {
+    let mut out: String = clean(text).chars().take(64).collect();
+    if text.chars().nth(64).is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// Like `clean`, for fields shown over several lines: newlines and tabs stay.
 pub fn clean_multiline(text: &str) -> String {
     text.chars()

@@ -22,9 +22,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # The cloud's end-to-end tests run the Worker under Node (cloud/dev-server.mjs): here they
+      # fail without it instead of being skipped.
+      CLIO_MEMORY_REQUIRE_NODE: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # The Worker's own tests (node:test over node:sqlite). Node 24 takes a glob, not a folder.
+      - run: node --test 'cloud/*.test.mjs'
       - run: cargo fmt --all --check
       # --all-features builds the engine's telemetry and the vector model too.
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings

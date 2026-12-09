@@ -1308,7 +1308,14 @@ mod tests {
         };
         let restored = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
             .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
-        assert_eq!(restored.device, format!("{writer}-2"));
+        // a long hostname (macOS runners) is shortened before its `-2`
+        assert!(
+            restored.device != writer
+                && restored.device.ends_with("-2")
+                && writer.starts_with(restored.device.trim_end_matches("-2")),
+            "{} beside {writer}",
+            restored.device
+        );
         assert_eq!(cloud::load(&env.data), Ok(Answer::Yes(restored.clone())));
         assert_eq!(
             s.asked,

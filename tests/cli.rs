@@ -2923,3 +2923,138 @@ fn mcp_without_a_daemon_uploads_when_its_input_ends() {
     assert!(child.wait_with_output().unwrap().status.success());
     assert_eq!(fakes::posted_ops(&c.bin).len(), 1);
 }
+
+impl Cloudy {
+    /// `doctor`'s exit code and its line about the cloud.
+    fn doctor_cloud(&self) -> (i32, String) {
+        let o = self.run(&["doctor"]);
+        let said = out(&o)
+            .lines()
+            .find(|l| l.contains(" nube: "))
+            .unwrap_or_else(|| panic!("no cloud line: {}{}", out(&o), err(&o)))
+            .to_owned();
+        (code(&o), said)
+    }
+
+    fn cloud_state(&self, state: serde_json::Value) {
+        std::fs::write(self.data.join("cloud-state.json"), state.to_string()).unwrap();
+    }
+
+    /// The file the sleep's timer is (`setup::sleep_present` looks for it), in the test's home.
+    fn sleep_timer(&self) -> std::path::PathBuf {
+        let home = self.data.parent().unwrap().join("home");
+        if cfg!(target_os = "macos") {
+            home.join("Library/LaunchAgents")
+                .join(format!("{}.plist", clio_memory::setup::SLEEP_LABEL))
+        } else {
+            home.join(".config/systemd/user")
+                .join(format!("{}.service", clio_memory::setup::SLEEP_UNIT))
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+#[test]
+fn doctor_says_where_the_cloud_stands() {
+    let c = cloudy();
+    for text in ["vive en Medellín", "usa cargo test"] {
+        assert!(c.run(&["remember", "main", text]).status.success());
+    }
+    let (_, said) = c.doctor_cloud();
+    assert!(said.starts_with("info nube: sin conectar"), "{said}");
+
+    let timer = c.sleep_timer();
+    std::fs::create_dir_all(timer.parent().unwrap()).unwrap();
+    std::fs::write(&timer, "").unwrap();
+    fakes::link_fake_cloud(&c.data);
+    let version = clio_memory::cloud::WORKER_VERSION;
+    let up_to_date = serde_json::json!({
+        "uploaded_op": 1_000_000, "last_ok": now_secs() - 300, "worker_version": version
+    });
+    c.cloud_state(up_to_date.clone());
+    let (_, said) = c.doctor_cloud();
+    assert_eq!(said, "info nube: al día (última subida hace 5 min)");
+
+    c.cloud_state(serde_json::json!({"last_error": "unauthorized", "worker_version": version}));
+    let pending = clio_memory::cloud::pending(&c.data);
+    assert!(pending > 1);
+    let (_, said) = c.doctor_cloud();
+    assert!(
+        said.starts_with(&format!(
+            "info nube: {pending} cambios sin subir (la nube no acepta la clave de este equipo"
+        )),
+        "{said}"
+    );
+
+    c.cloud_state(serde_json::json!({
+        "displaced_by": "sobremesa", "last_error": "ahora escribe sobremesa", "worker_version": version
+    }));
+    let (_, said) = c.doctor_cloud();
+    assert!(
+        said.starts_with("info nube: otro equipo escribe ahora: «sobremesa»"),
+        "{said}"
+    );
+    for way in [
+        "clio-memory export",
+        "memory.db",
+        "clio-memory setup cloud --restore",
+    ] {
+        assert!(said.contains(way), "{way}: {said}");
+    }
+
+    c.cloud_state(serde_json::json!({"uploaded_op": 1_000_000, "worker_version": version - 1}));
+    let (_, said) = c.doctor_cloud();
+    assert!(
+        said.ends_with(" · el Worker es viejo: corre clio-memory update en una terminal"),
+        "{said}"
+    );
+
+    std::fs::remove_file(&timer).unwrap();
+    c.cloud_state(up_to_date);
+    let (_, said) = c.doctor_cloud();
+    assert_eq!(
+        said,
+        "info nube: al día (última subida hace 5 min) · sin timer del sueño: solo sube al usar la memoria"
+    );
+}
+
+#[test]
+fn doctor_does_not_fail_for_a_cloud_that_is_behind() {
+    let c = cloudy();
+    assert!(
+        c.run(&["remember", "main", "vive en Medellín"])
+            .status
+            .success()
+    );
+    fakes::link_fake_cloud(&c.data);
+    for state in [
+        serde_json::json!({"last_error": "curl: (6) Could not resolve host", "worker_version": 0}),
+        serde_json::json!({"last_error": "diverged", "stopped_with": "x"}),
+        serde_json::json!({"displaced_by": "sobremesa"}),
+    ] {
+        c.cloud_state(state);
+        let (code, said) = c.doctor_cloud();
+        assert_eq!(code, 0, "{said}");
+        assert!(said.starts_with("info nube: "), "{said}");
+    }
+    let j: serde_json::Value = serde_json::from_str(&out(&c.run(&["--json", "doctor"]))).unwrap();
+    assert_eq!(j["ok"], true, "{j}");
+    assert!(
+        j["cloud"]["detail"].as_str().unwrap().contains("sobremesa"),
+        "{j}"
+    );
+
+    // only a cloud.json that cannot be read is a failure
+    let config = clio_memory::cloud::config_path(&c.data);
+    std::fs::write(&config, "no es json").unwrap();
+    let (code, said) = c.doctor_cloud();
+    assert_eq!(code, 1, "{said}");
+    assert!(said.starts_with("FAIL nube: "), "{said}");
+    assert!(!said.contains(&"ab".repeat(32)));
+}

@@ -831,7 +831,7 @@ pub fn status(data: &Path) -> Result<Vec<String>, String> {
 }
 
 /// `hace 12 s`, `hace 5 min`, `hace 3 h`, `hace 2 días`.
-fn ago(secs: i64) -> String {
+pub(crate) fn ago(secs: i64) -> String {
     match secs.max(0) {
         s if s < 60 => format!("hace {s} s"),
         s if s < 3600 => format!("hace {} min", s / 60),

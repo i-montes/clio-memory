@@ -155,6 +155,131 @@ Sin verificar: que cada agente lea de verdad esas carpetas. Las rutas salen de l
 
 Al conectar al menos un agente, también se instala el timer del [sueño](../README.md#el-sueño): en Linux, `~/.config/systemd/user/clio-memory-sleep.service` y `.timer`, activados con `systemctl --user daemon-reload` y `systemctl --user enable --now clio-memory-sleep.timer`; en macOS, `~/Library/LaunchAgents/com.clio-memory.sleep.plist`, cargado con `launchctl`. Si el sueño ya es de un `clio-memory` anterior, se re-apunta a este binario. Si es de otro programa (el de Clio, por ejemplo), se deja como está y el paso lo dice; `clio-memory setup sleep` lo reemplaza. Si el sistema no tiene un administrador de servicios de usuario, ese paso queda en ✖ y lo demás se instala igual.
 
+## La nube
+
+Es opcional. clio-memory puede guardar una copia de tu memoria en **tu propia cuenta de Cloudflare**: un Worker y una base D1 que `setup` crea con tu sesión de Wrangler. No hay ningún servicio del proyecto en medio: la base, su dirección y su clave son tuyas, y nadie más las tiene. La memoria de tu equipo sigue siendo la principal; la nube es una copia que se pone al día sola. Sin internet todo funciona igual, y lo pendiente sube cuando vuelve la conexión.
+
+En esta versión **escribe un solo equipo**. Otro equipo puede traer la memoria de la nube y tomar el relevo, pero dos equipos no pueden escribir a la vez: eso llega en una versión próxima.
+
+### La pregunta
+
+`clio-memory setup` y `clio-memory update`, en una terminal, preguntan una sola vez (por defecto, no):
+
+> ¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días.
+
+Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
+
+### Los pasos
+
+Con un sí, o con `clio-memory setup cloud`, cada paso sale con ✔ o ✖ y su motivo. Si uno falla, volver a correrlo sigue donde quedó.
+
+Antes de tocar la red, si alguna memoria lleva algo que hoy parece una clave o un token, dice cuántas y cuáles y pregunta «¿Subir la memoria igual?» (por defecto, no). Con un no, no se crea nada: purga esas memorias (`clio-memory purge ID`) y vuelve a correrlo.
+
+1. **Wrangler.** Usa `wrangler` del `PATH`; si no está, `npx --yes wrangler@4`. Si no hay ninguno, dice cómo instalar Node.js, y el resto de `setup` sigue.
+2. **Sesión.** `wrangler whoami`. Sin sesión, corre `wrangler login`, que abre el navegador para entrar a tu cuenta. En una máquina sin navegador, pon `CLOUDFLARE_API_TOKEN` (un token de la API de tu cuenta) antes de correrlo.
+3. **Nombre del equipo.** Pregunta cómo se llama esta máquina en la nube. Por defecto, su nombre de red, limpio como las firmas (`a-z`, `0-9`, `-`). Ese nombre queda en cada operación y cada memoria que suba.
+4. **Base.** Crea la base D1 `clio-memory`, o usa la que ya existe, y le aplica su esquema.
+5. **Worker.** Despliega el Worker `clio-memory` desde una carpeta temporal privada y le guarda la clave como secreto. La clave son 32 bytes al azar. Nunca se imprime, y llega a `wrangler` y a `curl` por la entrada estándar.
+6. **Nube.** Guarda `<datos>/cloud.json` y comprueba que el Worker responde.
+7. **Primera subida.** Sube toda la memoria y compara la última operación de la nube con la de este equipo.
+
+Si la base ya guarda la memoria de otro equipo, no se sube nada. Con la memoria de este equipo vacía, el paso dice cómo restaurarla ([abajo](#restaurar-en-una-máquina-vacía)); con memoria propia, se niega.
+
+### Qué se crea en tu cuenta
+
+- Un **Worker** `clio-memory`, en `https://clio-memory.<tu-subdominio>.workers.dev`. Cada petición tiene que traer la clave; sin el secreto puesto, el Worker lo niega todo.
+- Una **base D1** `clio-memory`, con las mismas tablas de la memoria (`memories`, `operations`, `scopes`, `actors`, `decisions`, `pins`, `relations`…). Tiene además `devices` (los equipos y cuál escribe) y `meta` (las versiones). Cada operación y cada memoria dicen qué equipo las subió (`device`), además del agente y la sesión que ya llevaban.
+- El **secreto** `CLIO_TOKEN` del Worker: la clave.
+
+Nada de esto lleva datos de una cuenta concreta: todo sale de tu sesión de Wrangler. **Cabe en el plan gratis** de Workers y D1: una memoria de cientos de recuerdos pesa unos pocos MB, y cada subida son unas pocas peticiones con lo que cambió.
+
+En esta máquina quedan `cloud.json` (la dirección, la clave y el nombre del equipo; 0600, como `memory.db`), `cloud-state.json` (cómo fue la última subida) y `cloud.lock`, en la carpeta de la memoria.
+
+### Qué queda legible
+
+**Todo.** D1 guarda la memoria en claro, sin cifrar: quien entre a tu cuenta de Cloudflare la lee con SQL. Sube el registro entero, también lo que está en cuarentena o espera revisión, porque es la copia. No suben los vectores (se recalculan), la cola de trabajos, la cuota ni el uso.
+
+Una purga también llega a la nube. El Worker borra la fila de la memoria y vacía sus textos en cada operación que la tocó, con la misma regla del motor. Pero D1 tiene *Time Travel*: guarda la historia de la base 30 días (7 en el plan gratis). Lo purgado se puede recuperar desde tu cuenta durante ese plazo.
+
+El motivo de una operación (`purge --reason`, por ejemplo) no se vacía con la purga, ni aquí ni en la nube. No pongas en un motivo lo que quieres borrar: en la nube solo se borra a mano, en D1.
+
+### Cuándo sube
+
+- **El demonio**, 5 s después de contestar una llamada, en un hilo aparte. Nunca retrasa una respuesta.
+- **`clio-memory m` y `mcp` sin demonio, y las órdenes de la persona** (`remember`, `purge`, `promote`…), antes de salir, con 10 s de tope. Si falla, queda anotado y la orden termina bien igual.
+- **`purge`** espera su subida y dice si se purgó también en la nube o si se purgará al volver la conexión.
+- **El sueño**, al empezar (también cuando se salta) y al terminar. Así sube lo que escribió Clio y lo que quedó pendiente sin red, a más tardar en media hora.
+- **`clio-memory cloud sync`**, a mano.
+
+Sin el timer del sueño, solo sube al usar la memoria. `doctor` lo dice.
+
+### Las órdenes
+
+```sh
+clio-memory setup cloud            # conecta la nube (o sigue donde quedó)
+clio-memory setup cloud --check    # si el Worker responde, su versión y qué equipo escribe
+clio-memory setup cloud --remove   # desconecta este equipo; no borra nada en Cloudflare
+clio-memory setup cloud --url URL --token-stdin   # conecta a un Worker que ya existe, sin Wrangler
+clio-memory setup cloud --restore  # trae la memoria de la nube a una máquina vacía
+clio-memory cloud link             # el código de enlace, para llevarlo a otro equipo
+clio-memory cloud status           # conectada o no, última subida, lo pendiente, el último error
+clio-memory cloud sync             # una subida ahora
+```
+
+Todas son órdenes de la persona: un agente recibe un no, salvo en `cloud sync`. `--allow-http` acepta una dirección `http` junto a `--url` o `--restore`; es para pruebas.
+
+### La clave y su límite
+
+`cloud.json` tiene la misma protección que `memory.db`: 0600, de tu usuario. Un agente con una shell libre como tu usuario ya puede leer y reescribir la memoria local. Con la clave puede además leer y escribir la copia de la nube, y el Worker no repite las reglas del motor (cuota, detector de secretos, cuarentena): solo comprueba la forma, el orden y que la historia siga. Los agentes en jaula (Clio) o en un sandbox no alcanzan esa carpeta. Que estas órdenes sean de la persona evita el accidente, no el ataque. El código del Worker es público: su única defensa es la clave.
+
+### El código de enlace
+
+`clio-memory cloud link` muestra en tu terminal una sola cadena con la dirección del Worker y la clave: `<url>#<clave>`. Quien la tenga puede leer y escribir tu memoria en la nube: llévala tú, no la pegues en un chat. Sin terminal no se muestra (`--force` la imprime igual). La clave no va en la bóveda de Clio, porque tienes que poder verla para llevarla a otro equipo.
+
+### Restaurar en una máquina vacía
+
+En el otro equipo, con clio-memory instalado y sin memoria todavía:
+
+```sh
+clio-memory setup cloud --restore
+```
+
+Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea de la entrada estándar), baja la memoria entera y la restaura. No necesita Wrangler. Si este equipo ya tiene memoria, se niega antes de leer el código. Pide un nombre para este equipo, distinto del que escribe en la nube. Los vectores se recalculan después; mientras tanto, la búsqueda es por texto.
+
+**Lo que parece un secreto.** `import` rechaza el archivo entero si algo parece un secreto, y esa regla no se afloja. Si la nube tiene memorias así (guardadas antes del detector de hoy), la restauración las nombra y pregunta si restaurar sin ellas. Por defecto no: cancela sin escribir nada. Sin ellas quiere decir que llegan purgadas, y su purga sube a la nube cuando este equipo pase a escribir. Si el secreto estaba en el motivo de una operación, ese texto sigue en el registro de la nube aunque la memoria se purgue. La restauración lo dice, y solo se borra a mano en D1.
+
+**Tomar el relevo.** Al final pregunta si este equipo pasa a ser el que escribe (por defecto, no).
+
+- Con un sí, este equipo sube desde ahora y el otro deja de subir. Justo antes, vuelve a mirar la nube: si el otro equipo escribió mientras restaurabas, no toma el relevo.
+- Con un no, el otro equipo sigue escribiendo. Este tiene la copia, pero lo suyo no sube.
+
+Si el relevo no se pudo tomar (el otro escribió, o falló la conexión), este equipo queda conectado sin poder subir. La salida es borrar `memory.db` (con sus `-wal` y `-shm`, si están) y restaurar otra vez. El mensaje dice la ruta.
+
+### Cuando otro equipo escribe
+
+Si otro equipo tomó el relevo, el de aquí sigue funcionando en local, pero lo suyo ya no sube. Cada respuesta de escritura de `clio-memory m` lleva un aviso, y `doctor` lo explica. Hoy la única vuelta es esta:
+
+1. guarda lo que solo está aquí: `clio-memory export ARCHIVO`;
+2. borra `memory.db`;
+3. corre `clio-memory setup cloud --restore`.
+
+Lo exportado no se mezcla con lo restaurado: queda como copia. Mezclar llega en una versión próxima.
+
+### Actualizar el Worker
+
+El binario sabe qué versión del Worker trae. Si la desplegada es más vieja, `update` en una terminal la vuelve a desplegar, con la misma clave. Sin terminal, `doctor` lo dice. Antes de desplegar, comprueba que la base de tu cuenta es la de este equipo; si es de otro, no toca nada.
+
+### Desconectar y borrar
+
+`clio-memory setup cloud --remove` desconecta este equipo: borra `cloud.json` y `cloud-state.json`, y la próxima vez `setup` vuelve a preguntar. No borra nada en Cloudflare. Muestra las órdenes que lo hacen, para que las corras tú:
+
+```sh
+wrangler delete --name clio-memory
+wrangler d1 delete clio-memory
+```
+
+Borrar la base no tiene vuelta, salvo lo que guarde el *Time Travel* durante su plazo.
+
 ## `clio-memory doctor`
 
 Después de sus comprobaciones de siempre, `doctor` agrega una línea por cada agente que encuentra en la máquina, con las mismas reglas de detección de la tabla:
@@ -181,7 +306,17 @@ Antes de las líneas de los agentes, si otro `clio-memory` va antes que este en 
 
 Recién instalado, antes de que un agente guarde algo, `memory.db` todavía no existe. Entonces `doctor` no corre las comprobaciones del archivo: dice `--   todavía no hay memoria: se crea la primera vez que un agente la usa`, sigue con las líneas de los agentes y no lo cuenta como fallo.
 
-Si algo está en `FAIL`, `doctor` termina con código 1. `--json` agrega `"agents"`, con `agent`, `ok` y `detail` de cada uno, y `"notes"` con las líneas `--` que no son de un agente (sin memoria todavía, otro `clio-memory` antes en el `PATH`); sin memoria, `"checks"` es `null`. No revisa la línea de instrucciones, que es opcional.
+`doctor` también dice dónde está [la nube](#la-nube), en una línea `info nube:`. La saca de `cloud.json` y `cloud-state.json`: nunca llama a la red.
+
+- `sin conectar`;
+- `al día (última subida hace 5 min)`;
+- `N cambios sin subir (motivo)`, o `la subida está detenida (motivo)` cuando no queda nada pendiente pero la nube dejó de recibir. El motivo es lo último que pasó: sin conexión, la nube no acepta la clave de este equipo, la historia de la nube no es la de este equipo…;
+- `otro equipo escribe ahora: «x»`, con la vuelta ([Cuando otro equipo escribe](#cuando-otro-equipo-escribe));
+- y, detrás de cualquiera, `el Worker es viejo: corre clio-memory update en una terminal` o `sin timer del sueño: solo sube al usar la memoria`.
+
+Ninguna es un fallo. Solo un `cloud.json` que no se puede leer (o que otros usuarios pueden leer) sale como `FAIL nube:`.
+
+Si algo está en `FAIL`, `doctor` termina con código 1. `--json` agrega `"agents"`, con `agent`, `ok` y `detail` de cada uno, `"notes"` con las líneas `--` que no son de un agente (sin memoria todavía, otro `clio-memory` antes en el `PATH`), y `"cloud"`, con `ok` y `detail`; sin memoria, `"checks"` es `null`. No revisa la línea de instrucciones, que es opcional.
 
 ## `clio-memory uninstall`
 
@@ -328,5 +463,7 @@ curl -fsSL https://raw.githubusercontent.com/i-montes/clio-memory/main/install.s
 | `CLIO_MEMORY_AS_PERSON` | con `1`, las órdenes de la persona (`purge`, `promote`, …) corren aunque las lance un agente |
 | `CLIO_MEMORY_NO_DAEMON` | con `1`, no se usa el demonio |
 | `CLIO_MEMORY_DAEMON_TIMEOUT` | gancho de prueba: los segundos que se espera la respuesta del demonio (por defecto 120); pasados, esa llamada se atiende en el proceso del agente |
+| `CLOUDFLARE_API_TOKEN` | `setup cloud`: Wrangler entra a tu cuenta con este token en vez de abrir el navegador |
+| `CLIO_MEMORY_CLOUD_DELAY_MS` | gancho de prueba: cuánto espera el demonio para subir a la nube después de una llamada (por defecto 5000) |
 | `NO_COLOR` | sin colores, en `install.sh` y en la TUI |
 | `SHELL` | `setup --from-installer`: para qué shell es la línea que agrega la carpeta del binario al `PATH` |

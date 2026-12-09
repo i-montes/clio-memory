@@ -35,6 +35,10 @@ pub struct Fetched {
     pub lines: Vec<String>,
     /// The memories that look like they carry a secret today: id, and title or first words.
     pub tainted: Vec<(i64, String)>,
+    /// Those of them flagged through the reason of an operation: a purge leaves that reason in
+    /// the cloud's log (as the engine's does), so it stays there. A decision's reason a purge
+    /// empties, here and in the cloud.
+    pub in_log: Vec<i64>,
     /// The device that writes to the cloud; `None` when nobody wrote yet.
     pub writer: Option<String>,
     /// The last operation that came down: what the cloud has.
@@ -118,8 +122,10 @@ pub fn fetch(cfg: &Config, call: &Call) -> Result<Fetched, String> {
         })
         .max()
         .unwrap_or(0);
+    let (tainted, in_log) = tainted_in(&records);
     Ok(Fetched {
-        tainted: tainted_in(&records),
+        tainted,
+        in_log,
         lines,
         writer: state["writer"].as_str().map(str::to_owned),
         last_op,
@@ -127,18 +133,19 @@ pub fn fetch(cfg: &Config, call: &Call) -> Result<Fetched, String> {
 }
 
 /// The memories `import` would refuse for S-18: a snapshot of theirs, the reason of an operation
-/// that touched them, or the reason of that operation's decision looks like a secret.
-fn tainted_in(records: &[ExportRecord]) -> Vec<(i64, String)> {
+/// that touched them, or the reason of that operation's decision looks like a secret. Also those
+/// of them flagged through an operation's reason.
+fn tainted_in(records: &[ExportRecord]) -> (Vec<(i64, String)>, Vec<i64>) {
     let mut touched: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut latest: HashMap<i64, &MemoryRow> = HashMap::new();
-    let mut found = BTreeSet::new();
+    let (mut found, mut in_log) = (BTreeSet::new(), BTreeSet::new());
     for r in records {
         let ExportRecord::Operation(op) = r else {
             continue;
         };
         let memories = memories_of(op);
         if find_secret(&op.reason) {
-            found.extend(memories.iter().map(|m| m.0));
+            in_log.extend(memories.iter().map(|m| m.0));
         }
         for c in &op.changes {
             if row_has_secret(&c.after) || c.before.as_ref().is_some_and(row_has_secret) {
@@ -155,7 +162,8 @@ fn tainted_in(records: &[ExportRecord]) -> Vec<(i64, String)> {
             found.extend(d.op.and_then(|o| touched.get(&o.0)).into_iter().flatten());
         }
     }
-    found
+    found.extend(&in_log);
+    let named = found
         .into_iter()
         .map(|m| {
             let name = latest
@@ -164,7 +172,8 @@ fn tainted_in(records: &[ExportRecord]) -> Vec<(i64, String)> {
                 .unwrap_or_default();
             (m, name)
         })
-        .collect()
+        .collect();
+    (named, in_log.into_iter().collect())
 }
 
 fn memories_of(op: &Operation) -> Vec<MemoryId> {

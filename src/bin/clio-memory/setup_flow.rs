@@ -735,6 +735,8 @@ mod tests {
     use clio_memory::setup::agents::Env;
     use clio_memory::setup::plan::connected;
 
+    type Hook = Box<dyn FnMut(&str)>;
+
     /// Answers from a script and keeps what it was shown.
     #[derive(Default)]
     struct Script {
@@ -749,6 +751,8 @@ mod tests {
         steps: Vec<Step>,
         notes: Vec<String>,
         done: Option<Vec<AgentId>>,
+        /// Runs at each `confirm`, with its question, before it is answered.
+        on_confirm: Option<Hook>,
     }
 
     impl Screen for Script {
@@ -770,6 +774,9 @@ mod tests {
                 self.asked.len() < self.answers.len(),
                 "unexpected question: {question}"
             );
+            if let Some(hook) = self.on_confirm.as_mut() {
+                hook(question);
+            }
             self.asked.push(question.to_owned());
             Some(self.answers[self.asked.len() - 1])
         }
@@ -1177,36 +1184,58 @@ mod tests {
         );
     }
 
-    // `setup cloud --restore` saying yes to both questions, on a machine named like the device
-    // that writes: the restored one takes another name, the secret stays out here, and the pass
-    // after the take-over purges it in the cloud too.
-    #[test]
-    fn a_restore_without_the_secrets_takes_over_and_purges_them_up_there() {
-        use clio_memory::{ActorKind, Engine, MemoryType, OpenMode, Origin, Proposal, Quota};
-        let Some(dev) = fakes::dev_cloud() else {
-            return;
-        };
-        let a = tempfile::tempdir().expect("temp dir");
-        let db = a.path().join("memory.db");
-        let engine = Engine::open(
-            &db,
-            OpenMode::ReadWrite,
-            std::sync::Arc::new(clio_memory::SystemClock),
-        )
-        .expect("engine");
-        let scope = engine.create_scope("main", "es").expect("scope");
-        let ana = engine
-            .register_actor("ana", ActorKind::Person, Quota::default())
-            .expect("actor");
-        let note = |content: &str, title: Option<&str>| {
-            engine
-                .propose(Proposal {
-                    scope,
-                    actor: ana,
-                    kind: MemoryType::Semantic,
+    /// Built at run time so no key-shaped literal sits in the repository.
+    fn key() -> String {
+        format!("AKIA{}", "ABCDEFGHIJKLMNOP")
+    }
+
+    /// The device that writes to a dev cloud, named `writer`, with a memory of its own.
+    struct DeviceA {
+        engine: clio_memory::Engine,
+        scope: clio_memory::ScopeId,
+        ana: clio_memory::ActorId,
+        db: PathBuf,
+        cfg: cloud::Config,
+    }
+
+    impl DeviceA {
+        fn new(dir: &Path, dev: &fakes::DevCloud, writer: &str) -> Self {
+            use clio_memory::{ActorKind, Engine, OpenMode, Quota};
+            let db = dir.join("memory.db");
+            let engine = Engine::open(
+                &db,
+                OpenMode::ReadWrite,
+                std::sync::Arc::new(clio_memory::SystemClock),
+            )
+            .expect("engine");
+            let scope = engine.create_scope("main", "es").expect("scope");
+            let ana = engine
+                .register_actor("ana", ActorKind::Person, Quota::default())
+                .expect("actor");
+            let cfg = cloud::Config {
+                url: dev.url.clone(),
+                token: dev.token.clone(),
+                device: writer.into(),
+            };
+            cloud::save(dir, &cfg).expect("cloud.json");
+            DeviceA {
+                engine,
+                scope,
+                ana,
+                db,
+                cfg,
+            }
+        }
+
+        fn note(&self, content: &str, title: Option<&str>) -> clio_memory::MemoryId {
+            self.engine
+                .propose(clio_memory::Proposal {
+                    scope: self.scope,
+                    actor: self.ana,
+                    kind: clio_memory::MemoryType::Semantic,
                     content: content.into(),
                     topic_key: None,
-                    origin: Origin::User,
+                    origin: clio_memory::Origin::User,
                     session: None,
                     episode: None,
                     source: None,
@@ -1217,39 +1246,65 @@ mod tests {
                 })
                 .expect("propose")
                 .memory
+        }
+
+        /// Written before today's detector: `MARCA` becomes a key in every text behind the
+        /// engine's back, then everything goes up.
+        fn plant_and_sync(&self) {
+            let conn = rusqlite::Connection::open(&self.db).expect("sqlite");
+            for sql in [
+                "UPDATE operations SET changes = replace(changes, 'MARCA', ?1), reason = replace(reason, 'MARCA', ?1)",
+                "UPDATE memories SET content = replace(content, 'MARCA', ?1)",
+            ] {
+                conn.execute(sql, [key()]).expect("update");
+            }
+            assert!(matches!(
+                cloud::sync_default(self.db.parent().expect("dir"), 30),
+                cloud::Pass::Uploaded { .. }
+            ));
+        }
+
+        fn dump(&self, table: &str) -> String {
+            let call = cloud::http::curl_call("curl".into(), 30);
+            call(&self.cfg, "GET", &format!("/__dump/{table}"), None)
+                .expect("dump")
+                .1
+        }
+    }
+
+    fn restored_engine(env: &Env) -> clio_memory::Engine {
+        clio_memory::Engine::open(
+            &env.data.join("memory.db"),
+            clio_memory::OpenMode::ReadOnly,
+            std::sync::Arc::new(clio_memory::SystemClock),
+        )
+        .expect("restored")
+    }
+
+    // `setup cloud --restore` saying yes to both questions, on a machine named like the device
+    // that writes: the restored one takes another name, the secret stays out here, and the pass
+    // after the take-over purges it in the cloud too.
+    #[test]
+    fn a_restore_without_the_secrets_takes_over_and_purges_them_up_there() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
         };
-        let clean = note("una nota limpia", None);
-        let tainted = note(
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let writer = cloud::device_name(&crate::cloud_flow::hostname());
+        let a = DeviceA::new(a_dir.path(), &dev, &writer);
+        let clean = a.note("una nota limpia", None);
+        let tainted = a.note(
             "la clave vieja MARCA del servidor",
             Some("credencial vieja"),
         );
-        // written before today's detector
-        let key = format!("AKIA{}", "ABCDEFGHIJKLMNOP");
-        let conn = rusqlite::Connection::open(&db).expect("sqlite");
-        for sql in [
-            "UPDATE operations SET changes = replace(changes, 'MARCA', ?1)",
-            "UPDATE memories SET content = replace(content, 'MARCA', ?1)",
-        ] {
-            conn.execute(sql, [&key]).expect("update");
-        }
-        let writer = cloud::device_name(&crate::cloud_flow::hostname());
-        let cfg = cloud::Config {
-            url: dev.url.clone(),
-            token: dev.token.clone(),
-            device: writer.clone(),
-        };
-        cloud::save(a.path(), &cfg).expect("cloud.json");
-        assert!(matches!(
-            cloud::sync_default(a.path(), 30),
-            cloud::Pass::Uploaded { .. }
-        ));
+        a.plant_and_sync();
 
         let (_t, env) = home();
         let mut s = Script {
             answers: vec![true, true],
             ..Script::default()
         };
-        let restored = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&cfg)), true)
+        let restored = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
             .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
         assert_eq!(restored.device, format!("{writer}-2"));
         assert_eq!(cloud::load(&env.data), Ok(Answer::Yes(restored.clone())));
@@ -1260,30 +1315,142 @@ mod tests {
                 format!("¿Este equipo pasa a ser el que escribe? «{writer}» dejará de subir."),
             ]
         );
-        let here = Engine::open(
-            &env.data.join("memory.db"),
-            OpenMode::ReadOnly,
-            std::sync::Arc::new(clio_memory::SystemClock),
-        )
-        .expect("restored");
+        let here = restored_engine(&env);
         assert!(here.get(tainted).is_err());
         assert!(here.get(clean).is_ok());
         assert_eq!(cloud::pending(&env.data), 0, "{:?}", s.steps);
+        let last = s.steps.last().expect("a step");
+        assert!(
+            last.outcome.as_ref().is_ok_and(
+                |l| l.contains("1 purgadas también en la nube") && !l.contains("Cloudflare")
+            ),
+            "{last:?}"
+        );
         // the old device is displaced, and the cloud keeps no trace of the secret
-        note("el viejo sigue escribiendo", None);
+        a.note("el viejo sigue escribiendo", None);
         assert_eq!(
-            cloud::sync_default(a.path(), 30),
+            cloud::sync_default(a_dir.path(), 30),
             cloud::Pass::Displaced {
                 writer: restored.device.clone()
             }
         );
-        let call = cloud::http::curl_call("curl".into(), 30);
         for t in ["memories", "operations", "pins", "relations"] {
-            let (_, rows) = call(&cfg, "GET", &format!("/__dump/{t}"), None).expect("dump");
+            let rows = a.dump(t);
             assert!(
-                !rows.contains(&key) && !rows.contains("credencial"),
+                !rows.contains(&key()) && !rows.contains("credencial"),
                 "{t}: {rows}"
             );
         }
+    }
+
+    // A secret in the reason of an operation: the memory comes back purged and nothing of it is
+    // in the file here, but a purge never rewrites a reason, so the flow says it stays up there.
+    #[test]
+    fn a_secret_in_a_reason_is_said_to_stay_in_the_cloud() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        let clean = a.note("una nota limpia", None);
+        let gone = a.note("una nota que se olvida", None);
+        a.engine
+            .forget(gone, a.ana, "ya no sirve: MARCA")
+            .expect("forget");
+        a.plant_and_sync();
+
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true, true],
+            ..Script::default()
+        };
+        crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        const STAYS: &str = "1 memoria llevaba el secreto en el motivo de una operación: ese texto sigue en el registro de la nube y solo se borra a mano en Cloudflare (D1)";
+        assert!(s.notes.iter().any(|n| n.contains(STAYS)), "{:?}", s.notes);
+        let last = s.steps.last().expect("a step");
+        assert!(
+            last.outcome
+                .as_ref()
+                .is_ok_and(|l| l.contains(STAYS) && !l.contains("purgadas")),
+            "{last:?}"
+        );
+        let here = restored_engine(&env);
+        assert!(here.get(gone).is_err());
+        assert!(here.get(clean).is_ok());
+        drop(here);
+        let mut bytes = Vec::new();
+        for f in ["memory.db", "memory.db-wal"] {
+            bytes.extend(std::fs::read(env.data.join(f)).unwrap_or_default());
+        }
+        assert!(!String::from_utf8_lossy(&bytes).contains(&key()));
+        // what the flow said: the reason is still in the cloud's log
+        assert!(a.dump("operations").contains(&key()));
+    }
+
+    // The old device writes between the export and the take-over: this one does not take over.
+    #[test]
+    fn a_write_during_the_restore_stops_the_take_over() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let cfg = a.cfg.clone();
+        let a_path = a_dir.path().to_owned();
+        let mut a = Some(a);
+
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true],
+            on_confirm: Some(Box::new(move |q: &str| {
+                if q.contains("pasa a ser el que escribe")
+                    && let Some(a) = a.take()
+                {
+                    a.note("escrita mientras se restaura", None);
+                    assert_eq!(
+                        cloud::sync_default(&a_path, 30),
+                        cloud::Pass::Uploaded { ops: 1 }
+                    );
+                }
+            })),
+            ..Script::default()
+        };
+        let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&cfg)), true)
+            .expect_err("no take-over");
+        assert!(
+            e.starts_with(
+                "«portatil» escribió mientras restaurabas: este equipo no tomó el relevo; borra "
+            ) && e.ends_with("memory.db y vuelve a restaurar"),
+            "{e}"
+        );
+        let call = cloud::http::curl_call("curl".into(), 30);
+        let (_, state) = call(&cfg, "GET", "/v1/state", None).expect("state");
+        let state: serde_json::Value = serde_json::from_str(&state).expect("json");
+        assert_eq!(state["writer"], "portatil");
+    }
+
+    // A writer's name of 40 characters: `<name>-2` would be cleaned back to it; the name offered
+    // is shortened, and a name that still cannot differ is refused instead of asked forever.
+    #[test]
+    fn a_device_name_beside_a_long_writer_never_loops() {
+        let long = "a".repeat(40);
+        let mut s = Script::default();
+        assert_eq!(
+            crate::cloud_flow::device_beside(&mut s, &long, long.clone()),
+            Ok(format!("{}-2", "a".repeat(38)))
+        );
+        let taken = format!("{}-2", "a".repeat(38));
+        let mut s = Script::default();
+        let refused = crate::cloud_flow::device_beside(&mut s, &taken, taken.clone());
+        assert!(
+            refused.as_ref().is_err_and(|e| e.contains("otro nombre")),
+            "{refused:?}"
+        );
     }
 }

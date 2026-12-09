@@ -525,27 +525,24 @@ pub fn restore(
             "la nube está vacía: no hay nada que restaurar (`clio-memory setup cloud --url URL --token-stdin` conecta este equipo)",
         );
     };
+    // the cloud's own word: shown, never trusted to be printable
+    let shown = crate::output::clean(&writer);
     step(
         screen,
         "nube",
         Ok(format!(
-            "la memoria de «{writer}», hasta la operación {}",
+            "la memoria de «{shown}», hasta la operación {}",
             fetched.last_op
         )),
     )?;
-    // two devices with one name could not be told apart in the cloud
-    let mut default = cloud::device_name(&hostname());
-    cfg.device = loop {
-        let name = ask_device(screen, &default)?;
-        if name != writer {
-            break name;
-        }
-        screen.note(&format!(
-            "«{writer}» es el equipo que ya escribe en esta nube: este necesita otro nombre."
-        ));
-        default = format!("{name}-2");
-    };
+    cfg.device = device_beside(screen, &writer, cloud::device_name(&hostname()))?;
     let left_out = fetched.tainted.len();
+    let in_log: Vec<(i64, String)> = fetched
+        .tainted
+        .iter()
+        .filter(|(m, _)| fetched.in_log.contains(m))
+        .cloned()
+        .collect();
     if left_out > 0 {
         let (head, question) = match left_out {
             1 => (
@@ -557,7 +554,15 @@ pub fn restore(
                 "¿restaurar sin ellas?",
             ),
         };
-        screen.note(&format!("{head}:\n{}", listed(&fetched.tainted)));
+        let mut note = format!("{head}:\n{}", listed(&fetched.tainted));
+        if !in_log.is_empty() {
+            note.push_str(&format!(
+                "\n{}:\n{}",
+                stays_in_the_cloud(in_log.len()),
+                listed(&in_log)
+            ));
+        }
+        screen.note(&note);
         if screen.confirm(&format!("{head}: {question}"), false) != Some(true) {
             return fail(
                 screen,
@@ -581,44 +586,128 @@ pub fn restore(
             s.operations, s.decisions, s.scopes
         )),
     )?;
+    let again = format!(
+        "borra {} y vuelve a restaurar",
+        data.join(DB_FILE).display()
+    );
     // what came after the cloud's last operation (the purges) is what the next pass uploads
     if let Err(e) = r::note_restored(data, uploaded).and_then(|()| cloud::save(data, &cfg)) {
-        return fail(screen, "nube", e);
+        return fail(
+            screen,
+            "nube",
+            format!("{e}: la memoria quedó aquí, pero sin conectar a la nube; {again}"),
+        );
     }
-    let question = format!("¿Este equipo pasa a ser el que escribe? «{writer}» dejará de subir.");
+    let question = format!("¿Este equipo pasa a ser el que escribe? «{shown}» dejará de subir.");
     if screen.confirm(&question, false) != Some(true) {
-        let mut why =
-            format!("sigue escribiendo «{writer}»: este equipo no sube lo suyo a la nube");
-        match left_out {
-            0 => {}
-            1 => why.push_str(
-                "; 1 memoria quedó fuera aquí; sigue en la nube hasta que este equipo escriba en ella",
+        let quiet = format!("este equipo no sube nada mientras «{shown}» sea el que escribe");
+        let why = match left_out {
+            0 => format!("sigue escribiendo «{shown}»: {quiet}"),
+            1 => format!(
+                "sigue escribiendo «{shown}»; 1 memoria quedó fuera aquí; en la nube sigue como estaba ({quiet})"
             ),
-            n => why.push_str(&format!(
-                "; {n} memorias quedaron fuera aquí; siguen en la nube hasta que este equipo escriba en ella"
-            )),
-        }
+            n => format!(
+                "sigue escribiendo «{shown}»; {n} memorias quedaron fuera aquí; en la nube siguen como estaban ({quiet})"
+            ),
+        };
         step(screen, "escritor", Ok(why))?;
         return Ok(cfg);
+    }
+    // the old device may have written since the export: taking over now would leave this one
+    // behind the cloud for good
+    let same = ask_state(&curl_of(env), &cfg, 30).map(|now| {
+        now["last_op"].as_i64() == Some(uploaded) && now["writer"].as_str() == Some(&writer)
+    });
+    match same {
+        Ok(true) => {}
+        Ok(false) => {
+            return fail(
+                screen,
+                "escritor",
+                format!(
+                    "«{shown}» escribió mientras restaurabas: este equipo no tomó el relevo; {again}"
+                ),
+            );
+        }
+        Err(e) => {
+            return fail(
+                screen,
+                "escritor",
+                format!("{e}: este equipo no tomó el relevo; escribe todavía «{shown}»"),
+            );
+        }
     }
     if let Err(e) = r::take_over(&cfg, &*call) {
         return fail(
             screen,
             "escritor",
-            format!("{e}: la memoria quedó aquí, pero escribe todavía «{writer}»"),
+            format!("{e}: la memoria quedó aquí, pero escribe todavía «{shown}»"),
         );
     }
     // the purges go up now, so the cloud does not keep those texts until the next write
-    let pass = match said(&cloud::sync(data, &*call)) {
-        Ok(line) => line,
-        Err(e) => format!("{e}; la próxima pasada lo sube"),
-    };
-    step(
-        screen,
-        "escritor",
-        Ok(format!("ahora escribe «{}» ({pass})", cfg.device)),
-    )?;
+    let pass = cloud::sync(data, &*call);
+    let mut line = format!("ahora escribe «{}»", cfg.device);
+    match said(&pass) {
+        Ok(said) => line.push_str(&format!(" ({said})")),
+        Err(e) => line.push_str(&format!(" ({e}; la próxima pasada lo sube)")),
+    }
+    let purged_up = left_out - in_log.len();
+    if purged_up > 0 && matches!(pass, Pass::Uploaded { .. }) {
+        line.push_str(&format!("; {purged_up} purgadas también en la nube"));
+    }
+    if !in_log.is_empty() {
+        line.push_str(&format!("; {}", stays_in_the_cloud(in_log.len())));
+    }
+    step(screen, "escritor", Ok(line))?;
     Ok(cfg)
+}
+
+/// What a purge cannot take from the cloud: the reason an operation was written with.
+fn stays_in_the_cloud(n: usize) -> String {
+    let who = match n {
+        1 => "1 memoria llevaba el secreto".to_owned(),
+        n => format!("{n} memorias llevaban el secreto"),
+    };
+    format!(
+        "{who} en el motivo de una operación: ese texto sigue en el registro de la nube y solo se borra a mano en Cloudflare (D1)"
+    )
+}
+
+/// A name for this device other than `writer`'s, `default` first: two devices with one name
+/// could not be told apart in the cloud. `<name>-2` is offered next, shortened so the cleaning
+/// cannot cut the `-2` off; a default that still is the writer's is refused, not asked forever.
+pub(crate) fn device_beside(
+    screen: &mut dyn Screen,
+    writer: &str,
+    mut default: String,
+) -> Result<String, String> {
+    loop {
+        let name = ask_device(screen, &default)?;
+        if name != writer {
+            return Ok(name);
+        }
+        let mut stem = name;
+        default = loop {
+            let next = cloud::device_name(&format!("{stem}-2"));
+            if next.ends_with("-2") || stem.is_empty() {
+                break next;
+            }
+            stem.pop();
+        };
+        let shown = crate::output::clean(writer);
+        if default == writer {
+            return fail(
+                screen,
+                "nube",
+                format!(
+                    "«{shown}» es el equipo que ya escribe en esta nube y este equipo necesita otro nombre: no se escribió nada"
+                ),
+            );
+        }
+        screen.note(&format!(
+            "«{shown}» es el equipo que ya escribe en esta nube: este necesita otro nombre."
+        ));
+    }
 }
 
 /// What a pass came to, in a line: `Err` when it did not reach the cloud.

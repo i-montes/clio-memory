@@ -334,3 +334,62 @@ fn without_taking_over_the_old_device_keeps_uploading() {
         }
     );
 }
+
+#[test]
+fn a_secret_in_a_reason_comes_back_purged_and_named_as_in_the_log() {
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    let cfg = link_a(&f, &cloud);
+    let clean = note(&f, "una nota limpia");
+    let gone = note(&f, "una nota que se olvida");
+    f.engine
+        .forget(gone.memory, f.person, "ya no: MARCA")
+        .unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    conn.execute(
+        "UPDATE operations SET reason = replace(reason, 'MARCA', ?1)",
+        [key()],
+    )
+    .unwrap();
+    assert!(matches!(
+        sync_default(f._dir.path(), 30),
+        Pass::Uploaded { .. }
+    ));
+
+    let fetched = fetch(&cfg, &*curl_call(PathBuf::from("curl"), 30)).unwrap();
+    assert_eq!(fetched.in_log, vec![gone.memory.0]);
+    assert_eq!(fetched.tainted.len(), 1);
+    let t = tempfile::tempdir().unwrap();
+    let data = empty_machine(&t);
+    let lines = without(fetched, 5000).unwrap();
+    restore(&data, &lines, Arc::new(FixedClock::new(5000))).unwrap();
+    let db = data.join("memory.db");
+    let engine = Engine::open(&db, OpenMode::ReadOnly, Arc::new(SystemClock)).unwrap();
+    assert!(engine.get(gone.memory).is_err());
+    assert!(engine.get(clean.memory).is_ok());
+    assert!(!dump_all(&db).contains(&key()));
+}
+
+#[test]
+fn a_failure_after_the_import_says_how_to_start_again() {
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    let cfg = link_a(&f, &cloud);
+    note(&f, "el build usa cargo");
+    assert!(matches!(
+        sync_default(f._dir.path(), 30),
+        Pass::Uploaded { .. }
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let data = empty_machine(&t);
+    // the state cannot be written there
+    std::fs::create_dir(state_path(&data)).unwrap();
+    let o = restore_cli(&data, &link(&cfg));
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let want = format!(
+        "la memoria quedó aquí, pero sin conectar a la nube; borra {} y vuelve a restaurar",
+        data.join("memory.db").display()
+    );
+    assert!(said(&o).contains(&want), "{}", said(&o));
+    assert!(!config_path(&data).exists());
+}

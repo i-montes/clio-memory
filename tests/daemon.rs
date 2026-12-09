@@ -755,3 +755,66 @@ fn status_says_when_the_daemon_is_older_and_leaves_with_the_next_call() {
     );
     daemon.join().unwrap();
 }
+
+/// A folder linked to the fake cloud, whose daemon finds the fake `curl` (which runs `before`)
+/// first and waits `delay_ms` before a pass.
+fn linked(before: &str, delay_ms: &str) -> (Folder, PathBuf) {
+    let mut f = folder("30");
+    let bin = f.home.join("bin");
+    common::fakes::fake_cloud_curl(&bin, before);
+    common::fakes::link_fake_cloud(&f.data);
+    f.launch.env.extend([
+        // `sh` launches the daemon
+        ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
+        ("CLIO_MEMORY_CLOUD_DELAY_MS".into(), delay_ms.into()),
+    ]);
+    (f, bin)
+}
+
+fn save(f: &Folder, text: &str) -> Value {
+    let call = json!({"op": "call", "client": "claude-code", "session": "s1",
+        "cwd": f.home, "tool": "memory_save", "args": {"text": text, "kind": "semantic"}});
+    request(&f.data, Some(&f.launch), &call).unwrap()
+}
+
+/// Waits up to 10 s for `done`.
+fn eventually(done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn the_daemon_uploads_shortly_after_a_write() {
+    let (f, bin) = linked("", "50");
+    let answer = save(&f, "usa cargo test");
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(
+        eventually(|| common::fakes::posted_ops(&bin)
+            .iter()
+            .any(|p| p.contains("cargo test"))),
+        "{:?}",
+        common::fakes::cloud_calls(&bin)
+    );
+}
+
+#[test]
+fn the_daemon_answers_before_it_uploads() {
+    let (f, bin) = linked("sleep 2", "0");
+    f.status();
+    let start = Instant::now();
+    let answer = save(&f, "usa cargo test");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    // the pass that was running meanwhile
+    assert!(eventually(|| !common::fakes::posted_ops(&bin).is_empty()));
+}

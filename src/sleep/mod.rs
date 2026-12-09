@@ -158,8 +158,26 @@ pub fn run(
     run_judged(data, model, merger, None, opts)
 }
 
-/// `run`, with a pair judge that folds a memory another one keeps whole.
+/// `run`, with a pair judge that folds a memory another one keeps whole. Unless it only looks, it
+/// hands the cloud what is pending first, also when it then skips, and its own changes at the end.
 pub fn run_judged(
+    data: &Path,
+    model: &Arc<EmbedModel>,
+    merger: Option<&dyn Merger>,
+    judge: Option<&dyn PairJudge>,
+    opts: &Options,
+) -> Result<Slept, String> {
+    if !opts.dry_run {
+        crate::cloud::sync_default(data, 10);
+    }
+    let slept = sleep_once(data, model, merger, judge, opts);
+    if !opts.dry_run && slept.is_ok() {
+        crate::cloud::sync_default(data, 10);
+    }
+    slept
+}
+
+fn sleep_once(
     data: &Path,
     model: &Arc<EmbedModel>,
     merger: Option<&dyn Merger>,

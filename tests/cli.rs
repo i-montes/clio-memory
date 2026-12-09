@@ -2787,3 +2787,139 @@ fn sleep_with_temis_and_no_model_exits_0_and_shows_no_token() {
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     assert!(!out(&o).contains(&token) && !err(&o).contains(&token));
 }
+
+/// A data folder with a scope `main`, and an empty `bin` for the `PATH` (a fake `curl` goes
+/// there), side by side in `t`.
+struct Cloudy {
+    _t: tempfile::TempDir,
+    data: std::path::PathBuf,
+    bin: std::path::PathBuf,
+}
+
+fn cloudy() -> Cloudy {
+    let t = short_dir();
+    let (data, bin) = (t.path().join("data"), t.path().join("bin"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    Engine::open(
+        &data.join("memory.db"),
+        OpenMode::ReadWrite,
+        Arc::new(SystemClock),
+    )
+    .unwrap()
+    .create_scope("main", "es")
+    .unwrap();
+    Cloudy { _t: t, data, bin }
+}
+
+impl Cloudy {
+    fn run(&self, args: &[&str]) -> Output {
+        clio_in(&self.data, &self.bin).args(args).output().unwrap()
+    }
+}
+
+#[test]
+fn a_persons_write_uploads_before_it_ends() {
+    let c = cloudy();
+    fakes::fake_cloud_curl(&c.bin, "");
+    fakes::link_fake_cloud(&c.data);
+    let o = c.run(&["remember", "main", "vive en Medellín"]);
+    assert!(o.status.success(), "{o:?}");
+    let posted = fakes::posted_ops(&c.bin);
+    assert_eq!(posted.len(), 1, "{:?}", fakes::cloud_calls(&c.bin));
+    assert!(posted[0].contains("Medell"), "{}", posted[0]);
+}
+
+#[test]
+fn a_write_ends_well_with_the_cloud_down() {
+    let (down, off) = (cloudy(), cloudy());
+    fakes::fake_cloud_curl(
+        &down.bin,
+        "echo 'curl: (6) Could not resolve host' >&2; exit 6",
+    );
+    fakes::link_fake_cloud(&down.data);
+    let a = down.run(&["remember", "main", "vive en Medellín"]);
+    let b = off.run(&["remember", "main", "vive en Medellín"]);
+    assert!(a.status.success(), "{a:?}");
+    assert_eq!(a.stdout, b.stdout);
+    assert_eq!(fakes::cloud_calls(&down.bin).len(), 1, "it tried");
+    let said = clio_memory::cloud::state(&down.data).last_error.unwrap();
+    assert!(said.contains("curl"), "{said}");
+}
+
+#[test]
+fn without_cloud_no_curl_runs() {
+    let c = cloudy();
+    fakes::fake_cloud_curl(&c.bin, "");
+    for args in [
+        &["remember", "main", "vive en Medellín"][..],
+        &["m", "save", "usa cargo test"],
+        &["m", "search", "cargo"],
+        &["purge", "1", "--yes"],
+        &["sleep", "--now"],
+    ] {
+        let o = c.run(args);
+        assert!(o.status.success(), "{args:?}: {o:?}");
+    }
+    assert!(fakes::cloud_calls(&c.bin).is_empty());
+}
+
+const DISPLACED: &str = "aviso: la nube no recibe lo de este equipo: ahora escribe «sobremesa» (clio-memory doctor lo explica)";
+
+#[test]
+fn a_displaced_device_says_so_on_every_write() {
+    let c = cloudy();
+    std::fs::write(
+        c.data.join("cloud-state.json"),
+        r#"{"displaced_by": "sobremesa"}"#,
+    )
+    .unwrap();
+    let o = c.run(&["m", "save", "usa cargo test"]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(o.status.success(), "{out}");
+    assert!(out.trim_end().ends_with(DISPLACED), "{out}");
+    let o = c.run(&["m", "search", "cargo"]);
+    assert!(!String::from_utf8(o.stdout).unwrap().contains("aviso"));
+    // and through the daemon
+    let mut cmd = clio_in(&c.data, &c.bin);
+    let o = cmd
+        .env_remove("CLIO_MEMORY_NO_DAEMON")
+        .env("CLIO_MEMORY_DAEMON_IDLE", "30")
+        // `sh` launches the daemon
+        .env("PATH", format!("{}:/usr/bin:/bin", c.bin.display()))
+        .args(["m", "save", "usa cargo build"])
+        .output()
+        .unwrap();
+    let _ = c.run(&["daemon", "--stop"]);
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(o.status.success(), "{out}");
+    assert!(out.trim_end().ends_with(DISPLACED), "{out}");
+}
+
+#[test]
+fn mcp_without_a_daemon_uploads_when_its_input_ends() {
+    use std::io::Write;
+    let c = cloudy();
+    fakes::fake_cloud_curl(&c.bin, "");
+    fakes::link_fake_cloud(&c.data);
+    let mut child = clio_in(&c.data, &c.bin)
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"clientInfo":{{"name":"t"}}}}}}"#
+    )
+    .unwrap();
+    writeln!(
+        input,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"memory_save","arguments":{{"text":"usa cargo test","kind":"semantic"}}}}}}"#
+    )
+    .unwrap();
+    drop(input);
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert_eq!(fakes::posted_ops(&c.bin).len(), 1);
+}

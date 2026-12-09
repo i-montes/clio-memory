@@ -198,20 +198,29 @@ pub fn run(db: &Path, agent: Option<&str>, tool: &str, args: &Value) -> ExitCode
         .and_then(Result::ok)
         .map(|exe| Launch { exe, env: vec![] });
     let caller = clio_memory::agent::caller::caller(agent);
-    let answer = clio_memory::mcp::call_once(
-        crate::commands::data_of(db),
-        &cwd,
-        &home,
-        launch.as_ref(),
-        &caller,
-        tool,
-        args,
-    );
-    let (text, code) = match &answer {
+    let data = crate::commands::data_of(db);
+    let (answer, here) =
+        clio_memory::mcp::call_once(data, &cwd, &home, launch.as_ref(), &caller, tool, args);
+    let (mut text, code) = match answer {
         Ok(text) => (text, 0),
         Err(text) => (text, 1),
     };
-    crate::output::line(text);
+    let writes = !matches!(
+        tool,
+        "memory_context"
+            | "memory_current_project"
+            | "memory_search"
+            | "memory_get"
+            | "memory_timeline"
+    );
+    if writes && let Some(writer) = clio_memory::cloud::state(data).displaced_by {
+        text = format!("{text}\n{}", crate::write::displaced(&writer));
+    }
+    crate::output::line(&text);
+    // served here: no daemon takes what it wrote to the cloud
+    if writes && here {
+        clio_memory::cloud::sync_default(data, 10);
+    }
     ExitCode::from(code)
 }
 

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clio_memory::agent::caller::{Caller, caller};
+use clio_memory::cloud::Pass;
 use clio_memory::{
     ActorId, ActorKind, Engine, Error, ImportOpts, JobKind, JobState, OpenMode, Origin, Proposal,
     Quota, RunOpts, Signal, SystemClock,
@@ -71,6 +72,39 @@ pub fn run(cli: &Cli) -> Result<ExitCode, String> {
         &|| caller(None),
         as_person(),
     )?;
+    let done = apply(cli);
+    // before leaving, what was written goes to the cloud; whatever happens there, the order stands
+    let pass = clio_memory::cloud::sync_default(crate::commands::data_of(&cli.db), 10);
+    if matches!(cli.command, Command::Purge { .. })
+        && done.is_ok()
+        && let Some(said) = purge_in_the_cloud(&pass)
+    {
+        line(&said);
+    }
+    done
+}
+
+/// What `purge` says of its pass; nothing without a cloud.
+fn purge_in_the_cloud(pass: &Pass) -> Option<String> {
+    Some(match pass {
+        Pass::Off => return None,
+        Pass::Nothing | Pass::Uploaded { .. } => "purgada también en la nube".into(),
+        Pass::Offline(_) | Pass::Busy => "sin conexión: se purgará en la nube al volver".into(),
+        Pass::Displaced { writer } => displaced(writer),
+        Pass::Refused(why) => {
+            format!("la nube no aceptó el cambio: {why} (clio-memory doctor lo explica)")
+        }
+    })
+}
+
+/// The line that says this device's writes no longer reach the cloud.
+pub fn displaced(writer: &str) -> String {
+    format!(
+        "aviso: la nube no recibe lo de este equipo: ahora escribe «{writer}» (clio-memory doctor lo explica)"
+    )
+}
+
+fn apply(cli: &Cli) -> Result<ExitCode, String> {
     let created_new = matches!(cli.command, Command::Import { .. }) && !cli.db.exists();
     // the input is opened before the database so a bad path cannot leave a new empty file behind
     let import_input = match &cli.command {

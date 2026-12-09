@@ -16,6 +16,8 @@ use crate::agent::memory::{EmbedModel, embed_pending};
 const MAX_LOG: u64 = 1 << 20;
 /// A client that sends nothing, or reads nothing, is let go after this.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// From an answer to the cloud pass it schedules.
+const CLOUD_DELAY: Duration = Duration::from_secs(5);
 
 /// Serves the data folder `data` until it is idle for `idle`, is asked to leave (`shutdown`, or
 /// a newer client: `stale`), or its folder is gone. Returns at once if another daemon has it.
@@ -176,6 +178,8 @@ fn answer(daemon: &Daemon, conn: UnixStream, leaving: &AtomicBool) -> After {
     let _ = out
         .write_all(text.as_bytes())
         .and_then(|()| out.write_all(b"\n"));
+    // whatever the request wrote goes up a little later, never before its answer
+    crate::cloud::schedule(&daemon.data, CLOUD_DELAY);
     after
 }
 

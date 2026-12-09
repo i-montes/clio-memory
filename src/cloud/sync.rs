@@ -1,9 +1,10 @@
 //! The upload pass: what the cloud lacks goes up, in order, from a read-only look at the memory.
 //! It never fails the caller: the outcome is in `<data>/cloud-state.json`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -94,6 +95,32 @@ pub fn pending(data: &Path) -> u64 {
 /// A pass with the real `curl`, `max_time` seconds per call.
 pub fn sync_default(data: &Path, max_time: u32) -> Pass {
     sync(data, &*curl_call(PathBuf::from("curl"), max_time))
+}
+
+/// A pass with the real `curl` on a thread of its own, `delay` from now (`CLIO_MEMORY_CLOUD_DELAY_MS`
+/// instead, when set). While one waits for its turn, another is not scheduled; once it starts,
+/// the next write schedules a new one. The waiting thread holds nothing.
+pub fn schedule(data: &Path, delay: Duration) {
+    static WAITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let waiting = || WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let data = data.to_path_buf();
+    if !waiting().insert(data.clone()) {
+        return;
+    }
+    let delay = std::env::var("CLIO_MEMORY_CLOUD_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(delay, Duration::from_millis);
+    let key = data.clone();
+    let spawned = std::thread::Builder::new().spawn(move || {
+        std::thread::sleep(delay);
+        waiting().remove(&data);
+        sync_default(&data, 10)
+    });
+    // no thread: the next write tries again
+    if spawned.is_err() {
+        waiting().remove(&key);
+    }
 }
 
 /// One upload pass. Never panics and never returns an error: the outcome is in the state.

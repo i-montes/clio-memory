@@ -154,3 +154,60 @@ esac
         ),
     )
 }
+
+/// A fake `curl` that answers as the cloud's Worker: it appends what it reads on stdin (its
+/// `--config`) to `<dir>/curl.log`, with a `----` line after each call, runs `before` (shell,
+/// e.g. `sleep 2`, `exit 6`, or `writer='"otro"'` for another device writing), then answers a
+/// `GET` with an empty cloud and anything else with `{"ok":true}`. Its `PATH` is its own, so
+/// the `PATH` it is found on can be its folder alone.
+pub fn fake_cloud_curl(dir: &Path, before: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let bin = dir.join("curl");
+    std::fs::write(
+        &bin,
+        format!(
+            r#"#!/bin/sh
+PATH=/usr/bin:/bin
+config=$(cat)
+printf '%s\n----\n' "$config" >> '{log}'
+writer=null
+{before}
+case "$config" in
+  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":1,\"worker_version\":1,\"writer\":$writer,\"last_op\":0,\"last_decision\":0,\"last_op_hash\":null,\"tables\":{{}}}}";;
+  *) printf '%s\n200' '{{"ok":true}}';;
+esac
+"#,
+            log = dir.join("curl.log").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// The `--config` of each call the fake `curl` received.
+pub fn cloud_calls(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("curl.log")).unwrap_or_default();
+    text.split_terminator("----\n").map(str::to_owned).collect()
+}
+
+/// The calls that uploaded operations (`POST /v1/ops`).
+pub fn posted_ops(dir: &Path) -> Vec<String> {
+    cloud_calls(dir)
+        .into_iter()
+        .filter(|c| c.contains("/v1/ops\""))
+        .collect()
+}
+
+/// `<data>/cloud.json` linking `data` to a cloud the fake `curl` plays, as the device `portatil`.
+pub fn link_fake_cloud(data: &Path) {
+    clio_memory::cloud::save(
+        data,
+        &clio_memory::cloud::Config {
+            url: "https://nube.test".into(),
+            token: "ab".repeat(32),
+            device: "portatil".into(),
+        },
+    )
+    .unwrap();
+}

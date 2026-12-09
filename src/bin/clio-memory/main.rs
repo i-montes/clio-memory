@@ -733,7 +733,7 @@ fn read_token(prompt: &str) -> Result<String, String> {
 fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
     use std::io::IsTerminal;
     let terminal = std::io::stdout().is_terminal();
-    let (url, allow_http) = match command {
+    let (url, allow_http, restore) = match command {
         args::Command::SetupCloud { check: true, .. } => return done(cloud_flow::check(data)),
         args::Command::SetupCloud { remove: true, .. } => return done(cloud_flow::remove(data)),
         args::Command::CloudLink { force } => {
@@ -742,8 +742,11 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
         args::Command::CloudStatus => return done(cloud_flow::status(data)),
         args::Command::CloudSync => return done(cloud_flow::sync(data)),
         args::Command::SetupCloud {
-            url, allow_http, ..
-        } => (url.as_deref(), *allow_http),
+            url,
+            allow_http,
+            restore,
+            ..
+        } => (url.as_deref(), *allow_http, *restore),
         _ => unreachable!("main only sends the cloud's orders here"),
     };
     let env = match machine(data) {
@@ -757,6 +760,26 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
     // is a script, so then every question takes its default.
     let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let mut screen = setup_flow::Plain { asks };
+    if restore {
+        let restored = cloud_flow::restore(
+            &mut screen,
+            &env,
+            || read_token("Código de enlace (`clio-memory cloud link` en el otro equipo)"),
+            allow_http,
+        );
+        return match restored {
+            Ok(_) => {
+                output::line(
+                    "Listo: la memoria de la nube está en este equipo. La búsqueda por significado estará lista cuando se recalculen los vectores.",
+                );
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                output::error(&format!("error: {message}"));
+                ExitCode::from(1)
+            }
+        };
+    }
     let connected = match url {
         Some(url) => {
             // a bad URL is refused before the token is read

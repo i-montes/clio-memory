@@ -179,7 +179,7 @@ fn requeue(conn: &Connection, id: i64, at: i64, now: i64, error: &str) -> Result
 }
 
 /// The internal actor that signs background operations; the name prefix is reserved.
-const SYSTEM_ACTOR: &str = "clio-memory:system";
+pub(crate) const SYSTEM_ACTOR: &str = "clio-memory:system";
 
 const DECISION_COLS: &str =
     "id, scope, op, provider, mode, status, choice, confidence, reason, acted, at";
@@ -359,7 +359,7 @@ fn export_all(
 /// Writes one record of an import with its original ids. Everything is checked here, inside the
 /// restore transaction, so a bad record aborts the whole thing.
 /// Every text a memory snapshot carries (the same set `propose` checks).
-fn row_has_secret(m: &MemoryRow) -> bool {
+pub(crate) fn row_has_secret(m: &MemoryRow) -> bool {
     [
         Some(&m.content),
         m.topic_key.as_ref(),
@@ -1139,7 +1139,7 @@ fn append_in(
 
 /// Empties what identifies a memory's content in a snapshot; ids, state, validity and the
 /// `replaced_by` / `supersedes` links stay, so the chain around it is not broken.
-fn scrub(row: &mut MemoryRow) {
+pub(crate) fn scrub(row: &mut MemoryRow) {
     row.content.clear();
     row.content_hash.clear();
     row.topic_key = None;

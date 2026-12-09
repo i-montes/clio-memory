@@ -116,7 +116,7 @@ fn local_last(data: &Path) -> i64 {
 }
 
 /// The name of this machine, as the system has it.
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     ["/proc/sys/kernel/hostname", "/etc/hostname"]
         .iter()
         .find_map(|f| std::fs::read_to_string(f).ok())
@@ -193,7 +193,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     session(screen, &w)?;
     let device = match &saved {
         Some(cfg) => cfg.device.clone(),
-        None => ask_device(screen)?,
+        None => ask_device(screen, &cloud::device_name(&hostname()))?,
     };
 
     let id = match wrangler::database_id(&w) {
@@ -301,7 +301,7 @@ pub fn join(
         Some(cfg) => cfg.device,
         None => {
             secrets(screen, &env.data)?;
-            ask_device(screen)?
+            ask_device(screen, &cloud::device_name(&hostname()))?
         }
     };
     let cfg = Config { url, token, device };
@@ -442,9 +442,8 @@ fn session(screen: &mut dyn Screen, w: &Wrangler) -> Result<(), String> {
 }
 
 /// Step 3: this machine's name in the cloud, cleaned like an agent's signature.
-fn ask_device(screen: &mut dyn Screen) -> Result<String, String> {
-    let default = cloud::device_name(&hostname());
-    match screen.input("¿Con qué nombre aparece este equipo en la nube?", &default) {
+fn ask_device(screen: &mut dyn Screen, default: &str) -> Result<String, String> {
+    match screen.input("¿Con qué nombre aparece este equipo en la nube?", default) {
         Some(name) => Ok(cloud::device_name(&name)),
         None => fail(screen, "nube", "cancelado: no se cambió nada"),
     }
@@ -459,21 +458,13 @@ fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
     if found.is_empty() {
         return Ok(());
     }
-    let mut lines: Vec<String> = found
-        .iter()
-        .take(10)
-        .map(|(id, title)| format!("  m{id} {}", crate::output::clean(title)))
-        .collect();
-    if found.len() > 10 {
-        lines.push(format!("  y {} más", found.len() - 10));
-    }
     let head = match found.len() {
         1 => "1 memoria lleva algo que hoy parece una clave o un token".to_owned(),
         n => format!("{n} memorias llevan algo que hoy parece una clave o un token"),
     };
     screen.note(&format!(
         "{head}, y en la nube quedaría legible:\n{}",
-        lines.join("\n")
+        listed(&found)
     ));
     match screen.confirm("¿Subir la memoria igual?", false) {
         Some(true) => Ok(()),
@@ -483,6 +474,151 @@ fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
             "no se subió nada: purga esas memorias (clio-memory purge ID) y vuelve a correr `clio-memory setup cloud`",
         ),
     }
+}
+
+/// Memories by id and name, one a line, at most ten.
+fn listed(found: &[(i64, String)]) -> String {
+    let mut lines: Vec<String> = found
+        .iter()
+        .take(10)
+        .map(|(id, title)| format!("  m{id} {}", crate::output::clean(title)))
+        .collect();
+    if found.len() > 10 {
+        lines.push(format!("  y {} más", found.len() - 10));
+    }
+    lines.join("\n")
+}
+
+/// `setup cloud --restore`: the cloud's memory into an empty one here, with the link code `code`
+/// gives (read only once the memory here is known to be empty). What looks like a secret comes
+/// back purged, or nothing does; then the question of who writes. Needs no Wrangler.
+pub fn restore(
+    screen: &mut dyn Screen,
+    env: &Env,
+    code: impl FnOnce() -> Result<String, String>,
+    allow_http: bool,
+) -> Result<Config, String> {
+    use clio_memory::cloud::restore as r;
+    let data = &env.data;
+    // before the code is read and before any call: a refusal leaves everything as it was
+    if let Err(e) = r::check_empty(data) {
+        return fail(screen, "memoria", e);
+    }
+    let (url, token) = match code().and_then(|c| cloud::parse_link(&c, allow_http)) {
+        Ok(pair) => pair,
+        Err(e) => return fail(screen, "nube", e),
+    };
+    let mut cfg = Config {
+        url,
+        token,
+        device: String::new(),
+    };
+    let call = curl_call(curl_of(env), 60);
+    let fetched = match r::fetch(&cfg, &*call) {
+        Ok(f) => f,
+        Err(e) => return fail(screen, "nube", format!("{e}: no se escribió nada")),
+    };
+    let Some(writer) = fetched.writer.clone() else {
+        return fail(
+            screen,
+            "nube",
+            "la nube está vacía: no hay nada que restaurar (`clio-memory setup cloud --url URL --token-stdin` conecta este equipo)",
+        );
+    };
+    step(
+        screen,
+        "nube",
+        Ok(format!(
+            "la memoria de «{writer}», hasta la operación {}",
+            fetched.last_op
+        )),
+    )?;
+    // two devices with one name could not be told apart in the cloud
+    let mut default = cloud::device_name(&hostname());
+    cfg.device = loop {
+        let name = ask_device(screen, &default)?;
+        if name != writer {
+            break name;
+        }
+        screen.note(&format!(
+            "«{writer}» es el equipo que ya escribe en esta nube: este necesita otro nombre."
+        ));
+        default = format!("{name}-2");
+    };
+    let left_out = fetched.tainted.len();
+    if left_out > 0 {
+        let (head, question) = match left_out {
+            1 => (
+                "1 memoria parece llevar un secreto".to_owned(),
+                "¿restaurar sin ella?",
+            ),
+            n => (
+                format!("{n} memorias parecen llevar un secreto"),
+                "¿restaurar sin ellas?",
+            ),
+        };
+        screen.note(&format!("{head}:\n{}", listed(&fetched.tainted)));
+        if screen.confirm(&format!("{head}: {question}"), false) != Some(true) {
+            return fail(
+                screen,
+                "nube",
+                format!("cancelado: {head}, y no se escribió nada"),
+            );
+        }
+    }
+    let uploaded = fetched.last_op;
+    let restored = r::without(fetched, clio_memory::Clock::now(&clio_memory::SystemClock))
+        .and_then(|lines| r::restore(data, &lines, Arc::new(clio_memory::SystemClock)));
+    let s = match restored {
+        Ok(s) => s,
+        Err(e) => return fail(screen, "restaurar", e),
+    };
+    step(
+        screen,
+        "restaurar",
+        Ok(format!(
+            "{} operaciones · {} decisiones · {} lugares",
+            s.operations, s.decisions, s.scopes
+        )),
+    )?;
+    // what came after the cloud's last operation (the purges) is what the next pass uploads
+    if let Err(e) = r::note_restored(data, uploaded).and_then(|()| cloud::save(data, &cfg)) {
+        return fail(screen, "nube", e);
+    }
+    let question = format!("¿Este equipo pasa a ser el que escribe? «{writer}» dejará de subir.");
+    if screen.confirm(&question, false) != Some(true) {
+        let mut why =
+            format!("sigue escribiendo «{writer}»: este equipo no sube lo suyo a la nube");
+        match left_out {
+            0 => {}
+            1 => why.push_str(
+                "; 1 memoria quedó fuera aquí; sigue en la nube hasta que este equipo escriba en ella",
+            ),
+            n => why.push_str(&format!(
+                "; {n} memorias quedaron fuera aquí; siguen en la nube hasta que este equipo escriba en ella"
+            )),
+        }
+        step(screen, "escritor", Ok(why))?;
+        return Ok(cfg);
+    }
+    if let Err(e) = r::take_over(&cfg, &*call) {
+        return fail(
+            screen,
+            "escritor",
+            format!("{e}: la memoria quedó aquí, pero escribe todavía «{writer}»"),
+        );
+    }
+    // the purges go up now, so the cloud does not keep those texts until the next write
+    let pass = match said(&cloud::sync(data, &*call)) {
+        Ok(line) => line,
+        Err(e) => format!("{e}; la próxima pasada lo sube"),
+    };
+    step(
+        screen,
+        "escritor",
+        Ok(format!("ahora escribe «{}» ({pass})", cfg.device)),
+    )?;
+    Ok(cfg)
 }
 
 /// What a pass came to, in a line: `Err` when it did not reach the cloud.

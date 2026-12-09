@@ -269,10 +269,7 @@ fn apply(cli: &Cli) -> Result<ExitCode, String> {
                 remove_new_database(&cli.db);
             }
             let s = result.map_err(|e| match e {
-                Error::InvalidState => {
-                    "the database already has data: import restores into a new, empty file"
-                        .to_string()
-                }
+                Error::InvalidState => clio_memory::cloud::restore::NOT_EMPTY.to_string(),
                 other => other.to_string(),
             })?;
             line(&format!(

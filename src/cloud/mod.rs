@@ -3,6 +3,7 @@
 
 mod config;
 pub mod http;
+pub mod restore;
 mod sync;
 
 use std::path::Path;
@@ -42,23 +43,27 @@ pub fn tainted(data: &Path) -> Result<Vec<(i64, String)>, String> {
         {
             let texts = [Some(&m.content), m.title.as_ref(), m.topic_key.as_ref()];
             if texts.into_iter().flatten().any(|t| find_secret(t)) {
-                // never the part that looks like a secret
-                let words = |s: &str| {
-                    s.split_whitespace()
-                        .take_while(|w| !find_secret(w))
-                        .take(6)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
-                let name = match &m.title {
-                    Some(t) if !find_secret(t) => t.clone(),
-                    Some(t) => words(t),
-                    None => words(&m.content),
-                };
-                found.push((m.id.0, name));
+                found.push((m.id.0, name(m.title.as_deref(), &m.content)));
             }
         }
     }
     found.sort();
     Ok(found)
+}
+
+/// How a memory that looks like it carries a secret is named: its title, or its first words, and
+/// never the part that looks like a secret.
+fn name(title: Option<&str>, content: &str) -> String {
+    let words = |s: &str| {
+        s.split_whitespace()
+            .take_while(|w| !find_secret(w))
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    match title {
+        Some(t) if !find_secret(t) => t.to_owned(),
+        Some(t) => words(t),
+        None => words(content),
+    }
 }

@@ -55,7 +55,8 @@ agents:
                               input (never an argument), only https is accepted (http only to
                               this machine, or anywhere with --allow-http), and nothing is kept
                               before Temis answered with it
-  setup cloud [--check | --remove | --url URL --token-stdin [--allow-http]]
+  setup cloud [--check | --remove | --url URL --token-stdin [--allow-http]
+              | --restore [--allow-http]]
                               keep the memory also in a Cloudflare Worker with a D1 database in
                               your own account (a person only): it finds Wrangler (or npx), opens
                               your session, creates the database and the Worker, keeps the URL
@@ -65,7 +66,10 @@ agents:
                               is already deployed, with no Wrangler (--allow-http only for tests);
                               --check asks the Worker how it is; --remove disconnects this device
                               and shows (never runs) the wrangler orders that delete the Worker
-                              and the database
+                              and the database; --restore brings the cloud's memory to an empty
+                              one here, with the link code (`cloud link` on the other device) on
+                              standard input, and asks whether this device becomes the one that
+                              writes
   cloud link [--force]        the link code (URL and token in one string) for another device,
                               only to a terminal unless --force (a person only)
   cloud status                connected or not, the URL, this device, the last upload, what is
@@ -220,12 +224,14 @@ pub enum Command {
         remove: bool,
         check: bool,
     },
-    /// `setup cloud`: connect (with Wrangler, or to `url` with the token on stdin), check or remove.
+    /// `setup cloud`: connect (with Wrangler, or to `url` with the token on stdin), check, remove,
+    /// or restore an empty memory from the cloud (the link code on stdin).
     SetupCloud {
         url: Option<String>,
         allow_http: bool,
         check: bool,
         remove: bool,
+        restore: bool,
     },
     /// `cloud link`: the link code, to a terminal unless `force`.
     CloudLink {
@@ -633,10 +639,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
             let allow_http = rest.switch("--allow-http");
             let check = rest.switch("--check");
             let remove = rest.switch("--remove");
+            let restore = rest.switch("--restore");
             rest.none()?;
-            if usize::from(url.is_some()) + usize::from(check) + usize::from(remove) > 1 {
+            if usize::from(url.is_some())
+                + usize::from(check)
+                + usize::from(remove)
+                + usize::from(restore)
+                > 1
+            {
                 return usage(
-                    "setup cloud takes --url URL --token-stdin, --check or --remove (at most one)",
+                    "setup cloud takes --url URL --token-stdin, --check, --remove or --restore (at most one)",
                 );
             }
             if url.is_some() != token_stdin {
@@ -644,14 +656,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                     "--url and --token-stdin go together: the token is read from standard input",
                 );
             }
-            if allow_http && url.is_none() {
-                return usage("--allow-http goes with setup cloud --url");
+            if allow_http && url.is_none() && !restore {
+                return usage("--allow-http goes with setup cloud --url or --restore");
             }
             Command::SetupCloud {
                 url,
                 allow_http,
                 check,
                 remove,
+                restore,
             }
         }
         "cloud" => {

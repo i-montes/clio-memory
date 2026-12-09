@@ -167,7 +167,7 @@ En esta versión **escribe un solo equipo**. Otro equipo puede traer la memoria 
 
 > ¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días (7 en el plan gratis).
 
-Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
+Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. `clio update` la hace también (con `clio-memory setup cloud --ask`, que solo pregunta eso). Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
 
 ### Los pasos
 

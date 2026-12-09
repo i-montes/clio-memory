@@ -738,6 +738,14 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
             return done(machine(data).and_then(|env| cloud_flow::check(&env)));
         }
         args::Command::SetupCloud { remove: true, .. } => return done(cloud_flow::remove(data)),
+        // `clio update`'s way to the question: asked once, only with a terminal; never fails it
+        args::Command::SetupCloud { ask: true, .. } => {
+            let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            return done(machine(data).map(|env| {
+                cloud_flow::offer(&mut setup_flow::Plain { asks }, &env, asks);
+                vec![]
+            }));
+        }
         args::Command::CloudLink { force } => {
             return done(cloud_flow::link(data, terminal, *force));
         }

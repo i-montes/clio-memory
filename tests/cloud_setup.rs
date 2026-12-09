@@ -585,6 +585,20 @@ fn remove_shows_the_commands_and_runs_none() {
 }
 
 #[test]
+fn ask_without_a_terminal_asks_and_writes_nothing() {
+    let m = machine();
+    fake_wrangler(&m.bin, WranglerOpts::default());
+    let o = m.run(&["setup", "cloud", "--ask"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(!said(&o).contains("Cloudflare"), "{}", said(&o));
+    assert!(!m.data.join("cloud.json").exists());
+    assert!(m.wrangler().is_empty());
+    assert!(cloud_calls(&m.bin).is_empty());
+    let o = m.run(&["setup", "cloud", "--ask", "--remove"]);
+    assert_eq!(code(&o), 2, "{}", said(&o));
+}
+
+#[test]
 fn the_persons_orders_refuse_an_agent() {
     const REFUSAL: &str = "esta orden es de la persona";
     let m = machine();
@@ -594,6 +608,7 @@ fn the_persons_orders_refuse_an_agent() {
         &["setup", "cloud"][..],
         &["setup", "cloud", "--check"],
         &["setup", "cloud", "--remove"],
+        &["setup", "cloud", "--ask"],
         &[
             "setup",
             "cloud",

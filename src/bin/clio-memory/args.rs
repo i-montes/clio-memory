@@ -56,7 +56,7 @@ agents:
                               this machine, or anywhere with --allow-http), and nothing is kept
                               before Temis answered with it
   setup cloud [--check | --remove | --url URL --token-stdin [--allow-http]
-              | --restore [--allow-http]]
+              | --restore [--allow-http] | --ask]
                               keep the memory also in a Cloudflare Worker with a D1 database in
                               your own account (a person only): it finds Wrangler (or npx), opens
                               your session, creates the database and the Worker, keeps the URL
@@ -69,7 +69,8 @@ agents:
                               and the database; --restore brings the cloud's memory to an empty
                               one here, with the link code (`cloud link` on the other device) on
                               standard input, and asks whether this device becomes the one that
-                              writes
+                              writes; --ask only asks what setup asks about the cloud (once, and
+                              only in a terminal), as `clio update` does
   cloud link [--force]        the link code (URL and token in one string) for another device,
                               only to a terminal unless --force (a person only)
   cloud status                connected or not, the URL, this device, the last upload, what is
@@ -232,6 +233,8 @@ pub enum Command {
         check: bool,
         remove: bool,
         restore: bool,
+        /// `--ask`: only the question `setup` asks (for `clio update`), in a terminal and once.
+        ask: bool,
     },
     /// `cloud link`: the link code, to a terminal unless `force`.
     CloudLink {
@@ -640,15 +643,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
             let check = rest.switch("--check");
             let remove = rest.switch("--remove");
             let restore = rest.switch("--restore");
+            let ask = rest.switch("--ask");
             rest.none()?;
             if usize::from(url.is_some())
                 + usize::from(check)
                 + usize::from(remove)
                 + usize::from(restore)
+                + usize::from(ask)
                 > 1
             {
                 return usage(
-                    "setup cloud takes --url URL --token-stdin, --check, --remove or --restore (at most one)",
+                    "setup cloud takes --url URL --token-stdin, --check, --remove, --restore or --ask (at most one)",
                 );
             }
             if url.is_some() != token_stdin {
@@ -665,6 +670,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                 check,
                 remove,
                 restore,
+                ask,
             }
         }
         "cloud" => {

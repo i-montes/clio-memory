@@ -28,6 +28,10 @@ pub const PURGE_REASON: &str = "restore: looked like a secret";
 /// Records asked for in one page of `GET /v1/export`.
 const PAGE: u32 = 500;
 
+/// How far past the state's `last_op` and `last_decision` the export may go (what the device that
+/// writes uploads while the restore reads) before it is taken for a cloud that never ends.
+const SLACK: i64 = 10_000;
+
 /// The cloud's memory as it came down.
 #[derive(Debug)]
 pub struct Fetched {
@@ -87,8 +91,13 @@ pub fn fetch(cfg: &Config, call: &Call) -> Result<Fetched, String> {
             state["protocol"]
         ));
     }
+    let int = |k: &str| state[k].as_i64().filter(|n| *n >= 0);
+    let (Some(last_op), Some(last_decision)) = (int("last_op"), int("last_decision")) else {
+        return Err("la nube contestó algo que no se entiende".into());
+    };
     let (mut lines, mut records) = (Vec::new(), Vec::new());
     let mut at = (0, 0);
+    let mut log = 0;
     loop {
         let page = get(
             cfg,
@@ -96,9 +105,16 @@ pub fn fetch(cfg: &Config, call: &Call) -> Result<Fetched, String> {
             &format!("/v1/export?op={}&decision={}&limit={PAGE}", at.0, at.1),
         )?;
         let odd = || "la nube mandó una página que no se entiende".to_owned();
+        let before = log;
         for r in page["records"].as_array().ok_or_else(odd)? {
             let record: ExportRecord = serde_json::from_value(r.clone())
                 .map_err(|e| format!("la nube mandó un registro que no se entiende: {e}"))?;
+            if matches!(
+                record,
+                ExportRecord::Operation(_) | ExportRecord::Decision(_)
+            ) {
+                log += 1;
+            }
             records.push(record);
             lines.push(r.to_string());
         }
@@ -109,8 +125,20 @@ pub fn fetch(cfg: &Config, call: &Call) -> Result<Fetched, String> {
             page["next"]["op"].as_i64(),
             page["next"]["decision"].as_i64(),
         ) {
-            // a cursor that does not move on would ask for the same page forever
-            (Some(op), Some(d)) if op >= at.0 && d >= at.1 && (op, d) != at => at = (op, d),
+            // A cursor that does not move on would ask for the same page forever, and one that
+            // goes past what the cloud said it has, or a log longer than that, never ends.
+            // a page is cut only once it is full: one with no log record has no next
+            (Some(op), Some(d))
+                if log > before
+                    && op >= at.0
+                    && d >= at.1
+                    && (op, d) != at
+                    && op <= last_op.saturating_add(SLACK)
+                    && d <= last_decision.saturating_add(SLACK)
+                    && log <= last_op.saturating_add(last_decision).saturating_add(SLACK) =>
+            {
+                at = (op, d)
+            }
             _ => return Err(odd()),
         }
     }
@@ -330,9 +358,24 @@ pub fn note_restored(data: &Path, uploaded_op: i64) -> Result<(), String> {
 
 /// `POST /v1/writer`: this device becomes the one that writes; the one that did is displaced.
 pub fn take_over(cfg: &Config, call: &Call) -> Result<(), String> {
-    let body = json!({ "device": cfg.device }).to_string();
+    writer(cfg, call, false).map(drop)
+}
+
+/// `POST /v1/writer` only if nobody writes yet or this device already does: `Ok(None)` once it
+/// writes, `Ok(Some(writer))` when another device does (the cloud's word, not cleaned).
+pub fn claim(cfg: &Config, call: &Call) -> Result<Option<String>, String> {
+    writer(cfg, call, true)
+}
+
+fn writer(cfg: &Config, call: &Call, only_if_free: bool) -> Result<Option<String>, String> {
+    let body = json!({ "device": cfg.device, "only_if_free": only_if_free }).to_string();
     match call(cfg, "POST", "/v1/writer", Some(&body))? {
-        (200, _) => Ok(()),
+        (200, _) => Ok(None),
+        (409, said) => serde_json::from_str::<Value>(&said)
+            .ok()
+            .and_then(|v| v["writer"].as_str().map(str::to_owned))
+            .map(Some)
+            .ok_or_else(|| "la nube contestó 409".to_owned()),
         (401, _) => Err("la nube no acepta la clave".into()),
         (s, _) => Err(format!("la nube contestó {s}")),
     }

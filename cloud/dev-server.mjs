@@ -1,20 +1,21 @@
 // Serves worker.js over HTTP on this machine, on node:sqlite, for the tests and for trying it out.
-// node cloud/dev-server.mjs --token T [--db FILE]
+// CLIO_TOKEN=T node cloud/dev-server.mjs [--db FILE]   (the token never on the command line)
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import worker from './worker.js';
 import { d1 } from './d1-shim.mjs';
 
-const { values } = parseArgs({ options: { token: { type: 'string' }, db: { type: 'string' } } });
-if (!values.token) {
-  console.error('usage: node cloud/dev-server.mjs --token T [--db FILE]');
+const { values } = parseArgs({ options: { db: { type: 'string' } } });
+const token = process.env.CLIO_TOKEN;
+if (!token) {
+  console.error('usage: CLIO_TOKEN=T node cloud/dev-server.mjs [--db FILE]');
   process.exit(2);
 }
 
 const DB = d1(values.db ?? ':memory:');
 DB.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-const env = { DB, CLIO_TOKEN: values.token };
+const env = { DB, CLIO_TOKEN: token };
 
 const server = createServer(async (req, res) => {
   const chunks = [];
@@ -22,7 +23,8 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const send = (r) => res.writeHead(r.status, Object.fromEntries(r.headers));
   try {
-    // Only here: the rows of a table, so a test can compare them.
+    // Only here, for the tests: the rows of a table, without the token. It is test tooling and
+    // listens on 127.0.0.1 only; never deploy it.
     const dump = /^\/__dump\/([a-z_]+)$/.exec(url.pathname);
     let response;
     if (req.method === 'GET' && dump) {

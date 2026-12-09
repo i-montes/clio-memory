@@ -73,8 +73,13 @@ impl Cloud {
                 "tables": *self.tables.lock().unwrap()
             }),
             ("PUT", "/v1/tables") => {
-                let sent = seen.body.unwrap()["hashes"].as_object().unwrap().clone();
-                self.tables.lock().unwrap().extend(sent);
+                let b = seen.body.unwrap();
+                if b["last"] == true {
+                    self.tables
+                        .lock()
+                        .unwrap()
+                        .insert(b["table"].as_str().unwrap().into(), b["hash"].clone());
+                }
                 json!({"ok": true})
             }
             ("POST", "/v1/ops") => {
@@ -113,13 +118,39 @@ impl Cloud {
     }
 }
 
-fn op_ids(body: &Value) -> Vec<i64> {
+/// The records of a `POST /v1/ops`, which travel as their export lines.
+fn records(body: &Value) -> Vec<Value> {
     body["records"]
         .as_array()
         .unwrap()
         .iter()
+        .map(|r| serde_json::from_str(r.as_str().unwrap()).unwrap())
+        .collect()
+}
+
+fn op_ids(body: &Value) -> Vec<i64> {
+    records(body)
+        .iter()
         .filter(|r| r["type"] == "operation")
         .map(|r| r["id"].as_i64().unwrap())
+        .collect()
+}
+
+/// The `PUT /v1/tables` of a pass: table, and its rows parsed, each in one piece.
+fn puts(calls: &[Seen]) -> Vec<(String, Vec<Value>)> {
+    calls
+        .iter()
+        .filter(|c| c.method == "PUT")
+        .map(|c| {
+            let b = c.body.as_ref().unwrap();
+            assert_eq!((&b["piece"], &b["last"]), (&json!(0), &json!(true)));
+            let rows = b["rows"].as_array().unwrap();
+            let rows = rows
+                .iter()
+                .map(|r| serde_json::from_str(r.as_str().unwrap()).unwrap())
+                .collect();
+            (b["table"].as_str().unwrap().to_owned(), rows)
+        })
         .collect()
 }
 
@@ -191,15 +222,22 @@ fn what_is_missing_goes_up_in_order() {
         .iter()
         .map(|c| format!("{} {}", c.method, c.path))
         .collect();
-    assert_eq!(order, ["GET /v1/state", "PUT /v1/tables", "POST /v1/ops"]);
-    let tables = calls[1].body.as_ref().unwrap();
-    assert_eq!(tables["device"], "portatil");
+    let mut expected = vec!["GET /v1/state"];
+    expected.extend(["PUT /v1/tables"; 8]);
+    expected.push("POST /v1/ops");
+    assert_eq!(order, expected);
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.method == "PUT")
+            .all(|c| c.body.as_ref().unwrap()["device"] == "portatil")
+    );
     // every small table the first time, an empty one as []
-    assert_eq!(tables["tables"].as_object().unwrap().len(), 8);
-    assert_eq!(tables["tables"]["pins"], json!([]));
-    assert_eq!(tables["tables"]["scopes"].as_array().unwrap().len(), 1);
-    assert!(tables["tables"]["actors"].as_array().unwrap().len() >= 2);
-    assert_eq!(tables["hashes"].as_object().unwrap().len(), 8);
+    let tables: std::collections::BTreeMap<String, Vec<Value>> = puts(&calls).into_iter().collect();
+    assert_eq!(tables.len(), 8);
+    assert_eq!(tables["pins"], Vec::<Value>::new());
+    assert_eq!(tables["scopes"].len(), 1);
+    assert!(tables["actors"].len() >= 2);
     let post = &posts(&calls)[0];
     assert_eq!(post["device"], "portatil");
     assert_eq!(op_ids(post), [1, 2, 3]);
@@ -210,9 +248,7 @@ fn what_is_missing_goes_up_in_order() {
     );
     // neither the header nor usage travel
     assert!(
-        post["records"]
-            .as_array()
-            .unwrap()
+        records(post)
             .iter()
             .all(|r| r["type"] == "operation" || r["type"] == "decision")
     );
@@ -223,22 +259,10 @@ fn what_is_missing_goes_up_in_order() {
     f.engine.pin(id, f.person).unwrap();
     assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 2 });
     let calls = cloud.take();
-    let put = calls
-        .iter()
-        .find(|c| c.method == "PUT")
-        .unwrap()
-        .body
-        .clone()
-        .unwrap();
-    assert_eq!(
-        put["tables"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .collect::<Vec<_>>(),
-        ["pins"]
-    );
-    assert_eq!(put["tables"]["pins"].as_array().unwrap().len(), 1);
+    let put = puts(&calls);
+    assert_eq!(put.len(), 1);
+    assert_eq!(put[0].0, "pins");
+    assert_eq!(put[0].1.len(), 1);
     let post = &posts(&calls)[0];
     assert_eq!(op_ids(post), [4, 5]);
     assert_eq!(
@@ -254,10 +278,7 @@ fn what_is_missing_goes_up_in_order() {
     f.engine.unpin(id, f.person).unwrap();
     assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 0 });
     let calls = cloud.take();
-    assert_eq!(
-        calls[1].body.as_ref().unwrap()["tables"],
-        json!({"pins": []})
-    );
+    assert_eq!(puts(&calls), [("pins".to_owned(), Vec::new())]);
     assert!(posts(&calls).is_empty());
 }
 
@@ -470,14 +491,7 @@ fn a_cloud_rebuilt_empty_gets_everything_again() {
     note(&f, "el CI corre en Linux");
     assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 3 });
     let calls = cloud.take();
-    let put = calls
-        .iter()
-        .find(|c| c.method == "PUT")
-        .unwrap()
-        .body
-        .clone()
-        .unwrap();
-    assert_eq!(put["tables"].as_object().unwrap().len(), 8);
+    assert_eq!(puts(&calls).len(), 8);
     assert_eq!(op_ids(&posts(&calls)[0]), [1, 2, 3]);
 }
 
@@ -496,13 +510,15 @@ fn a_pass_with_a_budget_stops_when_it_is_spent_and_keeps_what_went_up() {
     for i in 0..450 {
         note(&f, &format!("nota número {i} sobre el tema {}", i * 7));
     }
-    // 3 s a call, as curl would with less: cut at its `max-time` (exit 28)
+    // 3 s a call but the tables' (eight, one a table), as curl would with less: cut at its
+    // `max-time` (exit 28)
     let bin = f._dir.path().join("bin");
     let curl = fakes::fake_cloud_curl(
         &bin,
-        r#"t=$(printf '%s\n' "$config" | sed -n 's/^max-time = //p')
+        r#"case "$config" in *'/v1/tables"'*) ;; *)
+t=$(printf '%s\n' "$config" | sed -n 's/^max-time = //p')
 if [ "$t" -lt 3 ]; then sleep "$t"; exit 28; fi
-sleep 3"#,
+sleep 3;; esac"#,
     );
     let start = std::time::Instant::now();
     let pass = sync(
@@ -510,11 +526,83 @@ sleep 3"#,
         &*clio_memory::cloud::http::curl_call_within(curl, 10),
     );
     let took = start.elapsed();
-    // GET, PUT tables and the first piece of five fit in 10 s; the second is cut
+    // GET, the tables and the first two pieces of five fit in 10 s; the third is cut
     assert_eq!(pass, Pass::Offline("tiempo agotado".into()));
     assert!(took < std::time::Duration::from_millis(11_500), "{took:?}");
-    assert_eq!(fakes::posted_ops(&bin).len(), 2);
+    assert_eq!(fakes::posted_ops(&bin).len(), 3);
     let st = state(f._dir.path());
-    assert_eq!(st.uploaded_op, 100);
+    assert_eq!(st.uploaded_op, 200);
     assert_eq!(st.last_error.as_deref(), Some("tiempo agotado"));
+}
+
+// Attack round, I1: `op_mark` of an operation this memory lacks is None, so a state of
+// `{last_op: 1e9, last_op_hash: null}` passed the divergence check, `uploaded_op` jumped to 1e9
+// and nothing was ever sent again.
+#[test]
+fn a_cloud_ahead_or_without_a_hash_is_not_this_log() {
+    for (last_op, hash) in [
+        (1_000_000_000, Value::Null),
+        (3, json!("x")),
+        (1, Value::Null),
+    ] {
+        let f = linked();
+        note(&f, "el build usa cargo");
+        note(&f, "las pruebas usan tempfile");
+        let cloud = Cloud::answering(move |s| {
+            (s.path == "/v1/state").then(|| {
+                Ok((
+                    200,
+                    json!({"protocol": 1, "worker_version": 1, "writer": null,
+                        "last_op": last_op, "last_op_hash": hash, "last_decision": 0, "tables": {}})
+                    .to_string(),
+                ))
+            })
+        });
+        assert_eq!(
+            cloud.pass(f._dir.path()),
+            Pass::Refused("diverged".into()),
+            "{last_op}"
+        );
+        assert!(cloud.take().iter().all(|c| c.method == "GET"));
+        let st = state(f._dir.path());
+        assert_eq!(st.uploaded_op, 0);
+        assert_eq!(st.last_error.as_deref(), Some("diverged"));
+        assert_eq!(pending(f._dir.path()), 2);
+    }
+}
+
+// Attack round, M4: joining another cloud kept the old one's upload state, so every pass to the
+// new cloud was `Nothing` while it stayed empty.
+#[test]
+fn another_cloud_gets_everything_from_the_start() {
+    let f = linked();
+    note(&f, "el build usa cargo");
+    note(&f, "las pruebas usan tempfile");
+    assert_eq!(Cloud::new().pass(f._dir.path()), Pass::Uploaded { ops: 2 });
+    // the same cloud saved again keeps its state
+    save(f._dir.path(), &cfg("portatil")).unwrap();
+    assert_eq!(state(f._dir.path()).uploaded_op, 2);
+    let mut other = cfg("portatil");
+    other.url = "https://otra.example.workers.dev".into();
+    save(f._dir.path(), &other).unwrap();
+    let second = Cloud::new();
+    assert_eq!(second.pass(f._dir.path()), Pass::Uploaded { ops: 2 });
+    assert_eq!(puts(&second.take()).len(), 8);
+}
+
+// Attack round, M2: a 300 MB answer was read whole into the agent's process.
+#[test]
+fn an_answer_past_64_mb_is_not_read_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let curl = dir.path().join("curl");
+    std::fs::write(
+        &curl,
+        "#!/bin/sh\ncat > /dev/null\nhead -c 70000000 /dev/zero | tr '\\0' ' '\nprintf '{}\\n200'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let got =
+        clio_memory::cloud::http::curl_call(curl, 30)(&cfg("portatil"), "GET", "/v1/state", None);
+    assert_eq!(got, Err("la respuesta pasa de 64 MB".into()));
 }

@@ -158,8 +158,9 @@ esac
 /// A fake `curl` that answers as the cloud's Worker: it appends what it reads on stdin (its
 /// `--config`) to `<dir>/curl.log`, with a `----` line after each call, runs `before` (shell,
 /// e.g. `sleep 2`, `exit 6`, `writer='"otro"'` for another device writing, `worker_version=0`
-/// for an older Worker, or `protocol=0` for one of another protocol), then answers a
-/// `GET` with an empty cloud and anything else with `{"ok":true}`. Its `PATH` is its own, so
+/// for an older Worker, `protocol=0` for one of another protocol, or `last_op=9` and
+/// `last_op_hash='"h"'` for a log that far), then answers a `GET` with an empty cloud and anything
+/// else with `{"ok":true}`. Its `PATH` is its own, so
 /// the `PATH` it is found on can be its folder alone.
 pub fn fake_cloud_curl(dir: &Path, before: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -174,9 +175,11 @@ printf '%s\n----\n' "$config" >> '{log}'
 writer=null
 worker_version=1
 protocol=1
+last_op=0
+last_op_hash=null
 {before}
 case "$config" in
-  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":$protocol,\"worker_version\":$worker_version,\"writer\":$writer,\"last_op\":0,\"last_decision\":0,\"last_op_hash\":null,\"tables\":{{}}}}";;
+  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":$protocol,\"worker_version\":$worker_version,\"writer\":$writer,\"last_op\":$last_op,\"last_decision\":0,\"last_op_hash\":$last_op_hash,\"tables\":{{}}}}";;
   *) printf '%s\n200' '{{"ok":true}}';;
 esac
 "#,
@@ -323,7 +326,7 @@ pub fn dev_cloud() -> Option<DevCloud> {
     let token = "ef".repeat(32);
     let mut child = Command::new("node")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/cloud/dev-server.mjs"))
-        .args(["--token", &token])
+        .env("CLIO_TOKEN", &token)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

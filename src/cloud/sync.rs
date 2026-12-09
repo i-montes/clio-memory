@@ -18,7 +18,10 @@ use crate::{Engine, OpenMode, SystemClock};
 
 /// At most this many log records in one `POST /v1/ops`...
 pub const CHUNK_RECORDS: usize = 100;
-/// ...and this many bytes of them; one record bigger than this travels alone.
+/// ...and this many bytes of them, as they travel (each record's line as a JSON string); one
+/// record bigger than this travels alone. The same bound cuts a small table into the pieces of
+/// `PUT /v1/tables`. The Worker binds each piece as one parameter, which D1 wants under 2 MB (the
+/// Worker keeps a request's statements bounded: see `cloud/worker.js`).
 pub const CHUNK_BYTES: usize = 500 * 1024;
 
 /// The small tables, by the `type` of their export lines; `usage` never travels.
@@ -168,10 +171,7 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
         Ok(_) => return Pass::Off,
         Err(e) => return Pass::Refused(e),
     };
-    // the protocol is in the key: a binary updated since asks again
-    let config = std::fs::read(config_path(data))
-        .ok()
-        .map(|b| content_hash(&format!("{PROTOCOL}:{}", String::from_utf8_lossy(&b))));
+    let config = key_of(data);
     let seen = state(data);
     if seen.stopped_with.is_some() && seen.stopped_with == config {
         return match seen.displaced_by {
@@ -184,6 +184,13 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
         Ok(None) => return Pass::Busy,
         Err(e) => return Pass::Offline(format!("cloud.lock: {e}")),
     };
+    // `setup cloud --remove` or a new cloud may have changed `cloud.json` since it was read (they
+    // take the lock): this pass then neither calls nor writes the state of the cloud it read
+    match key_of(data) {
+        None => return Pass::Off,
+        now if now != config => return Pass::Busy,
+        _ => {}
+    }
     // read again under the lock: a pass that just ended may have moved it
     let mut st = state(data);
     let pass = upload(data, &cfg, call, &mut st).unwrap_or_else(|p| p);
@@ -220,6 +227,14 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
     pass
 }
 
+/// What a stop is noted with: sha256 of the protocol and `cloud.json` (a binary updated since asks
+/// again); `None` without the file.
+fn key_of(data: &Path) -> Option<String> {
+    std::fs::read(config_path(data))
+        .ok()
+        .map(|b| content_hash(&format!("{PROTOCOL}:{}", String::from_utf8_lossy(&b))))
+}
+
 fn open(data: &Path) -> crate::Result<Engine> {
     Engine::open(
         &data.join(DB_FILE),
@@ -228,10 +243,14 @@ fn open(data: &Path) -> crate::Result<Engine> {
     )
 }
 
+/// A record as it travels (its export line, which the cloud keeps and gives back as it is), and
+/// parsed.
+type Line = (String, Value);
+
 /// What an export says, split: the log records, and each small table's lines.
 struct Export {
-    log: Vec<Value>,
-    tables: BTreeMap<&'static str, Vec<(String, Value)>>,
+    log: Vec<Line>,
+    tables: BTreeMap<&'static str, Vec<Line>>,
 }
 
 impl Export {
@@ -248,7 +267,7 @@ impl Export {
             let record: Value = serde_json::from_str(line).map_err(local)?;
             let kind = record["type"].as_str().unwrap_or("");
             if kind == "operation" || kind == "decision" {
-                export.log.push(record);
+                export.log.push((line.to_owned(), record));
             } else if let Some(rows) = TABLES
                 .iter()
                 .find(|(t, _)| *t == kind)
@@ -303,6 +322,11 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
         });
     }
     let (cloud_op, cloud_decision) = (int("last_op")?, int("last_decision")?);
+    // A cloud ahead of this log, or with operations and no hash, is not this log: only a broken
+    // or hostile Worker says so, and believing it would stop every upload in silence.
+    if !(0..=local_last).contains(&cloud_op) || (cloud_op > 0 && cloud["last_op_hash"].is_null()) {
+        return Err(Pass::Refused("diverged".into()));
+    }
     let mark = |id: i64| match id {
         0 => Ok(None),
         id => engine.op_mark(id).map_err(local),
@@ -325,31 +349,33 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
         .filter(|(name, hash)| st.tables.get(*name) != Some(hash))
         .map(|(name, _)| name)
         .collect();
-    if !changed.is_empty() {
-        let tables: serde_json::Map<String, Value> = changed
+    // each changed table in pieces; the last one replaces it in the cloud
+    for name in changed {
+        let rows: Vec<&str> = export.tables[name.as_str()]
             .iter()
-            .map(|name| {
-                let rows = export.tables[name.as_str()].iter().map(|(_, r)| r.clone());
-                (name.to_string(), Value::Array(rows.collect()))
-            })
+            .map(|(l, _)| l.as_str())
             .collect();
-        let sent: serde_json::Map<String, Value> = changed
-            .iter()
-            .map(|name| (name.to_string(), Value::from(hashes[*name].clone())))
-            .collect();
-        let body = json!({"device": cfg.device, "tables": tables, "hashes": sent});
-        ask(cfg, call, "PUT", "/v1/tables", Some(&body.to_string()))?;
-        for name in changed {
-            st.tables.insert(name.clone(), hashes[name].clone());
+        let pieces = pieces(&rows);
+        for (piece, rows) in pieces.iter().enumerate() {
+            let body = json!({
+                "device": cfg.device,
+                "table": name,
+                "rows": rows,
+                "piece": piece,
+                "last": piece + 1 == pieces.len(),
+                "hash": hashes[name],
+            });
+            ask(cfg, call, "PUT", "/v1/tables", Some(&body.to_string()))?;
         }
+        st.tables.insert(name.clone(), hashes[name].clone());
     }
 
     let mut ops = 0;
     for chunk in chunks(export.log) {
         let ids: Vec<i64> = chunk
             .iter()
-            .filter(|r| r["type"] == "operation")
-            .filter_map(|r| r["id"].as_i64())
+            .filter(|(_, r)| r["type"] == "operation")
+            .filter_map(|(_, r)| r["id"].as_i64())
             .collect();
         let last = ids.last().copied().unwrap_or(st.uploaded_op);
         // decisions with no operation anywhere: nothing in the log to hang them on
@@ -360,7 +386,7 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
             "device": cfg.device,
             "prev_hash": mark(st.uploaded_op)?,
             "last_hash": last_hash,
-            "records": chunk,
+            "records": chunk.iter().map(|(l, _)| l).collect::<Vec<_>>(),
         });
         ask(cfg, call, "POST", "/v1/ops", Some(&body.to_string()))?;
         st.uploaded_op = last;
@@ -369,21 +395,45 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
     Ok(Pass::Uploaded { ops })
 }
 
+/// The bytes a line takes in a request: as a JSON string.
+fn travels(line: &str) -> usize {
+    Value::from(line).to_string().len()
+}
+
+/// A small table's lines in pieces of at most `CHUNK_BYTES` as they travel (one bigger line goes
+/// alone); an empty table is one empty piece.
+fn pieces<'a>(rows: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut out = vec![Vec::new()];
+    let mut bytes = 0;
+    for row in rows {
+        let size = travels(row);
+        if bytes + size > CHUNK_BYTES && out.last().is_some_and(|p| !p.is_empty()) {
+            out.push(Vec::new());
+            bytes = 0;
+        }
+        bytes += size;
+        if let Some(piece) = out.last_mut() {
+            piece.push(*row);
+        }
+    }
+    out
+}
+
 /// The log in pieces of at most `CHUNK_RECORDS` records and `CHUNK_BYTES`, each operation with
 /// the decisions that name it; in each piece the operations by id, then the decisions by id.
-fn chunks(log: Vec<Value>) -> Vec<Vec<Value>> {
-    let (ops, decisions): (Vec<Value>, Vec<Value>) =
-        log.into_iter().partition(|r| r["type"] == "operation");
-    let mut units: Vec<Vec<Value>> = ops.into_iter().map(|o| vec![o]).collect();
+fn chunks(log: Vec<Line>) -> Vec<Vec<Line>> {
+    let (ops, decisions): (Vec<Line>, Vec<Line>) =
+        log.into_iter().partition(|(_, r)| r["type"] == "operation");
+    let mut units: Vec<Vec<Line>> = ops.into_iter().map(|o| vec![o]).collect();
     let index: HashMap<i64, usize> = units
         .iter()
         .enumerate()
-        .filter_map(|(i, u)| Some((u[0]["id"].as_i64()?, i)))
+        .filter_map(|(i, u)| Some((u[0].1["id"].as_i64()?, i)))
         .collect();
     // A decision with no operation of its own here goes where the one before it went.
     let mut at = 0;
     for d in decisions {
-        if let Some(&i) = d["op"].as_i64().and_then(|op| index.get(&op)) {
+        if let Some(&i) = d.1["op"].as_i64().and_then(|op| index.get(&op)) {
             at = i;
         }
         if units.is_empty() {
@@ -392,9 +442,9 @@ fn chunks(log: Vec<Value>) -> Vec<Vec<Value>> {
         units[at].push(d);
     }
     let mut chunks = Vec::new();
-    let (mut current, mut bytes): (Vec<Value>, usize) = (Vec::new(), 0);
+    let (mut current, mut bytes): (Vec<Line>, usize) = (Vec::new(), 0);
     for unit in units {
-        let size: usize = unit.iter().map(|r| r.to_string().len()).sum();
+        let size: usize = unit.iter().map(|(l, _)| travels(l)).sum();
         if !current.is_empty()
             && (current.len() + unit.len() > CHUNK_RECORDS || bytes + size > CHUNK_BYTES)
         {
@@ -408,7 +458,7 @@ fn chunks(log: Vec<Value>) -> Vec<Vec<Value>> {
         chunks.push(current);
     }
     for chunk in &mut chunks {
-        chunk.sort_by_key(|r| (r["type"] != "operation", r["id"].as_i64()));
+        chunk.sort_by_key(|(_, r)| (r["type"] != "operation", r["id"].as_i64()));
     }
     chunks
 }

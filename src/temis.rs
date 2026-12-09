@@ -277,9 +277,13 @@ pub fn curl_post(curl: PathBuf) -> Box<Post> {
     Box::new(move |cfg, path, body| run_curl(&curl, &curl_config(cfg, path, body), &cfg.token))
 }
 
+/// The most a call to the cloud or to Temis reads of an answer.
+pub(crate) const MAX_BODY: u64 = 64 * 1024 * 1024;
+
 /// Runs `curl --config -` with `config` on its standard input: (status, body), or a short reason
 /// without `token` (raw or escaped). The config must end with `write-out = "\n%{http_code}"`.
 pub(crate) fn run_curl(curl: &Path, config: &str, token: &str) -> Result<(u16, String), String> {
+    use std::io::Read;
     // What curl says on stderr, one short line, without the token.
     let scrub = |s: &str| {
         let line = s.lines().next().unwrap_or("").trim();
@@ -287,7 +291,8 @@ pub(crate) fn run_curl(curl: &Path, config: &str, token: &str) -> Result<(u16, S
         line.chars().take(120).collect::<String>()
     };
     let mut cmd = Command::new(curl);
-    cmd.args(["--config", "-"])
+    // `-q` first: the person's ~/.curlrc is not read (a `trace-ascii` there would write the token)
+    cmd.args(["-q", "--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -297,12 +302,29 @@ pub(crate) fn run_curl(curl: &Path, config: &str, token: &str) -> Result<(u16, S
         // A curl that exits early closes the pipe: its status says why.
         let _ = stdin.write_all(config.as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-    if !out.status.success() {
-        let said = scrub(&String::from_utf8_lossy(&out.stderr));
-        return Err(format!("curl falló ({}): {said}", out.status));
+    // `max-filesize` stops a body that says its size; this, one that does not
+    let mut body = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(MAX_BODY + 16)
+            .read_to_end(&mut body)
+            .map_err(|e| format!("curl: {e}"))?;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    if body.len() as u64 > MAX_BODY {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("la respuesta pasa de {} MB", MAX_BODY >> 20));
+    }
+    let mut stderr = Vec::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_end(&mut stderr);
+    }
+    let status = child.wait().map_err(|e| format!("curl: {e}"))?;
+    if !status.success() {
+        let said = scrub(&String::from_utf8_lossy(&stderr));
+        return Err(format!("curl falló ({status}): {said}"));
+    }
+    let text = String::from_utf8_lossy(&body);
     let (body, code) = text.rsplit_once('\n').ok_or("curl no devolvió un código")?;
     let code = code
         .trim()

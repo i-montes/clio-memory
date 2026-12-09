@@ -701,7 +701,7 @@ pub fn install_runtime(
 /// Downloads `url` to `to` with `curl`.
 pub fn curl_get(curl: &Path, url: &str, to: &Path) -> Result<(), String> {
     let ok = Command::new(curl)
-        .args(["-fL", "--retry", "3", "--progress-bar", "-o"])
+        .args(["-q", "-fL", "--retry", "3", "--progress-bar", "-o"])
         .arg(to)
         .arg(url)
         .status()
@@ -744,7 +744,7 @@ pub fn curl_get_watching(
     on_bytes: &dyn Fn(u64),
 ) -> Result<(), String> {
     let mut cmd = Command::new(curl);
-    cmd.args(["-fsSL", "--retry", "3", "-o"])
+    cmd.args(["-q", "-fsSL", "--retry", "3", "-o"])
         .arg(to)
         .arg(url)
         .stdin(Stdio::null())

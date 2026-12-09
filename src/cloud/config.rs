@@ -68,10 +68,22 @@ pub fn load(data: &Path) -> Result<Answer, String> {
     }
 }
 
-/// Written whole, 0600, or not at all; answer "yes".
+/// Written whole, 0600, or not at all; answer "yes". Another cloud (another URL or token) than the
+/// saved one starts its upload state over (`cloud-state.json` goes), so the next pass sends it
+/// everything; that waits for a pass that runs, which would write the old cloud's state back.
 pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
+    let another = matches!(load(data), Ok(Answer::Yes(old)) if (&old.url, &old.token) != (&cfg.url, &cfg.token));
+    let _lock = if another {
+        Some(super::lock(data)?)
+    } else {
+        None
+    };
     let value = json!({"url": cfg.url, "token": cfg.token, "device": cfg.device, "answer": "yes"});
-    write_private(data, &config_path(data), &value)
+    write_private(data, &config_path(data), &value)?;
+    if another {
+        remove_file(&super::state_path(data))?;
+    }
+    Ok(())
 }
 
 /// Remembers a "no" so the setup does not ask again.

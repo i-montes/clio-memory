@@ -480,3 +480,110 @@ fn a_running_daemon_is_refused_before_anything() {
     assert!(!config_path(&data).exists());
     assert!(!state_path(&data).exists());
 }
+
+/// The export's lines but the header and usage, as the engine writes them.
+fn export_lines(db: &Path) -> Vec<String> {
+    let engine = Engine::open(db, OpenMode::ReadOnly, Arc::new(SystemClock)).unwrap();
+    let mut out = Vec::new();
+    engine.export(&mut out).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with(r#"{"type":"header""#) && !l.starts_with(r#"{"type":"usage""#))
+        .map(str::to_owned)
+        .collect()
+}
+
+// Attack round, C1: the Worker parsed every record into JS numbers, so i64::MAX came back as
+// 9223372036854776000 (the restore refused the whole cloud) and 2^53+1 as 2^53 (a different
+// memory, with no warning). An import an agent can run plants either.
+#[test]
+fn big_integers_go_up_and_come_back_byte_for_byte() {
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    link_a(&f, &cloud);
+    note(&f, "una nota cualquiera");
+    let loose = "{\"content\":\"vale para siempre\",\"valid_to\":9223372036854775807}\n\
+                 {\"content\":\"vale casi para siempre\",\"valid_to\":9007199254740993}\n";
+    let s = f
+        .engine
+        .import_memories(
+            &mut loose.as_bytes(),
+            f.scope,
+            f.person,
+            &ImportOpts::default(),
+        )
+        .unwrap();
+    assert_eq!(s.added, 2, "{s:?}");
+    assert!(matches!(
+        sync_default(f._dir.path(), 30),
+        Pass::Uploaded { .. }
+    ));
+    let sent = export_lines(&f.path);
+    assert!(sent.iter().any(|l| l.contains("9223372036854775807")));
+    assert!(sent.iter().any(|l| l.contains("9007199254740993")));
+    let t = tempfile::tempdir().unwrap();
+    let data = empty_machine(&t);
+    restore_lib(&data, &cloud, "b");
+    assert_eq!(export_lines(&data.join("memory.db")), sent);
+}
+
+// Attack round, M1: a cloud whose export said `next` forever, with empty pages, kept the restore
+// asking page after page with no end.
+#[test]
+fn an_export_that_never_ends_is_refused() {
+    let cfg = Config {
+        url: "https://nube.test".into(),
+        token: "ab".repeat(32),
+        device: String::new(),
+    };
+    const HEADER: &str = r#"{"type":"header","format":"clio-memory-export","format_version":"1.1.0","schema_version":2,"exported_at":1}"#;
+    fn op(id: i64) -> String {
+        format!(
+            r#"{{"type":"operation","id":{id},"scope":1,"kind":"Purge","memory":1,"changes":[],"actor":1,"reason":"","at":1,"reverts":null,"trace_id":null}}"#
+        )
+    }
+    // empty pages, each one step on; then full pages past what the state says the cloud has
+    for full in [false, true] {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pages = asked.clone();
+        let call = move |_: &Config, _: &str, path: &str, _: Option<&str>| {
+            if path == "/v1/state" {
+                return Ok((
+                    200,
+                    r#"{"protocol":1,"writer":"a","last_op":1,"last_op_hash":"x","last_decision":0}"#
+                        .to_owned(),
+                ));
+            }
+            let n = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as i64;
+            // where the test itself stops a restore that would ask forever
+            if n > 20_000 {
+                return Err("sin fin".to_owned());
+            }
+            let records = match (n, full) {
+                (0, false) => HEADER.to_owned(),
+                (_, false) => String::new(),
+                (0, true) => format!("{HEADER},{}", op(1)),
+                (n, true) => op(n + 1),
+            };
+            Ok((
+                200,
+                format!(
+                    r#"{{"records":[{records}],"next":{{"op":{},"decision":0}}}}"#,
+                    n + 1
+                ),
+            ))
+        };
+        let e = fetch(&cfg, &call).unwrap_err();
+        assert!(e.contains("no se entiende"), "{e}");
+        let n = asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            if full {
+                n > 10_000 && n <= 10_010
+            } else {
+                n == 1
+            },
+            "{n} pages"
+        );
+    }
+}

@@ -758,6 +758,10 @@ fn status_says_when_the_daemon_is_older_and_leaves_with_the_next_call() {
 
 /// A folder linked to the fake cloud, whose daemon finds the fake `curl` (which runs `before`)
 /// first and waits `delay_ms` before a pass.
+/// 2 s a call; the eight small tables of a first pass (one call each) take 2 s together.
+const TWO_SECONDS_A_CALL: &str =
+    r#"case "$config" in *'/v1/tables"'*) sleep 0.25;; *) sleep 2;; esac"#;
+
 fn linked(before: &str, delay_ms: &str) -> (Folder, PathBuf) {
     let mut f = folder("30");
     let bin = f.home.join("bin");
@@ -812,7 +816,7 @@ fn the_daemon_uploads_shortly_after_a_write() {
 
 #[test]
 fn the_daemon_answers_before_it_uploads() {
-    let (f, bin) = linked("sleep 2", "0");
+    let (f, bin) = linked(TWO_SECONDS_A_CALL, "0");
     f.status();
     let start = Instant::now();
     let answer = save(&f, "usa cargo test");
@@ -829,7 +833,7 @@ fn the_daemon_answers_before_it_uploads() {
 #[test]
 fn a_write_during_a_pass_goes_up_after_it() {
     // 2 s a call: the first pass runs from 2 s to 8 s and reads the memory at 4 s
-    let (f, bin) = linked("sleep 2", "2000");
+    let (f, bin) = linked(TWO_SECONDS_A_CALL, "2000");
     save(&f, "usa cargo test");
     std::thread::sleep(Duration::from_secs(5));
     // its pass, at 7 s, finds the first one running and tries again at 9 s

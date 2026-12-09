@@ -1,5 +1,5 @@
-//! One call to the cloud's Worker: `curl --config -`, with the token on curl's standard input and
-//! never in its arguments.
+//! One call to the cloud's Worker: `curl -q --config -` (never the person's `~/.curlrc`), with
+//! the token on curl's standard input and never in its arguments.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ fn curl_config(
         ),
         format!(r#"request = "{}""#, esc(method)),
         format!("max-time = {max_time}"),
+        format!("max-filesize = {}", crate::temis::MAX_BODY),
         "silent".into(),
         "show-error".into(),
         // `[]` and `{}` in the URL are not curl's ranges.

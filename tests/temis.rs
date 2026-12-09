@@ -383,7 +383,8 @@ fn curl_runs_with_the_config_on_stdin() {
 
     let t = Temis::new(cfg(), curl_post(curl));
     assert_eq!(t.health(), Ok("t".into()));
-    assert_eq!(std::fs::read_to_string(&args).unwrap(), "--config\n-\n");
+    // `-q` first: ~/.curlrc is never read (a `trace-ascii` there would write the token down)
+    assert_eq!(std::fs::read_to_string(&args).unwrap(), "-q\n--config\n-\n");
     let stdin = std::fs::read_to_string(&input).unwrap();
     assert!(
         stdin.contains(r#"url = "https://h/temis/health""#),

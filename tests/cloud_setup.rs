@@ -18,8 +18,9 @@ struct Machine {
     bin: PathBuf,
 }
 
-/// A machine with a fake `curl` that answers like the Worker (and is down with `<bin>/down`, an
-/// older Worker with `<bin>/old`, and another device's cloud with `<bin>/writer`), and no `wrangler`.
+/// A machine with a fake `curl` that answers like the Worker (and is down with `<bin>/down`, refuses
+/// the token with `<bin>/refuse`, is an older Worker with `<bin>/old` until the fake `wrangler`
+/// deployed, and another device's cloud with `<bin>/writer`), and no `wrangler`.
 fn machine() -> Machine {
     let t = tempfile::tempdir().unwrap();
     let (data, bin) = (t.path().join("data"), t.path().join("bin"));
@@ -29,7 +30,8 @@ fn machine() -> Machine {
         &bin,
         &format!(
             r#"[ -f '{b}/down' ] && exit 6
-[ -f '{b}/old' ] && worker_version=0
+[ -f '{b}/refuse' ] && {{ printf '%s\n401' '{{"error":"unauthorized"}}'; exit 0; }}
+[ -f '{b}/old' ] && [ ! -f '{b}/deployed.jsonc' ] && worker_version=0
 [ -f '{b}/writer' ] && writer="\"$(cat '{b}/writer')\"""#
         ),
     );
@@ -323,9 +325,78 @@ fn a_redeploy_never_creates_a_database() {
     assert_eq!(std::fs::read(m.data.join("cloud.json")).unwrap(), before);
 }
 
-// The same names in another account deploy elsewhere: cloud.json keeps pointing at its own cloud.
+// A connected cloud whose Wrangler account holds another device's database: nothing is written
+// there (its token stays), and no advice to delete anything.
 #[test]
-fn a_redeploy_to_another_address_leaves_cloud_json() {
+fn a_redeploy_into_another_devices_database_is_refused() {
+    let m = machine();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("otro"),
+            ..WranglerOpts::default()
+        },
+    );
+    let before = link_at(&m.data, FAKE_WORKER_URL);
+    std::fs::write(m.bin.join("old"), "").unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 1, "{}", said(&o));
+    assert!(
+        said(&o).contains(
+            "la base clio-memory de esta cuenta es de otro equipo («otro»): no se desplegó nada"
+        ),
+        "{}",
+        said(&o)
+    );
+    assert!(!said(&o).contains("wrangler delete"), "{}", said(&o));
+    let calls = m.wrangler();
+    assert_eq!(count(&calls, &["deploy"]), 0, "{calls:?}");
+    assert_eq!(count(&calls, &["secret"]), 0, "{calls:?}");
+    assert_eq!(std::fs::read(m.data.join("cloud.json")).unwrap(), before);
+}
+
+// This device's own database, its Worker reached by a domain of the person's: deployed there,
+// and cloud.json keeps the address it had; the version is noted, so a run again deploys nothing.
+#[test]
+fn a_redeploy_keeps_the_address_cloud_json_has() {
+    let m = machine();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("portatil"),
+            ..WranglerOpts::default()
+        },
+    );
+    let before = link_at(&m.data, "https://memoria.example.org");
+    std::fs::write(m.bin.join("old"), "").unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(!said(&o).contains("wrangler delete"), "{}", said(&o));
+    let calls = m.wrangler();
+    assert_eq!(count(&calls, &["deploy"]), 1, "{calls:?}");
+    assert_eq!(
+        std::fs::read_to_string(m.bin.join("secret"))
+            .unwrap()
+            .trim(),
+        "ab".repeat(32)
+    );
+    assert_eq!(std::fs::read(m.data.join("cloud.json")).unwrap(), before);
+    assert_eq!(
+        clio_memory::cloud::state(&m.data).worker_version,
+        Some(clio_memory::cloud::WORKER_VERSION)
+    );
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert_eq!(count(&m.wrangler(), &["deploy"]), 1);
+    assert_eq!(std::fs::read(m.data.join("cloud.json")).unwrap(), before);
+}
+
+#[test]
+fn a_cloud_that_refuses_the_key_says_the_way_out() {
     let m = machine();
     fake_wrangler(
         &m.bin,
@@ -335,13 +406,22 @@ fn a_redeploy_to_another_address_leaves_cloud_json() {
             ..WranglerOpts::default()
         },
     );
-    let before = link_at(&m.data, "https://clio-memory.otra-cuenta.workers.dev");
-    std::fs::write(m.bin.join("old"), "").unwrap();
+    let before = link_at(&m.data, FAKE_WORKER_URL);
+    std::fs::write(m.bin.join("refuse"), "").unwrap();
     let o = m.run(&["setup", "cloud"]);
     assert_eq!(code(&o), 1, "{}", said(&o));
-    assert!(said(&o).contains("otra cuenta"), "{}", said(&o));
+    let text = said(&o);
+    assert!(text.contains("no acepta su clave"), "{text}");
+    assert!(!text.contains("no se llegó"), "{text}");
+    for way in [
+        "`clio-memory setup cloud --remove` y luego `clio-memory setup cloud`",
+        "`clio-memory cloud link`",
+        "`clio-memory setup cloud --url URL --token-stdin`",
+    ] {
+        assert!(text.contains(way), "{way}: {text}");
+    }
+    assert!(m.wrangler().is_empty());
     assert_eq!(std::fs::read(m.data.join("cloud.json")).unwrap(), before);
-    assert!(posted_ops(&m.bin).is_empty());
 }
 
 #[test]

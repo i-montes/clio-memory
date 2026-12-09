@@ -88,6 +88,9 @@ fn curl_of(env: &Env) -> PathBuf {
     env.program("curl").unwrap_or_else(|| "curl".into())
 }
 
+/// What `ask_state` says of a 401.
+const REFUSED_KEY: &str = "la nube no acepta la clave";
+
 /// `GET /v1/state`: the cloud's answer, or why there was none.
 fn ask_state(curl: &Path, cfg: &Config, max_time: u32) -> Result<Value, String> {
     let (status, body) = curl_call(curl.to_path_buf(), max_time)(cfg, "GET", "/v1/state", None)?;
@@ -96,7 +99,7 @@ fn ask_state(curl: &Path, cfg: &Config, max_time: u32) -> Result<Value, String> 
             .ok()
             .filter(Value::is_object)
             .ok_or_else(|| "la nube contestó algo que no se entiende".to_owned()),
-        401 => Err("la nube no acepta la clave".into()),
+        401 => Err(REFUSED_KEY.into()),
         s => Err(format!("la nube contestó {s}")),
     }
 }
@@ -148,13 +151,23 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             }
             // an older Worker: deployed again below, only in its own account and at its address
             Ok(_) => {}
-            // not reached, or it refused this device's token: nothing is deployed from here
+            // nothing is deployed from here: replacing the token would cut off whoever holds it
+            Err(e) if e == REFUSED_KEY => {
+                return fail(
+                    screen,
+                    "nube",
+                    format!(
+                        "la nube de este equipo ({}) no acepta su clave: no se desplegó nada. Para conectarlo de nuevo: `clio-memory setup cloud --remove` y luego `clio-memory setup cloud`, o `clio-memory cloud link` en el equipo que sí sube y aquí `clio-memory setup cloud --url URL --token-stdin`",
+                        cfg.url
+                    ),
+                );
+            }
             Err(e) => {
                 return fail(
                     screen,
                     "nube",
                     format!(
-                        "no se llegó a la nube de este equipo ({}): {e}; no se desplegó nada",
+                        "no se llegó a la nube de este equipo ({}): {e}; no se desplegó nada (vuelve a correrlo con conexión)",
                         cfg.url
                     ),
                 );
@@ -186,13 +199,22 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     let id = match wrangler::database_id(&w) {
         Err(e) => return fail(screen, "base", e),
         Ok(Some(id)) => {
-            // Someone's cloud already: its Worker's token is not replaced from here.
-            if saved.is_none() {
-                match wrangler::writer(&w, &id) {
-                    Err(e) => return fail(screen, "base", e),
-                    Ok(Some(other)) if other != device => return others(screen, data, &other),
-                    Ok(_) => {}
+            // Another device's cloud: its Worker's token is not replaced from here, before any
+            // wrangler write. (One nobody has written to yet has no writer.)
+            match wrangler::writer(&w, &id) {
+                Err(e) => return fail(screen, "base", e),
+                Ok(Some(other)) if other != device && saved.is_some() => {
+                    return fail(
+                        screen,
+                        "base",
+                        format!(
+                            "la base {} de esta cuenta es de otro equipo («{other}»): no se desplegó nada",
+                            wrangler::NAME
+                        ),
+                    );
                 }
+                Ok(Some(other)) if other != device => return others(screen, data, &other),
+                Ok(_) => {}
             }
             step(
                 screen,
@@ -228,29 +250,21 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             Err(e) => return fail(screen, "Worker", e),
         },
     };
-    let url = match wrangler::deploy(&w, &id, &token) {
+    let printed = match wrangler::deploy(&w, &id, &token) {
         Ok(url) => {
             step(screen, "Worker", Ok(format!("desplegado en {url}")))?;
             url
         }
         Err(e) => return fail(screen, "Worker", e),
     };
-    if let Some(cfg) = saved.as_ref().filter(|c| c.url != url) {
-        return fail(
-            screen,
-            "Worker",
-            format!(
-                "quedó en {url}, pero la nube de este equipo está en {}: la sesión de Wrangler es de otra cuenta. cloud.json no cambió; `wrangler delete --name {}` quita lo que se desplegó allí",
-                cfg.url,
-                wrangler::NAME
-            ),
-        );
-    }
+    // A cloud already connected keeps its address: the database is its own (its writer is this
+    // device), and the person may reach the Worker by a domain of their own.
+    let url = saved.as_ref().map_or(printed, |c| c.url.clone());
     let cfg = Config { url, token, device };
     match ask_state(&curl, &cfg, 30) {
         Ok(state) => finish(screen, data, &curl, cfg, &state),
         Err(e) => {
-            // kept, so a run again deploys with the same token
+            // kept: a run again finds its token, and only waits for the Worker to answer
             if let Err(e) = cloud::save(data, &cfg) {
                 return fail(screen, "nube", e);
             }

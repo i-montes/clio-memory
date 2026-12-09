@@ -168,11 +168,11 @@ pub fn run_judged(
     opts: &Options,
 ) -> Result<Slept, String> {
     if !opts.dry_run {
-        crate::cloud::sync_default(data, 10);
+        crate::cloud::sync_each(data, 10);
     }
     let slept = sleep_once(data, model, merger, judge, opts);
     if !opts.dry_run && slept.is_ok() {
-        crate::cloud::sync_default(data, 10);
+        crate::cloud::sync_each(data, 10);
     }
     slept
 }

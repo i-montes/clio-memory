@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::http::{Call, curl_call};
+use super::http::{Call, curl_call, curl_call_within};
 use super::{Answer, Config, PROTOCOL, config_path, load};
 use crate::agent::memory::DB_FILE;
 use crate::normalize::content_hash;
@@ -92,30 +92,43 @@ pub fn pending(data: &Path) -> u64 {
     u64::try_from(last - state(data).uploaded_op).unwrap_or(0)
 }
 
-/// A pass with the real `curl`, `max_time` seconds per call.
+/// A pass with the real `curl`, all of it within `max_time` seconds (it stops `Offline` with what
+/// already went up kept): for whoever waits on it.
 pub fn sync_default(data: &Path, max_time: u32) -> Pass {
+    sync(data, &*curl_call_within(PathBuf::from("curl"), max_time))
+}
+
+/// A pass with the real `curl`, `max_time` seconds for each call: for the daemon and the sleep,
+/// where nobody waits on it.
+pub(crate) fn sync_each(data: &Path, max_time: u32) -> Pass {
     sync(data, &*curl_call(PathBuf::from("curl"), max_time))
 }
 
 /// A pass with the real `curl` on a thread of its own, `delay` from now (`CLIO_MEMORY_CLOUD_DELAY_MS`
 /// instead, when set). While one waits for its turn, another is not scheduled; once it starts,
-/// the next write schedules a new one. The waiting thread holds nothing.
+/// the next write schedules a new one. One that finds another pass running (`Busy`) waits once
+/// more, so a write made during that pass is not left behind. The waiting thread holds nothing.
 pub fn schedule(data: &Path, delay: Duration) {
-    static WAITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-    let waiting = || WAITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let data = data.to_path_buf();
-    if !waiting().insert(data.clone()) {
-        return;
-    }
     let delay = std::env::var("CLIO_MEMORY_CLOUD_DELAY_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map_or(delay, Duration::from_millis);
+    schedule_pass(data.to_path_buf(), delay, true);
+}
+
+fn schedule_pass(data: PathBuf, delay: Duration, again: bool) {
+    static WAITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let waiting = || WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !waiting().insert(data.clone()) {
+        return;
+    }
     let key = data.clone();
     let spawned = std::thread::Builder::new().spawn(move || {
         std::thread::sleep(delay);
         waiting().remove(&data);
-        sync_default(&data, 10)
+        if sync_each(&data, 10) == Pass::Busy && again {
+            schedule_pass(data, delay, false);
+        }
     });
     // no thread: the next write tries again
     if spawned.is_err() {

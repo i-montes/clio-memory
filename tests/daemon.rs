@@ -777,10 +777,10 @@ fn save(f: &Folder, text: &str) -> Value {
     request(&f.data, Some(&f.launch), &call).unwrap()
 }
 
-/// Waits up to 10 s for `done`.
+/// Waits up to 20 s for `done`.
 fn eventually(done: impl Fn() -> bool) -> bool {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < Duration::from_secs(20) {
         if done() {
             return true;
         }
@@ -791,16 +791,23 @@ fn eventually(done: impl Fn() -> bool) -> bool {
 
 #[test]
 fn the_daemon_uploads_shortly_after_a_write() {
-    let (f, bin) = linked("", "50");
-    let answer = save(&f, "usa cargo test");
-    assert_eq!(answer["ok"], true, "{answer}");
-    assert!(
-        eventually(|| common::fakes::posted_ops(&bin)
-            .iter()
-            .any(|p| p.contains("cargo test"))),
-        "{:?}",
-        common::fakes::cloud_calls(&bin)
-    );
+    let (f, bin) = linked("", "1000");
+    // two writes inside the delay: one pass, later, carries both
+    for text in ["usa cargo test", "usa cargo build"] {
+        let answer = save(&f, text);
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    assert!(common::fakes::cloud_calls(&bin).is_empty(), "not inline");
+    assert!(eventually(|| !common::fakes::posted_ops(&bin).is_empty()));
+    std::thread::sleep(Duration::from_millis(1500));
+    let posted = common::fakes::posted_ops(&bin);
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(posted[0].contains("cargo test") && posted[0].contains("cargo build"));
+    let gets = common::fakes::cloud_calls(&bin)
+        .iter()
+        .filter(|c| c.contains("/v1/state"))
+        .count();
+    assert_eq!(gets, 1, "one pass");
 }
 
 #[test]
@@ -817,4 +824,22 @@ fn the_daemon_answers_before_it_uploads() {
     assert_eq!(answer["ok"], true, "{answer}");
     // the pass that was running meanwhile
     assert!(eventually(|| !common::fakes::posted_ops(&bin).is_empty()));
+}
+
+#[test]
+fn a_write_during_a_pass_goes_up_after_it() {
+    // 2 s a call: the first pass runs from 2 s to 8 s and reads the memory at 4 s
+    let (f, bin) = linked("sleep 2", "2000");
+    save(&f, "usa cargo test");
+    std::thread::sleep(Duration::from_secs(5));
+    // its pass, at 7 s, finds the first one running and tries again at 9 s
+    save(&f, "usa cargo build");
+    assert!(
+        eventually(|| common::fakes::posted_ops(&bin)
+            .iter()
+            .any(|p| p.contains("cargo build"))),
+        "{:?}",
+        common::fakes::cloud_calls(&bin)
+    );
+    assert!(!common::fakes::posted_ops(&bin)[0].contains("cargo build"));
 }

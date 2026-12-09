@@ -2,6 +2,7 @@
 //! never in its arguments.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::{Config, PROTOCOL};
 use crate::temis::{esc, run_curl};
@@ -49,5 +50,33 @@ pub fn curl_call(curl: PathBuf, max_time: u32) -> Box<Call> {
             &curl_config(cfg, method, path, body, max_time),
             &cfg.token,
         )
+    })
+}
+
+/// Why a pass with a budget stopped: the budget was spent.
+pub const SPENT: &str = "tiempo agotado";
+
+/// The real `Call` for a whole pass of at most `budget` seconds: each call gets what is left (at
+/// least 1 s), none starts once it is spent, and one cut by it says `SPENT`.
+pub fn curl_call_within(curl: PathBuf, budget: u32) -> Box<Call> {
+    let deadline = Instant::now() + Duration::from_secs(budget.into());
+    Box::new(move |cfg, method, path, body| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(SPENT.into());
+        }
+        let max_time = u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1);
+        run_curl(
+            &curl,
+            &curl_config(cfg, method, path, body, max_time),
+            &cfg.token,
+        )
+        .map_err(|e| {
+            if Instant::now() >= deadline {
+                SPENT.into()
+            } else {
+                e
+            }
+        })
     })
 }

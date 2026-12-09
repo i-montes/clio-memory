@@ -459,3 +459,41 @@ fn a_cloud_rebuilt_empty_gets_everything_again() {
     assert_eq!(put["tables"].as_object().unwrap().len(), 8);
     assert_eq!(op_ids(&posts(&calls)[0]), [1, 2, 3]);
 }
+
+#[test]
+fn a_pass_with_a_budget_stops_when_it_is_spent_and_keeps_what_went_up() {
+    let f = linked();
+    f.engine
+        .set_quota(
+            f.person,
+            Quota {
+                max: 1000,
+                window_secs: 3600,
+            },
+        )
+        .unwrap();
+    for i in 0..450 {
+        note(&f, &format!("nota número {i} sobre el tema {}", i * 7));
+    }
+    // 3 s a call, as curl would with less: cut at its `max-time` (exit 28)
+    let bin = f._dir.path().join("bin");
+    let curl = fakes::fake_cloud_curl(
+        &bin,
+        r#"t=$(printf '%s\n' "$config" | sed -n 's/^max-time = //p')
+if [ "$t" -lt 3 ]; then sleep "$t"; exit 28; fi
+sleep 3"#,
+    );
+    let start = std::time::Instant::now();
+    let pass = sync(
+        f._dir.path(),
+        &*clio_memory::cloud::http::curl_call_within(curl, 10),
+    );
+    let took = start.elapsed();
+    // GET, PUT tables and the first piece of five fit in 10 s; the second is cut
+    assert_eq!(pass, Pass::Offline("tiempo agotado".into()));
+    assert!(took < std::time::Duration::from_millis(11_500), "{took:?}");
+    assert_eq!(fakes::posted_ops(&bin).len(), 2);
+    let st = state(f._dir.path());
+    assert_eq!(st.uploaded_op, 100);
+    assert_eq!(st.last_error.as_deref(), Some("tiempo agotado"));
+}

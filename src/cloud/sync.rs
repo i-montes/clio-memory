@@ -1,0 +1,376 @@
+//! The upload pass: what the cloud lacks goes up, in order, from a read-only look at the memory.
+//! It never fails the caller: the outcome is in `<data>/cloud-state.json`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::http::{Call, curl_call};
+use super::{Answer, Config, PROTOCOL, config_path, load};
+use crate::agent::memory::DB_FILE;
+use crate::normalize::content_hash;
+use crate::temis::write_private;
+use crate::{Engine, OpenMode, SystemClock};
+
+/// At most this many log records in one `POST /v1/ops`...
+pub const CHUNK_RECORDS: usize = 100;
+/// ...and this many bytes of them; one record bigger than this travels alone.
+pub const CHUNK_BYTES: usize = 500 * 1024;
+
+/// The small tables, by the `type` of their export lines; `usage` never travels.
+const TABLES: [(&str, &str); 8] = [
+    ("scope", "scopes"),
+    ("actor", "actors"),
+    ("block", "blocks"),
+    ("block_memory", "block_memories"),
+    ("feedback", "feedback"),
+    ("pin", "pins"),
+    ("review", "reviews"),
+    ("relation", "relations"),
+];
+
+#[derive(Debug, PartialEq)]
+pub enum Pass {
+    /// No `cloud.json` with a yes.
+    Off,
+    /// Nothing new; the network was not touched.
+    Nothing,
+    Uploaded {
+        ops: u64,
+    },
+    /// Another pass holds `cloud.lock`.
+    Busy,
+    /// No answer, or one that makes no sense; the next pass tries again.
+    Offline(String),
+    /// Another device writes to this cloud; no pass tries again until `cloud.json` changes.
+    Displaced {
+        writer: String,
+    },
+    /// Another protocol, a refused token, or a log that is not this one ("diverged"); no pass
+    /// tries again until `cloud.json` changes.
+    Refused(String),
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// When a pass last reached the cloud (seconds).
+    pub last_ok: Option<i64>,
+    pub last_error: Option<String>,
+    /// The last operation the cloud has.
+    pub uploaded_op: i64,
+    /// What each small table was when it last went up: sha256 of its export lines.
+    pub tables: BTreeMap<String, String>,
+    pub displaced_by: Option<String>,
+    pub worker_version: Option<u32>,
+    /// sha256 of the `cloud.json` a `Displaced` or `Refused` stopped the passes with.
+    pub stopped_with: Option<String>,
+}
+
+fn state_path(data: &Path) -> PathBuf {
+    data.join("cloud-state.json")
+}
+
+/// `<data>/cloud-state.json`; the default when it is absent or unreadable.
+pub fn state(data: &Path) -> State {
+    std::fs::read_to_string(state_path(data))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Operations the cloud does not have yet; 0 when the cloud is off.
+pub fn pending(data: &Path) -> u64 {
+    if !matches!(load(data), Ok(Answer::Yes(_))) {
+        return 0;
+    }
+    let last = open(data).and_then(|e| e.last_op()).unwrap_or(0);
+    u64::try_from(last - state(data).uploaded_op).unwrap_or(0)
+}
+
+/// A pass with the real `curl`, `max_time` seconds per call.
+pub fn sync_default(data: &Path, max_time: u32) -> Pass {
+    sync(data, &*curl_call(PathBuf::from("curl"), max_time))
+}
+
+/// One upload pass. Never panics and never returns an error: the outcome is in the state.
+pub fn sync(data: &Path, call: &Call) -> Pass {
+    let cfg = match load(data) {
+        Ok(Answer::Yes(cfg)) => cfg,
+        Ok(_) => return Pass::Off,
+        Err(e) => return Pass::Refused(e),
+    };
+    let config = std::fs::read(config_path(data))
+        .ok()
+        .map(|b| content_hash(&String::from_utf8_lossy(&b)));
+    let seen = state(data);
+    if seen.stopped_with.is_some() && seen.stopped_with == config {
+        return match seen.displaced_by {
+            Some(writer) => Pass::Displaced { writer },
+            None => Pass::Refused(seen.last_error.unwrap_or_default()),
+        };
+    }
+    let _lock = match crate::platform::try_lock(&data.join("cloud.lock")) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return Pass::Busy,
+        Err(e) => return Pass::Offline(format!("cloud.lock: {e}")),
+    };
+    // read again under the lock: a pass that just ended may have moved it
+    let mut st = state(data);
+    let pass = upload(data, &cfg, call, &mut st).unwrap_or_else(|p| p);
+    match &pass {
+        Pass::Off | Pass::Nothing | Pass::Busy => return pass,
+        Pass::Uploaded { .. } => {
+            st.last_ok = Some(crate::Clock::now(&SystemClock));
+            st.last_error = None;
+            st.displaced_by = None;
+            st.stopped_with = None;
+        }
+        Pass::Offline(why) => st.last_error = Some(why.clone()),
+        Pass::Displaced { writer } => {
+            st.last_error = Some(format!("ahora escribe {writer}"));
+            st.displaced_by = Some(writer.clone());
+            st.stopped_with = config;
+        }
+        Pass::Refused(why) => {
+            st.last_error = Some(why.clone());
+            st.stopped_with = config;
+        }
+    }
+    // a state that cannot be written costs only a repeated check next time
+    let _ = serde_json::to_value(&st).map(|v| write_private(data, &state_path(data), &v));
+    pass
+}
+
+fn open(data: &Path) -> crate::Result<Engine> {
+    Engine::open(
+        &data.join(DB_FILE),
+        OpenMode::ReadOnly,
+        Arc::new(SystemClock),
+    )
+}
+
+/// What an export says, split: the log records, and each small table's lines.
+struct Export {
+    log: Vec<Value>,
+    tables: BTreeMap<&'static str, Vec<(String, Value)>>,
+}
+
+impl Export {
+    fn read(engine: &Engine, after_op: i64, after_decision: i64) -> Result<Self, Pass> {
+        let mut out = Vec::new();
+        engine
+            .export_since(after_op, after_decision, &mut out)
+            .map_err(local)?;
+        let mut export = Export {
+            log: Vec::new(),
+            tables: TABLES.iter().map(|&(_, name)| (name, Vec::new())).collect(),
+        };
+        for line in String::from_utf8_lossy(&out).lines() {
+            let record: Value = serde_json::from_str(line).map_err(local)?;
+            let kind = record["type"].as_str().unwrap_or("");
+            if kind == "operation" || kind == "decision" {
+                export.log.push(record);
+            } else if let Some(rows) = TABLES
+                .iter()
+                .find(|(t, _)| *t == kind)
+                .and_then(|(_, name)| export.tables.get_mut(name))
+            {
+                rows.push((line.to_owned(), record));
+            }
+        }
+        Ok(export)
+    }
+
+    fn hashes(&self) -> BTreeMap<String, String> {
+        self.tables
+            .iter()
+            .map(|(name, rows)| {
+                let lines: Vec<&str> = rows.iter().map(|(l, _)| l.as_str()).collect();
+                (name.to_string(), content_hash(&lines.join("\n")))
+            })
+            .collect()
+    }
+}
+
+/// A local failure to read the memory: tried again next time, like no network.
+fn local(e: impl std::fmt::Display) -> Pass {
+    Pass::Offline(format!("memoria local: {e}"))
+}
+
+fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass, Pass> {
+    let engine = open(data).map_err(local)?;
+    let local_last = engine.last_op().map_err(local)?;
+    if local_last == st.uploaded_op
+        && Export::read(&engine, i64::MAX, i64::MAX)?.hashes() == st.tables
+    {
+        return Ok(Pass::Nothing);
+    }
+
+    let cloud = ask(cfg, call, "GET", "/v1/state", None)?;
+    let int = |k: &str| {
+        cloud[k]
+            .as_i64()
+            .ok_or_else(|| odd(cfg, &cloud.to_string()))
+    };
+    if int("protocol")? != i64::from(PROTOCOL) {
+        return Err(Pass::Refused("protocol".into()));
+    }
+    st.worker_version = cloud["worker_version"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok());
+    if let Some(writer) = cloud["writer"].as_str().filter(|w| *w != cfg.device) {
+        return Err(Pass::Displaced {
+            writer: writer.into(),
+        });
+    }
+    let (cloud_op, cloud_decision) = (int("last_op")?, int("last_decision")?);
+    let mark = |id: i64| match id {
+        0 => Ok(None),
+        id => engine.op_mark(id).map_err(local),
+    };
+    // Where the cloud is, if its last operation is ours (a lost state file, an earlier pass).
+    if mark(cloud_op)?.as_deref() != cloud["last_op_hash"].as_str() {
+        return Err(Pass::Refused("diverged".into()));
+    }
+    st.uploaded_op = cloud_op;
+
+    let export = Export::read(&engine, cloud_op, cloud_decision)?;
+    let hashes = export.hashes();
+    let changed: Vec<&String> = hashes
+        .iter()
+        .filter(|(name, hash)| st.tables.get(*name) != Some(hash))
+        .map(|(name, _)| name)
+        .collect();
+    if !changed.is_empty() {
+        let tables: serde_json::Map<String, Value> = changed
+            .iter()
+            .map(|name| {
+                let rows = export.tables[name.as_str()].iter().map(|(_, r)| r.clone());
+                (name.to_string(), Value::Array(rows.collect()))
+            })
+            .collect();
+        let sent: serde_json::Map<String, Value> = changed
+            .iter()
+            .map(|name| (name.to_string(), Value::from(hashes[*name].clone())))
+            .collect();
+        let body = json!({"device": cfg.device, "tables": tables, "hashes": sent});
+        ask(cfg, call, "PUT", "/v1/tables", Some(&body.to_string()))?;
+        for name in changed {
+            st.tables.insert(name.clone(), hashes[name].clone());
+        }
+    }
+
+    let mut ops = 0;
+    for chunk in chunks(export.log) {
+        let ids: Vec<i64> = chunk
+            .iter()
+            .filter(|r| r["type"] == "operation")
+            .filter_map(|r| r["id"].as_i64())
+            .collect();
+        let last = ids.last().copied().unwrap_or(st.uploaded_op);
+        // decisions with no operation anywhere: nothing in the log to hang them on
+        let Some(last_hash) = mark(last)? else {
+            continue;
+        };
+        let body = json!({
+            "device": cfg.device,
+            "prev_hash": mark(st.uploaded_op)?,
+            "last_hash": last_hash,
+            "records": chunk,
+        });
+        ask(cfg, call, "POST", "/v1/ops", Some(&body.to_string()))?;
+        st.uploaded_op = last;
+        ops += ids.len() as u64;
+    }
+    Ok(Pass::Uploaded { ops })
+}
+
+/// The log in pieces of at most `CHUNK_RECORDS` records and `CHUNK_BYTES`, each operation with
+/// the decisions that name it; in each piece the operations by id, then the decisions by id.
+fn chunks(log: Vec<Value>) -> Vec<Vec<Value>> {
+    let (ops, decisions): (Vec<Value>, Vec<Value>) =
+        log.into_iter().partition(|r| r["type"] == "operation");
+    let mut units: Vec<Vec<Value>> = ops.into_iter().map(|o| vec![o]).collect();
+    let index: HashMap<i64, usize> = units
+        .iter()
+        .enumerate()
+        .filter_map(|(i, u)| Some((u[0]["id"].as_i64()?, i)))
+        .collect();
+    // A decision with no operation of its own here goes where the one before it went.
+    let mut at = 0;
+    for d in decisions {
+        if let Some(&i) = d["op"].as_i64().and_then(|op| index.get(&op)) {
+            at = i;
+        }
+        if units.is_empty() {
+            units.push(Vec::new());
+        }
+        units[at].push(d);
+    }
+    let mut chunks = Vec::new();
+    let (mut current, mut bytes): (Vec<Value>, usize) = (Vec::new(), 0);
+    for unit in units {
+        let size: usize = unit.iter().map(|r| r.to_string().len()).sum();
+        if !current.is_empty()
+            && (current.len() + unit.len() > CHUNK_RECORDS || bytes + size > CHUNK_BYTES)
+        {
+            chunks.push(std::mem::take(&mut current));
+            bytes = 0;
+        }
+        current.extend(unit);
+        bytes += size;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    for chunk in &mut chunks {
+        chunk.sort_by_key(|r| (r["type"] != "operation", r["id"].as_i64()));
+    }
+    chunks
+}
+
+/// One call; the parsed JSON object of a 200, or what the pass does about anything else.
+fn ask(
+    cfg: &Config,
+    call: &Call,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Value, Pass> {
+    let (status, text) =
+        call(cfg, method, path, body).map_err(|e| Pass::Offline(short(cfg, &e)))?;
+    let parsed: Option<Value> = serde_json::from_str(&text).ok().filter(Value::is_object);
+    let said = |k: &str| {
+        parsed
+            .as_ref()
+            .and_then(|v| v[k].as_str().map(str::to_owned))
+    };
+    match (status, said("error").as_deref()) {
+        (200, None) if parsed.is_some() => Ok(parsed.unwrap_or_default()),
+        (409, Some("writer")) => Err(Pass::Displaced {
+            writer: said("writer").unwrap_or_default(),
+        }),
+        (409, Some("diverged")) => Err(Pass::Refused("diverged".into())),
+        (426, _) => Err(Pass::Refused("protocol".into())),
+        (401, _) => Err(Pass::Refused("unauthorized".into())),
+        (200, _) => Err(odd(cfg, &text)),
+        _ => Err(Pass::Offline(short(
+            cfg,
+            &format!("{method} {path}: {status} {text}"),
+        ))),
+    }
+}
+
+fn odd(cfg: &Config, text: &str) -> Pass {
+    Pass::Offline(short(cfg, &format!("respuesta que no se entiende: {text}")))
+}
+
+/// One line of at most 200 characters, without the token.
+fn short(cfg: &Config, s: &str) -> String {
+    let line = s.replace(&cfg.token, "…").replace(['\n', '\r'], " ");
+    line.chars().take(200).collect()
+}

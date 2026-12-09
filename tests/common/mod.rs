@@ -327,3 +327,55 @@ pub fn short_dir() -> TempDir {
         .tempdir_in("/tmp")
         .unwrap()
 }
+
+/// `node cloud/dev-server.mjs` on a free port of this machine, stopped on drop.
+pub struct DevCloud {
+    child: std::process::Child,
+    pub url: String,
+    pub token: String,
+}
+
+impl Drop for DevCloud {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A dev cloud, or `None` with a notice when `node` is missing; with `CLIO_MEMORY_REQUIRE_NODE=1`
+/// a missing `node` fails the test instead.
+pub fn dev_cloud() -> Option<DevCloud> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_node {
+        assert!(
+            std::env::var("CLIO_MEMORY_REQUIRE_NODE").as_deref() != Ok("1"),
+            "CLIO_MEMORY_REQUIRE_NODE=1 and there is no node"
+        );
+        eprintln!("skipped: no node on the PATH to serve cloud/dev-server.mjs");
+        return None;
+    }
+    // built at run time so no token-shaped literal sits in the repository
+    let token = "ef".repeat(32);
+    let mut child = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/cloud/dev-server.mjs"))
+        .args(["--token", &token])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let url = line
+        .trim()
+        .strip_prefix("listening ")
+        .unwrap_or_else(|| panic!("dev-server said {line:?}"))
+        .to_owned();
+    Some(DevCloud { child, url, token })
+}

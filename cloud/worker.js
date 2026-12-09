@@ -143,7 +143,8 @@ async function putTables(request, db) {
 function checkOperation(op) {
   const fits = (c) => isObject(c) && isObject(c.after) && (c.before == null || isObject(c.before));
   if (!Number.isInteger(op.id) || !Array.isArray(op.changes) || !op.changes.every(fits)) throw bad(`operation ${op.id} is malformed`);
-  if (op.kind === 'Purge' && !Number.isInteger(op.memory)) throw bad(`purge ${op.id} names no memory`);
+  // the engine writes a purge as one memory and no changes
+  if (op.kind === 'Purge' && (!Number.isInteger(op.memory) || op.changes.length > 0)) throw bad(`purge ${op.id} must name one memory and carry no changes`);
   return op;
 }
 

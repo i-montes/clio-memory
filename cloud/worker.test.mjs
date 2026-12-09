@@ -113,7 +113,7 @@ test('small tables are replaced whole', async () => {
   assert.equal((await c.call('PUT', '/v1/tables', { device: 'd', tables: { nope: [] }, hashes: {} })).status, 400);
 });
 
-// Reads every page of the export with the id cursors; `between(n)` runs after page n.
+// Reads every page of the export with the id cursors; `between(n, next)` runs after page n.
 async function exportAll(c, limit, between = async () => {}) {
   const pages = [];
   let q = `op=0&decision=0&limit=${limit}`;
@@ -124,7 +124,7 @@ async function exportAll(c, limit, between = async () => {}) {
     if (body.next === null) break;
     assert.deepEqual(Object.keys(body.next).sort(), ['decision', 'op']);
     q = `op=${body.next.op}&decision=${body.next.decision}&limit=${limit}`;
-    await between(pages.length);
+    await between(pages.length, body.next);
   }
   const [header, ...got] = pages.flat();
   return { pages, header, got };
@@ -179,12 +179,20 @@ test('export gives back what came in, by pages', async () => {
 test('an upload between two pages is neither repeated nor makes the restore skip', async () => {
   const c = cloud();
   await post(c, [add(1), add(2), add(3), decision(1, 1), decision(2, 2)], { last_hash: 'h3' });
-  const { got } = await exportAll(c, 2, async (page) => {
-    if (page === 1) await post(c, [add(4), add(5), decision(3, 4)], { prev_hash: 'h3', last_hash: 'h5' });
+  // Upload once paging is in the decisions: an offset would then skip operation 4 and repeat decision 1.
+  let uploaded = false;
+  const { got } = await exportAll(c, 2, async (page, next) => {
+    if (page !== 2) return;
+    assert.deepEqual(next, { op: 3, decision: 1 });
+    await post(c, [add(4), add(5), decision(3, 4)], { prev_hash: 'h3', last_hash: 'h5' });
+    uploaded = true;
   });
+  assert.ok(uploaded);
   const keys = got.map((r) => `${r.type}:${r.id}`);
   assert.equal(new Set(keys).size, keys.length, `repeated: ${keys}`);
-  for (const k of ['operation:1', 'operation:2', 'operation:3', 'decision:1', 'decision:2']) assert.ok(keys.includes(k), k);
+  for (const k of ['operation:1', 'operation:2', 'operation:3', 'operation:4', 'operation:5', 'decision:1', 'decision:2', 'decision:3']) {
+    assert.ok(keys.includes(k), k);
+  }
 });
 
 // Every table of the cloud, as rows.
@@ -351,6 +359,8 @@ test('what does not fit is a 400 and changes nothing', async () => {
     ['POST', '/v1/ops', { device: 'portatil', prev_hash: 'h', last_hash: 'h', records: [op(2, 'Update', 1, [{ memory: 1, before: row(1), after: 'x' }])] }],
     ['POST', '/v1/ops', { device: 'portatil', prev_hash: 'h', records: [add(2)] }],
     ['POST', '/v1/ops', { device: 'portatil', prev_hash: 'h', last_hash: 5, records: [add(2)] }],
+    // the engine always writes a purge with no changes
+    ['POST', '/v1/ops', { device: 'portatil', prev_hash: 'h', last_hash: 'h', records: [op(2, 'Purge', 1, [{ memory: 1, before: row(1), after: row(1) }])] }],
     ['PUT', '/v1/tables', { device: 'portatil', tables: { pins: [] }, hashes: { pins: 'a', usage: 'b' } }],
     ['PUT', '/v1/tables', { device: 'portatil', tables: { pins: [] }, hashes: { __proto__: null, constructor: 'b' } }],
     ['POST', '/v1/ops', '{"device": "portatil", '],

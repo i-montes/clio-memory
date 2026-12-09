@@ -145,24 +145,24 @@ pub(crate) fn project_in(
 /// The actor of a client: `mcp:` and its name, lowercased, `[a-z0-9-]` only, at most 40
 /// characters; `mcp:cliente` when nothing is left.
 pub fn actor_of(client: &str) -> String {
-    let mut name = String::new();
-    for c in client.to_lowercase().chars() {
+    match clean_name(client) {
+        n if n.is_empty() => "mcp:cliente".into(),
+        n => format!("mcp:{n}"),
+    }
+}
+
+/// `name` lowercased, `[a-z0-9-]` only (no repeated or edge dashes), at most 40 characters;
+/// empty when nothing is left.
+pub(crate) fn clean_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
         let c = if c.is_ascii_alphanumeric() { c } else { '-' };
-        if !(c == '-' && (name.is_empty() || name.ends_with('-'))) {
-            name.push(c);
+        if !(c == '-' && (out.is_empty() || out.ends_with('-'))) {
+            out.push(c);
         }
     }
-    let name: String = name
-        .trim_end_matches('-')
-        .chars()
-        .take(MAX_CLIENT)
-        .collect();
-    let name = name.trim_end_matches('-');
-    if name.is_empty() {
-        "mcp:cliente".into()
-    } else {
-        format!("mcp:{name}")
-    }
+    let out: String = out.trim_end_matches('-').chars().take(MAX_CLIENT).collect();
+    out.trim_end_matches('-').to_owned()
 }
 
 /// What the daemon did with one tool call.

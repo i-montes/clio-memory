@@ -144,13 +144,18 @@ pub fn from_data(data: &Path) -> Option<Temis> {
 
 /// Written whole, 0600, or not at all.
 pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
-    let path = config_path(data);
-    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    crate::agent::memory::private_dir(data)?;
-    let mut text = serde_json::to_string_pretty(
+    write_private(
+        data,
+        &config_path(data),
         &json!({"url": cfg.url, "token": cfg.token, "model": cfg.model}),
     )
-    .map_err(|e| fail(&e))?;
+}
+
+/// `value` as pretty JSON in `path` (in the private folder `data`): written whole, 0600, or not at all.
+pub(crate) fn write_private(data: &Path, path: &Path, value: &Value) -> Result<(), String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    crate::agent::memory::private_dir(data)?;
+    let mut text = serde_json::to_string_pretty(value).map_err(|e| fail(&e))?;
     text.push('\n');
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
@@ -159,7 +164,7 @@ pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
         .and_then(|mut f| {
             f.write_all(text.as_bytes()).map_err(|e| fail(&e))?;
             f.sync_all().map_err(|e| fail(&e))?;
-            std::fs::rename(&tmp, &path).map_err(|e| fail(&e))
+            std::fs::rename(&tmp, path).map_err(|e| fail(&e))
         });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -169,8 +174,11 @@ pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
 
 /// Whether there was a file to remove.
 pub fn remove(data: &Path) -> Result<bool, String> {
-    let path = config_path(data);
-    match std::fs::remove_file(&path) {
+    remove_file(&config_path(data))
+}
+
+pub(crate) fn remove_file(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -180,7 +188,12 @@ pub fn remove(data: &Path) -> Result<bool, String> {
 /// `https`, or `http` to this machine (or anywhere with `allow_http`); the URL without its trailing
 /// slash. Nothing that could change what `curl` reads from its config (quotes, spaces, `@`, `?`).
 pub fn check_url(url: &str, allow_http: bool) -> Result<String, String> {
-    let bad = |why: &str| format!("la URL de Temis no sirve: {why}");
+    check_url_of("Temis", url, allow_http)
+}
+
+/// `check_url` for the server called `who` in its messages.
+pub(crate) fn check_url_of(who: &str, url: &str, allow_http: bool) -> Result<String, String> {
+    let bad = |why: &str| format!("la URL de {who} no sirve: {why}");
     let url = url.trim();
     if url
         .chars()

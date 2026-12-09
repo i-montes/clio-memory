@@ -1,0 +1,125 @@
+//! `<data>/cloud.json` (0600, like `temis.json`) and the link code `<url>#<token>` that carries
+//! the URL and the token to another machine. The token never goes into a message or a `Debug`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::temis::{check_url_of, remove_file, write_private};
+
+pub const PROTOCOL: u32 = 1;
+pub const WORKER_VERSION: u32 = 1;
+
+#[derive(Clone, PartialEq)]
+pub struct Config {
+    pub url: String,
+    pub token: String,
+    pub device: String,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("url", &self.url)
+            .field("token", &"…")
+            .field("device", &self.device)
+            .finish()
+    }
+}
+
+/// What the file says: a config, a "no, do not ask again", or nothing yet.
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Yes(Config),
+    No,
+    Unasked,
+}
+
+pub fn config_path(data: &Path) -> PathBuf {
+    data.join("cloud.json")
+}
+
+/// Err: unreadable, not JSON, or reachable by group or others (the token is in it).
+pub fn load(data: &Path) -> Result<Answer, String> {
+    let path = config_path(data);
+    let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    match crate::platform::check_db_file(&path) {
+        Ok(()) => {}
+        Err(crate::Error::NotFound) => return Ok(Answer::Unasked),
+        Err(e) => return Err(e.to_string()),
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| fail(&e))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| fail(&e))?;
+    let field = |k: &str| {
+        v.get(k)?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    match v.get("answer").and_then(Value::as_str) {
+        Some("no") => Ok(Answer::No),
+        Some("yes") => Ok(Answer::Yes(Config {
+            url: field("url").ok_or_else(|| fail(&"falta url"))?,
+            token: field("token").ok_or_else(|| fail(&"falta token"))?,
+            device: field("device").ok_or_else(|| fail(&"falta device"))?,
+        })),
+        _ => Ok(Answer::Unasked),
+    }
+}
+
+/// Written whole, 0600, or not at all; answer "yes".
+pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
+    let value = json!({"url": cfg.url, "token": cfg.token, "device": cfg.device, "answer": "yes"});
+    write_private(data, &config_path(data), &value)
+}
+
+/// Remembers a "no" so the setup does not ask again.
+pub fn decline(data: &Path) -> Result<(), String> {
+    write_private(data, &config_path(data), &json!({"answer": "no"}))
+}
+
+/// Whether there was a file to remove.
+pub fn remove(data: &Path) -> Result<bool, String> {
+    remove_file(&config_path(data))
+}
+
+/// `https` (or `http` to this machine, or anywhere with `allow_http`), without a trailing slash.
+pub fn check_url(url: &str, allow_http: bool) -> Result<String, String> {
+    check_url_of("la nube", url, allow_http)
+}
+
+/// 32 bytes from the system's random source, in hex.
+pub fn new_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The name of this machine in the cloud, cleaned like an agent's signature; "equipo" if empty.
+pub fn device_name(raw: &str) -> String {
+    match crate::mcp::clean_name(raw) {
+        n if n.is_empty() => "equipo".into(),
+        n => n,
+    }
+}
+
+/// What a person carries to another machine.
+pub fn link(cfg: &Config) -> String {
+    format!("{}#{}", cfg.url, cfg.token)
+}
+
+/// (url, token) of a pasted link: trimmed, with a checked URL and a 64-hex token.
+pub fn parse_link(code: &str, allow_http: bool) -> Result<(String, String), String> {
+    let (url, token) = code
+        .trim()
+        .split_once('#')
+        .ok_or("el código no tiene la forma <url>#<clave>")?;
+    let url = check_url(url, allow_http)?;
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("la clave del código no sirve".into());
+    }
+    Ok((url, token.to_owned()))
+}

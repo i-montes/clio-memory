@@ -5,5 +5,60 @@ mod config;
 pub mod http;
 mod sync;
 
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::secrets::find_secret;
+
 pub use config::*;
 pub use sync::*;
+
+/// The Worker as `setup cloud` deploys it into the person's own account: nothing of any account is
+/// in them (`wrangler.jsonc` carries `DATABASE_ID_PLACEHOLDER` where the database's id goes).
+pub const WORKER_FILES: [(&str, &str); 3] = [
+    ("worker.js", include_str!("../../cloud/worker.js")),
+    ("schema.sql", include_str!("../../cloud/schema.sql")),
+    ("wrangler.jsonc", include_str!("../../cloud/wrangler.jsonc")),
+];
+
+/// What `wrangler.jsonc` says instead of the id of the person's database.
+pub const DATABASE_ID_PLACEHOLDER: &str = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create";
+
+/// The live memories (purged ones are gone) whose content, title or topic `find_secret` flags
+/// today, each with its id and its title (or its first words, when it has none). Nothing when
+/// there is no memory yet.
+pub fn tainted(data: &Path) -> Result<Vec<(i64, String)>, String> {
+    let db = data.join(crate::agent::memory::DB_FILE);
+    if !db.exists() {
+        return Ok(Vec::new());
+    }
+    let engine = crate::Engine::open(&db, crate::OpenMode::ReadOnly, Arc::new(crate::SystemClock))
+        .map_err(|e| format!("{}: {e}", db.display()))?;
+    let mut found = Vec::new();
+    for scope in engine.scopes().map_err(|e| e.to_string())? {
+        for m in engine
+            .list(scope.id, None, None)
+            .map_err(|e| e.to_string())?
+        {
+            let texts = [Some(&m.content), m.title.as_ref(), m.topic_key.as_ref()];
+            if texts.into_iter().flatten().any(|t| find_secret(t)) {
+                // never the part that looks like a secret
+                let words = |s: &str| {
+                    s.split_whitespace()
+                        .take_while(|w| !find_secret(w))
+                        .take(6)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let name = match &m.title {
+                    Some(t) if !find_secret(t) => t.clone(),
+                    Some(t) => words(t),
+                    None => words(&m.content),
+                };
+                found.push((m.id.0, name));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}

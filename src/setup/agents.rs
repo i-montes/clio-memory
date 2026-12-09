@@ -149,7 +149,7 @@ pub fn take_away_shadow(env: &Env, other: &std::path::Path) -> Result<String, St
     ))
 }
 
-fn is_executable(p: &std::path::Path) -> bool {
+pub(crate) fn is_executable(p: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }

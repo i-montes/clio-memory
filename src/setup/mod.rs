@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use sha2::{Digest, Sha256};
 
 pub mod agents;
+pub mod cloud;
 pub mod config_file;
 pub mod instructions;
 pub mod mcp;

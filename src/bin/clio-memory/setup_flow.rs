@@ -43,8 +43,8 @@ pub struct SetupArgs {
     pub data: Option<PathBuf>,
 }
 
-/// How the flow shows itself and asks. Every `choose_*` and `confirm` returns `None` when the
-/// person cancelled.
+/// How the flow shows itself and asks. Every `choose_*`, `confirm` and `input` returns `None` when
+/// the person cancelled.
 pub trait Screen {
     fn header(&mut self, version: &str);
     fn machine(&mut self, os: &str, arch: &str);
@@ -60,6 +60,8 @@ pub trait Screen {
         current: ModelChoice,
     ) -> Option<ModelChoice>;
     fn confirm(&mut self, question: &str, default: bool) -> Option<bool>;
+    /// A line of text, `default` when the person just presses enter.
+    fn input(&mut self, question: &str, default: &str) -> Option<String>;
     fn step(&mut self, step: &Step);
     /// A download of `label` starts (`total` bytes, when known): the returned function gets the
     /// bytes so far, many times a second.
@@ -69,9 +71,12 @@ pub trait Screen {
     fn done(&mut self, agents: &[AgentId], failed: bool);
 }
 
-/// One line per event on stdout, nothing drawn or redrawn: for no terminal (a pipe, a log). Asked
-/// anything, it answers what was proposed.
-pub struct Plain;
+/// One line per event on stdout, nothing drawn or redrawn: for no terminal (a pipe, a log), and for
+/// `--yes`. Asked anything, it answers what was proposed, unless `asks`: then `confirm` and
+/// `input` ask on the terminal (with `--yes` the flow asks only the cloud's question).
+pub struct Plain {
+    pub asks: bool,
+}
 
 impl Plain {
     fn line(text: &str) {
@@ -108,8 +113,24 @@ impl Screen for Plain {
         Some(current)
     }
 
-    fn confirm(&mut self, _question: &str, default: bool) -> Option<bool> {
-        Some(default)
+    fn confirm(&mut self, question: &str, default: bool) -> Option<bool> {
+        if !self.asks {
+            return Some(default);
+        }
+        cliclack::confirm(question)
+            .initial_value(default)
+            .interact()
+            .ok()
+    }
+
+    fn input(&mut self, question: &str, default: &str) -> Option<String> {
+        if !self.asks {
+            return Some(default.to_owned());
+        }
+        cliclack::input(question)
+            .default_input(default)
+            .interact()
+            .ok()
     }
 
     fn step(&mut self, step: &Step) {
@@ -509,6 +530,9 @@ pub fn run(screen: &mut dyn Screen, env: &Env, args: SetupArgs) -> ExitCode {
             Err(e) => screen.note(&format!("Ojo: no se pudo detener el demonio: {e}.")),
         }
     }
+    // The cloud's one question (also with `--yes`), or an older Worker brought up to date: last,
+    // and whatever happens there, the exit code is the agents' and the model's.
+    crate::cloud_flow::offer(screen, env, args.terminal);
     // Only the agents that are here: a config left by an uninstalled one opens nothing.
     let here: Vec<AgentId> = connected(env)
         .into_iter()
@@ -696,7 +720,8 @@ mod tests {
 
     #[test]
     fn plain_never_asks_and_proposes_what_it_was_given() {
-        let mut p = Plain;
+        let mut p = Plain { asks: false };
+        assert_eq!(p.input("¿?", "portatil"), Some("portatil".to_owned()));
         assert_eq!(p.confirm("¿?", false), Some(false));
         assert_eq!(p.confirm("¿?", true), Some(true));
         assert_eq!(
@@ -722,6 +747,7 @@ mod tests {
         answers: Vec<bool>,
         asked: Vec<String>,
         steps: Vec<Step>,
+        notes: Vec<String>,
         done: Option<Vec<AgentId>>,
     }
 
@@ -747,13 +773,18 @@ mod tests {
             self.asked.push(question.to_owned());
             Some(self.answers[self.asked.len() - 1])
         }
+        fn input(&mut self, _: &str, default: &str) -> Option<String> {
+            Some(default.to_owned())
+        }
         fn step(&mut self, step: &Step) {
             self.steps.push(step.clone());
         }
         fn download(&mut self, _: &str, _: Option<u64>) -> Box<dyn Fn(u64) + '_> {
             Box::new(|_| {})
         }
-        fn note(&mut self, _: &str) {}
+        fn note(&mut self, text: &str) {
+            self.notes.push(text.to_owned());
+        }
         fn done(&mut self, agents: &[AgentId], _: bool) {
             self.done = Some(agents.to_vec());
         }
@@ -787,6 +818,8 @@ mod tests {
             bin_dir: None,
             service: &no_service,
         };
+        // the cloud's question was answered: the tests of the agents and the model see no more
+        clio_memory::cloud::decline(&env.data).expect("cloud.json");
         (t, env)
     }
 
@@ -988,5 +1021,93 @@ mod tests {
         assert!(!granite.exists(), "{:?}", s.steps);
         assert!(!t.path().join("curl.log").exists());
         assert!(s.steps.iter().all(|st| st.outcome.is_ok()), "{:?}", s.steps);
+    }
+
+    // ---- the cloud's question ----
+
+    use clio_memory::cloud::{self, Answer};
+
+    /// `run` with no model, `--yes` and a terminal as given; whether it ended well.
+    fn cloud_run(s: &mut Script, env: &Env, yes: bool, terminal: bool) -> bool {
+        let args = SetupArgs {
+            yes,
+            terminal,
+            model: Some(ModelChoice::None),
+            curl: "/nonexistent/curl".into(),
+            ..SetupArgs::default()
+        };
+        format!("{:?}", run(s, env, args)) == format!("{:?}", ExitCode::SUCCESS)
+    }
+
+    /// A home whose cloud was never asked about.
+    fn unasked() -> (tempfile::TempDir, Env<'static>) {
+        let (t, env) = home();
+        std::fs::remove_file(cloud::config_path(&env.data)).expect("cloud.json");
+        (t, env)
+    }
+
+    #[test]
+    fn the_question_is_asked_once_even_with_yes() {
+        let (_t, env) = unasked();
+        let mut s = Script {
+            answers: vec![false],
+            ..Script::default()
+        };
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        assert_eq!(s.asked, [crate::cloud_flow::QUESTION]);
+        assert_eq!(cloud::load(&env.data), Ok(Answer::No));
+        let mut again = Script::default();
+        assert!(cloud_run(&mut again, &env, true, true));
+        assert!(again.asked.is_empty(), "{:?}", again.asked);
+    }
+
+    #[test]
+    fn without_a_terminal_nothing_is_asked() {
+        let (_t, env) = unasked();
+        for yes in [false, true] {
+            let mut s = Script::default();
+            assert!(cloud_run(&mut s, &env, yes, false));
+            assert!(s.asked.is_empty(), "{:?}", s.asked);
+        }
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Unasked));
+    }
+
+    #[test]
+    fn an_unreadable_cloud_json_is_said_and_nothing_is_asked() {
+        let (_t, env) = unasked();
+        std::fs::write(cloud::config_path(&env.data), "{").expect("write");
+        let mut s = Script::default();
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        assert!(s.asked.is_empty(), "{:?}", s.asked);
+        assert!(
+            s.steps
+                .iter()
+                .any(|st| st.what == "nube" && st.outcome.is_err()),
+            "{:?}",
+            s.steps
+        );
+    }
+
+    // The PATH of `home()` has only clio-memory: the cloud's step says how, and setup ends well.
+    #[test]
+    fn without_wrangler_or_npx_it_says_how_and_the_rest_goes_on() {
+        let (_t, env) = unasked();
+        let mut s = Script {
+            answers: vec![true],
+            ..Script::default()
+        };
+        assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
+        let wrangler = s
+            .steps
+            .iter()
+            .find(|st| st.what == "Wrangler")
+            .expect("the Wrangler step");
+        assert!(
+            wrangler.outcome.as_ref().is_err_and(|e| e.contains("Node")),
+            "{wrangler:?}"
+        );
+        assert!(s.done.is_some());
+        // nothing was kept: the next setup asks again
+        assert_eq!(cloud::load(&env.data), Ok(Answer::Unasked));
     }
 }

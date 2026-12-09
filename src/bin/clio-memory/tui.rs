@@ -46,6 +46,7 @@ enum Hint {
     Multiselect,
     Select,
     Confirm,
+    Input,
 }
 
 impl Hint {
@@ -54,6 +55,7 @@ impl Hint {
             c if c == Hint::Multiselect as u8 => "espacio marca · enter sigue",
             c if c == Hint::Select as u8 => "↑↓ elige · enter sigue",
             c if c == Hint::Confirm as u8 => "←→ elige · enter sigue",
+            c if c == Hint::Input as u8 => "enter sigue",
             _ => "",
         }
     }
@@ -625,6 +627,11 @@ impl Screen for Tui {
     fn confirm(&mut self, question: &str, default: bool) -> Option<bool> {
         let mut prompt = cliclack::confirm(self.lines(question).join("\n")).initial_value(default);
         self.ask(Hint::Confirm, || prompt.interact())
+    }
+
+    fn input(&mut self, question: &str, default: &str) -> Option<String> {
+        let mut prompt = cliclack::input(self.lines(question).join("\n")).default_input(default);
+        self.ask(Hint::Input, || prompt.interact())
     }
 
     /// `◇  Claude Code · conectado`, or `✖  Codex · <why>` with the why's lines under it.

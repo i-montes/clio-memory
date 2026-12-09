@@ -55,6 +55,22 @@ agents:
                               input (never an argument), only https is accepted (http only to
                               this machine, or anywhere with --allow-http), and nothing is kept
                               before Temis answered with it
+  setup cloud [--check | --remove | --url URL --token-stdin [--allow-http]]
+                              keep the memory also in a Cloudflare Worker with a D1 database in
+                              your own account (a person only): it finds Wrangler (or npx), opens
+                              your session, creates the database and the Worker, keeps the URL
+                              and a new token in <data>/cloud.json and uploads everything; run
+                              again, it resumes where it stopped (and deploys an older Worker
+                              again). --url with the token on standard input joins a Worker that
+                              is already deployed, with no Wrangler (--allow-http only for tests);
+                              --check asks the Worker how it is; --remove disconnects this device
+                              and shows (never runs) the wrangler orders that delete the Worker
+                              and the database
+  cloud link [--force]        the link code (URL and token in one string) for another device,
+                              only to a terminal unless --force (a person only)
+  cloud status                connected or not, the URL, this device, the last upload, what is
+                              pending and the last error (a person only)
+  cloud sync                  upload now what the cloud lacks (at most 30 s)
   uninstall [--agents LIST] [--models] [--data] [--yes]
                               take clio-memory out of the agents: the MCP server, the skill (only
                               ours) and the instructions line; with no --agents, out of all of
@@ -204,6 +220,19 @@ pub enum Command {
         remove: bool,
         check: bool,
     },
+    /// `setup cloud`: connect (with Wrangler, or to `url` with the token on stdin), check or remove.
+    SetupCloud {
+        url: Option<String>,
+        allow_http: bool,
+        check: bool,
+        remove: bool,
+    },
+    /// `cloud link`: the link code, to a terminal unless `force`.
+    CloudLink {
+        force: bool,
+    },
+    CloudStatus,
+    CloudSync,
     /// `update`: the installer again, then `setup --yes`.
     Update,
     /// `uninstall`: from `agents` (None: everything), and the models and the data on request.
@@ -595,6 +624,45 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                 allow_http,
                 remove,
                 check,
+            }
+        }
+        "setup" if rest.0.first().is_some_and(|a| a == "cloud") => {
+            rest.0.remove(0);
+            let url = rest.flag("--url")?;
+            let token_stdin = rest.switch("--token-stdin");
+            let allow_http = rest.switch("--allow-http");
+            let check = rest.switch("--check");
+            let remove = rest.switch("--remove");
+            rest.none()?;
+            if usize::from(url.is_some()) + usize::from(check) + usize::from(remove) > 1 {
+                return usage(
+                    "setup cloud takes --url URL --token-stdin, --check or --remove (at most one)",
+                );
+            }
+            if url.is_some() != token_stdin {
+                return usage(
+                    "--url and --token-stdin go together: the token is read from standard input",
+                );
+            }
+            if allow_http && url.is_none() {
+                return usage("--allow-http goes with setup cloud --url");
+            }
+            Command::SetupCloud {
+                url,
+                allow_http,
+                check,
+                remove,
+            }
+        }
+        "cloud" => {
+            let force = rest.switch("--force");
+            let what = rest.positionals()?;
+            let what: Vec<&str> = what.iter().map(String::as_str).collect();
+            match (&what[..], force) {
+                (["link"], force) => Command::CloudLink { force },
+                (["status"], false) => Command::CloudStatus,
+                (["sync"], false) => Command::CloudSync,
+                _ => return usage("cloud link [--force], cloud status or cloud sync"),
             }
         }
         "setup" => {

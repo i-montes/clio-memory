@@ -157,7 +157,8 @@ esac
 
 /// A fake `curl` that answers as the cloud's Worker: it appends what it reads on stdin (its
 /// `--config`) to `<dir>/curl.log`, with a `----` line after each call, runs `before` (shell,
-/// e.g. `sleep 2`, `exit 6`, or `writer='"otro"'` for another device writing), then answers a
+/// e.g. `sleep 2`, `exit 6`, `writer='"otro"'` for another device writing, or `worker_version=0`
+/// for an older Worker), then answers a
 /// `GET` with an empty cloud and anything else with `{"ok":true}`. Its `PATH` is its own, so
 /// the `PATH` it is found on can be its folder alone.
 pub fn fake_cloud_curl(dir: &Path, before: &str) -> PathBuf {
@@ -171,9 +172,10 @@ PATH=/usr/bin:/bin
 config=$(cat)
 printf '%s\n----\n' "$config" >> '{log}'
 writer=null
+worker_version=1
 {before}
 case "$config" in
-  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":1,\"worker_version\":1,\"writer\":$writer,\"last_op\":0,\"last_decision\":0,\"last_op_hash\":null,\"tables\":{{}}}}";;
+  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":1,\"worker_version\":$worker_version,\"writer\":$writer,\"last_op\":0,\"last_decision\":0,\"last_op_hash\":null,\"tables\":{{}}}}";;
   *) printf '%s\n200' '{{"ok":true}}';;
 esac
 "#,
@@ -210,4 +212,75 @@ pub fn link_fake_cloud(data: &Path) {
         },
     )
     .unwrap();
+}
+
+/// What the fake `wrangler` finds when it starts. Each is a file in its folder (`session`,
+/// `database`, `deploy-fails`, `writer`), so a test can add or take one away between runs.
+#[derive(Default)]
+pub struct WranglerOpts {
+    /// `whoami` answers (else only after `login`).
+    pub session: bool,
+    /// `d1 list` has the database `clio-memory`.
+    pub database: bool,
+    /// `deploy` fails.
+    pub deploy_fails: bool,
+    /// The device D1's `devices` names as the writer.
+    pub writer: Option<&'static str>,
+}
+
+/// The id of the database the fake `wrangler` lists.
+pub const FAKE_DATABASE_ID: &str = "0f0e0d0c-1111-2222-3333-444455556666";
+/// The Worker's address the fake `wrangler deploy` prints.
+pub const FAKE_WORKER_URL: &str = "https://clio-memory.una-cuenta.workers.dev";
+
+/// A fake `wrangler` (Wrangler 4's commands and answers): it logs its arguments to
+/// `<dir>/wrangler.log` like the other fakes, keeps what `secret put` read on its standard input in
+/// `<dir>/secret`, and the `wrangler.jsonc` it deployed in `<dir>/deployed.jsonc`.
+pub fn fake_wrangler(dir: &Path, opts: WranglerOpts) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let mark = |name: &str, on: bool| {
+        if on {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+    };
+    mark("session", opts.session);
+    mark("database", opts.database);
+    mark("deploy-fails", opts.deploy_fails);
+    if let Some(w) = opts.writer {
+        std::fs::write(dir.join("writer"), w).unwrap();
+    }
+    write_program(
+        dir,
+        "wrangler",
+        &format!(
+            r#"PATH=/usr/bin:/bin
+d='{dir}'
+case "$1 $2" in
+  "whoami --json") [ -f "$d/session" ] || {{ echo "You are not authenticated. Please run wrangler login." >&2; exit 1; }}
+    echo '{{"loggedIn":true}}';;
+  "login "*) touch "$d/session";;
+  "d1 list") if [ -f "$d/database" ]; then echo '[{{"uuid":"{id}","name":"clio-memory"}}]'; else echo '[]'; fi;;
+  "d1 create") touch "$d/database"; echo "Successfully created DB 'clio-memory'";;
+  "d1 execute") case "$*" in
+      *--command*) w=$(cat "$d/writer" 2>/dev/null)
+        if [ -n "$w" ]; then printf '[{{"results":[{{"name":"%s"}}],"success":true}}]' "$w"
+        else printf '[{{"results":[],"success":true}}]'; fi;;
+      *) cp schema.sql "$d/schema.applied";;
+    esac;;
+  "deploy ") if [ -f "$d/deploy-fails" ]; then echo "A request to the Cloudflare API failed." >&2; exit 1; fi
+    cp wrangler.jsonc "$d/deployed.jsonc"
+    printf 'Uploaded clio-memory
+Deployed clio-memory triggers
+  {url}
+Current Version ID: 1
+';;
+  "secret put") cat > "$d/secret"; echo "Success! Uploaded secret CLIO_TOKEN";;
+  *) echo "fake wrangler: $*" >&2; exit 2;;
+esac
+"#,
+            dir = dir.display(),
+            id = FAKE_DATABASE_ID,
+            url = FAKE_WORKER_URL,
+        ),
+    )
 }

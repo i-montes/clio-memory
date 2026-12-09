@@ -1,0 +1,566 @@
+//! The cloud from the person's side: `setup cloud` (the guided connection to their own Cloudflare,
+//! or to a Worker already deployed), the question inside `setup`, and the `cloud` orders. Each
+//! step shows as `setup`'s do (✔/✖ with the reason), and a run again resumes where one stopped.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clio_memory::agent::memory::DB_FILE;
+use clio_memory::cloud::http::curl_call;
+use clio_memory::cloud::{self, Answer, Config, PROTOCOL, Pass, WORKER_VERSION};
+use clio_memory::setup::agents::Env;
+use clio_memory::setup::cloud::{self as wrangler, Wrangler};
+use clio_memory::setup::plan::Step;
+use serde_json::Value;
+
+use crate::setup_flow::Screen;
+
+/// The one question `setup` asks also with `--yes` (in a terminal, and only once).
+pub const QUESTION: &str = "¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días.";
+
+/// Shows a step and gives its outcome back.
+fn step(
+    screen: &mut dyn Screen,
+    what: &str,
+    outcome: Result<String, String>,
+) -> Result<String, String> {
+    screen.step(&Step {
+        agent: None,
+        what: what.to_owned(),
+        outcome: outcome.clone(),
+    });
+    outcome
+}
+
+/// Shows a failed step and stops with it.
+fn fail<T>(screen: &mut dyn Screen, what: &str, why: impl Into<String>) -> Result<T, String> {
+    Err(step(screen, what, Err(why.into()))
+        .err()
+        .unwrap_or_default())
+}
+
+/// The end of `setup`: in a terminal, the question when it was never answered, or the Worker
+/// deployed again when the one in the cloud is older than this binary's. Nothing it does changes
+/// how `setup` ends.
+pub fn offer(screen: &mut dyn Screen, env: &Env, terminal: bool) {
+    if !terminal {
+        return;
+    }
+    match cloud::load(&env.data) {
+        Err(e) => {
+            let _ = step(screen, "nube", Err(e));
+        }
+        Ok(Answer::Unasked) => match screen.confirm(QUESTION, false) {
+            Some(true) => {
+                let _ = connect(screen, env);
+            }
+            Some(false) => match cloud::decline(&env.data) {
+                Ok(()) => screen.note(
+                    "No se sube nada a la nube; `clio-memory setup cloud` la conecta cuando quieras.",
+                ),
+                Err(e) => {
+                    let _ = step(screen, "nube", Err(e));
+                }
+            },
+            // cancelled: asked again next time
+            None => {}
+        },
+        Ok(Answer::Yes(cfg)) => {
+            let seen = cloud::state(&env.data).worker_version;
+            let version = seen.or_else(|| version_of(&ask_state(&cfg, 10).ok()?));
+            if version.is_some_and(|v| v < WORKER_VERSION) {
+                screen.note("El Worker de tu nube es de una versión anterior: se despliega el de esta.");
+                let _ = connect(screen, env);
+            }
+        }
+        Ok(Answer::No) => {}
+    }
+}
+
+fn version_of(state: &Value) -> Option<u32> {
+    state["worker_version"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+}
+
+/// `GET /v1/state` with the real `curl`: the cloud's answer, or why there was none.
+fn ask_state(cfg: &Config, max_time: u32) -> Result<Value, String> {
+    let (status, body) = curl_call(PathBuf::from("curl"), max_time)(cfg, "GET", "/v1/state", None)?;
+    match status {
+        200 => serde_json::from_str::<Value>(&body)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| "la nube contestó algo que no se entiende".to_owned()),
+        401 => Err("la nube no acepta la clave".into()),
+        s => Err(format!("la nube contestó {s}")),
+    }
+}
+
+/// The last operation of the memory here; 0 without one (or without a memory).
+fn local_last(data: &Path) -> i64 {
+    clio_memory::Engine::open(
+        &data.join(DB_FILE),
+        clio_memory::OpenMode::ReadOnly,
+        Arc::new(clio_memory::SystemClock),
+    )
+    .and_then(|e| e.last_op())
+    .unwrap_or(0)
+}
+
+/// The name of this machine, as the system has it.
+fn hostname() -> String {
+    ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .iter()
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .or_else(|| {
+            let out = std::process::Command::new("uname")
+                .arg("-n")
+                .output()
+                .ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// The guided connection to the person's own Cloudflare (steps 1–7 of «El setup guiado»). Each
+/// step looks first at whether it is done: a `cloud.json` whose Worker answers at this version
+/// needs nothing deployed; an existing database is reused; its token and its device stay.
+pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
+    let data = &env.data;
+    let saved = match cloud::load(data) {
+        Ok(Answer::Yes(cfg)) => Some(cfg),
+        Ok(_) => None,
+        Err(e) => return fail(screen, "nube", e),
+    };
+    match &saved {
+        Some(cfg) => {
+            if let Ok(state) = ask_state(cfg, 30)
+                && version_of(&state).is_some_and(|v| v >= WORKER_VERSION)
+            {
+                step(screen, "Worker", Ok(format!("ya responde en {}", cfg.url)))?;
+                return finish(screen, data, cfg.clone(), &state);
+            }
+        }
+        None => secrets(screen, data)?,
+    }
+
+    let path = std::env::join_paths(&env.path).unwrap_or_default();
+    let Some(w) = wrangler::find_wrangler(&path) else {
+        return fail(
+            screen,
+            "Wrangler",
+            "no hay wrangler ni npx: instala Node.js (https://nodejs.org) y vuelve a correr `clio-memory setup cloud`",
+        );
+    };
+    let how = if w.prefix.is_empty() {
+        w.program.display().to_string()
+    } else {
+        format!("{} {}", w.program.display(), w.prefix.join(" "))
+    };
+    step(screen, "Wrangler", Ok(how))?;
+    session(screen, &w)?;
+    let device = match &saved {
+        Some(cfg) => cfg.device.clone(),
+        None => ask_device(screen)?,
+    };
+
+    let id = match wrangler::database_id(&w) {
+        Err(e) => return fail(screen, "base", e),
+        Ok(Some(id)) => {
+            // Someone's cloud already: its Worker's token is not replaced from here.
+            if saved.is_none() {
+                match wrangler::writer(&w, &id) {
+                    Err(e) => return fail(screen, "base", e),
+                    Ok(Some(other)) if other != device => return others(screen, data, &other),
+                    Ok(_) => {}
+                }
+            }
+            step(
+                screen,
+                "base",
+                Ok(format!("{} ya estaba en tu cuenta: se usa", wrangler::NAME)),
+            )?;
+            id
+        }
+        Ok(None) => match wrangler::create_database(&w) {
+            Ok(id) => {
+                step(screen, "base", Ok(format!("{} creada", wrangler::NAME)))?;
+                id
+            }
+            Err(e) => return fail(screen, "base", e),
+        },
+    };
+    let token = match &saved {
+        Some(cfg) => cfg.token.clone(),
+        None => match cloud::new_token() {
+            Ok(t) => t,
+            Err(e) => return fail(screen, "Worker", e),
+        },
+    };
+    let url = match wrangler::deploy(&w, &id, &token) {
+        Ok(url) => {
+            step(screen, "Worker", Ok(format!("desplegado en {url}")))?;
+            url
+        }
+        Err(e) => return fail(screen, "Worker", e),
+    };
+    let cfg = Config { url, token, device };
+    match ask_state(&cfg, 30) {
+        Ok(state) => finish(screen, data, cfg, &state),
+        Err(e) => {
+            // kept, so a run again deploys with the same token
+            if let Err(e) = cloud::save(data, &cfg) {
+                return fail(screen, "nube", e);
+            }
+            fail(
+                screen,
+                "nube",
+                format!(
+                    "{e}: un Worker nuevo tarda a veces en contestar; vuelve a correr `clio-memory setup cloud` en un momento"
+                ),
+            )
+        }
+    }
+}
+
+/// `setup cloud --url URL --token-stdin`: a Worker already deployed (by another device, or on a
+/// machine without a browser), with no Wrangler: the device's name, a check, the first upload.
+pub fn join(
+    screen: &mut dyn Screen,
+    env: &Env,
+    url: &str,
+    token: &str,
+    allow_http: bool,
+) -> Result<Config, String> {
+    let (url, token) = match cloud::parse_link(&format!("{url}#{token}"), allow_http) {
+        Ok(pair) => pair,
+        Err(e) => return fail(screen, "nube", e),
+    };
+    let saved = match cloud::load(&env.data) {
+        Ok(Answer::Yes(cfg)) => Some(cfg),
+        Ok(_) => None,
+        Err(e) => return fail(screen, "nube", e),
+    };
+    let device = match saved {
+        Some(cfg) => cfg.device,
+        None => {
+            secrets(screen, &env.data)?;
+            ask_device(screen)?
+        }
+    };
+    let cfg = Config { url, token, device };
+    match ask_state(&cfg, 30) {
+        Ok(state) => finish(screen, &env.data, cfg, &state),
+        Err(e) => fail(screen, "nube", format!("{e}: no se guardó nada")),
+    }
+}
+
+/// A Worker that answered: whose memory it keeps, then `cloud.json` and the first upload.
+fn finish(
+    screen: &mut dyn Screen,
+    data: &Path,
+    cfg: Config,
+    state: &Value,
+) -> Result<Config, String> {
+    if state["protocol"].as_u64() != Some(u64::from(PROTOCOL)) {
+        return fail(
+            screen,
+            "nube",
+            format!(
+                "la nube habla otro protocolo ({}): actualiza clio-memory",
+                state["protocol"]
+            ),
+        );
+    }
+    if let Some(other) = state["writer"].as_str().filter(|w| *w != cfg.device) {
+        return others(screen, data, other);
+    }
+    if let Err(e) = cloud::save(data, &cfg) {
+        return fail(screen, "nube", e);
+    }
+    step(
+        screen,
+        "nube",
+        Ok(format!("conectada: {} como «{}»", cfg.url, cfg.device)),
+    )?;
+    first_upload(screen, data, &cfg)?;
+    Ok(cfg)
+}
+
+/// The cloud keeps another device's memory: an empty memory here may take it (`--restore`), one
+/// with memory of its own cannot join it yet.
+fn others(screen: &mut dyn Screen, data: &Path, other: &str) -> Result<Config, String> {
+    let why = if local_last(data) == 0 {
+        format!(
+            "esta nube ya guarda la memoria de «{other}»: para traerla a este equipo, corre `clio-memory cloud link` en ese equipo y aquí `clio-memory setup cloud --restore`"
+        )
+    } else {
+        format!(
+            "esta nube ya guarda la memoria de «{other}»: unir equipos llega en una versión próxima"
+        )
+    };
+    fail(screen, "nube", why)
+}
+
+/// Step 7: everything goes up, and the cloud's last operation is compared with this one's.
+fn first_upload(screen: &mut dyn Screen, data: &Path, cfg: &Config) -> Result<(), String> {
+    const WHAT: &str = "primera subida";
+    if !data.join(DB_FILE).exists() {
+        step(
+            screen,
+            WHAT,
+            Ok("la memoria está vacía: lo que guardes sube solo".into()),
+        )?;
+        return Ok(());
+    }
+    screen.note("Subiendo la memoria a la nube…");
+    let ops = match cloud::sync(data, &*curl_call(PathBuf::from("curl"), 60)) {
+        Pass::Uploaded { ops } => ops,
+        Pass::Nothing => 0,
+        other => return fail(screen, WHAT, said(&other).err().unwrap_or_default()),
+    };
+    let here = local_last(data);
+    let there = ask_state(cfg, 30).map(|s| s["last_op"].as_i64());
+    match there {
+        Ok(Some(there)) if there == here => step(
+            screen,
+            WHAT,
+            Ok(format!(
+                "{ops} operaciones; la nube llega a la operación {there}, como este equipo (se compara la última operación, no cada memoria)"
+            )),
+        )
+        .map(drop),
+        Ok(there) => fail(
+            screen,
+            WHAT,
+            format!(
+                "la nube llega a la operación {} y este equipo a la {here}: `clio-memory cloud sync` lo vuelve a intentar",
+                there.unwrap_or_default()
+            ),
+        ),
+        Err(e) => fail(screen, WHAT, e),
+    }
+}
+
+/// Step 2: a session in Cloudflare, opened in the browser when there is none.
+fn session(screen: &mut dyn Screen, w: &Wrangler) -> Result<(), String> {
+    let api_token = std::env::var_os("CLOUDFLARE_API_TOKEN").is_some_and(|v| !v.is_empty());
+    if wrangler::logged_in(w) {
+        let how = if api_token {
+            "con CLOUDFLARE_API_TOKEN"
+        } else {
+            "abierta"
+        };
+        return step(screen, "sesión", Ok(how.into())).map(drop);
+    }
+    if api_token {
+        return fail(
+            screen,
+            "sesión",
+            "CLOUDFLARE_API_TOKEN no abre sesión en Cloudflare: revisa ese token",
+        );
+    }
+    screen.note("Wrangler abre el navegador para entrar a tu cuenta de Cloudflare (en una máquina sin navegador, pon CLOUDFLARE_API_TOKEN).");
+    if let Err(e) = wrangler::login(w) {
+        return fail(screen, "sesión", e);
+    }
+    if !wrangler::logged_in(w) {
+        return fail(screen, "sesión", "wrangler login terminó sin sesión");
+    }
+    step(screen, "sesión", Ok("abierta".into())).map(drop)
+}
+
+/// Step 3: this machine's name in the cloud, cleaned like an agent's signature.
+fn ask_device(screen: &mut dyn Screen) -> Result<String, String> {
+    let default = cloud::device_name(&hostname());
+    match screen.input("¿Con qué nombre aparece este equipo en la nube?", &default) {
+        Some(name) => Ok(cloud::device_name(&name)),
+        None => fail(screen, "nube", "cancelado: no se cambió nada"),
+    }
+}
+
+/// Before anything goes up: the memories that look like they carry a secret, and a no by default.
+fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
+    let found = match cloud::tainted(data) {
+        Ok(found) => found,
+        Err(e) => return fail(screen, "memoria", e),
+    };
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut lines: Vec<String> = found
+        .iter()
+        .take(10)
+        .map(|(id, title)| format!("  m{id} {}", crate::output::clean(title)))
+        .collect();
+    if found.len() > 10 {
+        lines.push(format!("  y {} más", found.len() - 10));
+    }
+    let head = match found.len() {
+        1 => "1 memoria lleva algo que hoy parece una clave o un token".to_owned(),
+        n => format!("{n} memorias llevan algo que hoy parece una clave o un token"),
+    };
+    screen.note(&format!(
+        "{head}, y en la nube quedaría legible:\n{}",
+        lines.join("\n")
+    ));
+    match screen.confirm("¿Subir la memoria igual?", false) {
+        Some(true) => Ok(()),
+        _ => fail(
+            screen,
+            "nube",
+            "no se subió nada: purga esas memorias (clio-memory purge ID) y vuelve a correr `clio-memory setup cloud`",
+        ),
+    }
+}
+
+/// What a pass came to, in a line: `Err` when it did not reach the cloud.
+fn said(pass: &Pass) -> Result<String, String> {
+    match pass {
+        Pass::Off => Ok("la nube no está conectada (clio-memory setup cloud)".into()),
+        Pass::Nothing => Ok("nada nuevo que subir".into()),
+        Pass::Uploaded { ops } => Ok(format!("subidas {ops} operaciones")),
+        Pass::Busy => Ok("otra pasada está subiendo ahora".into()),
+        Pass::Offline(why) => Err(format!("sin conexión: {why}")),
+        Pass::Displaced { writer } => Err(crate::write::displaced(writer)),
+        Pass::Refused(why) => Err(format!("la nube no aceptó el cambio: {why}")),
+    }
+}
+
+/// The config of a connected cloud.
+fn configured(data: &Path) -> Result<Config, String> {
+    match cloud::load(data)? {
+        Answer::Yes(cfg) => Ok(cfg),
+        _ => Err("la nube no está conectada (clio-memory setup cloud)".into()),
+    }
+}
+
+/// `setup cloud --check`: whether the Worker answers, and its version.
+pub fn check(data: &Path) -> Result<Vec<String>, String> {
+    let cfg = configured(data)?;
+    let state = ask_state(&cfg, 30)?;
+    let version = version_of(&state).unwrap_or_default();
+    let older = if version < WORKER_VERSION {
+        format!(" (este binario trae la v{WORKER_VERSION}: `clio-memory setup cloud` la despliega)")
+    } else {
+        String::new()
+    };
+    Ok(vec![format!(
+        "nube: {} responde · Worker v{version}{older} · escribe {} · última operación {}",
+        cfg.url,
+        state["writer"]
+            .as_str()
+            .map_or("nadie todavía".into(), |w| format!("«{w}»")),
+        state["last_op"]
+    )])
+}
+
+/// `setup cloud --remove`: this device stops uploading. What is in the account stays: the orders
+/// that delete it are shown, never run.
+pub fn remove(data: &Path) -> Result<Vec<String>, String> {
+    let was = cloud::remove(data)?;
+    match std::fs::remove_file(cloud::state_path(data)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", cloud::state_path(data).display()));
+        }
+        _ => {}
+    }
+    Ok(vec![
+        if was {
+            "este equipo ya no sube a la nube".into()
+        } else {
+            "la nube no estaba conectada".into()
+        },
+        "El Worker y la base siguen en tu cuenta de Cloudflare. Para borrarlos (desde aquí no se corre nada):".into(),
+        format!("  wrangler delete --name {}", wrangler::NAME),
+        format!("  wrangler d1 delete {}", wrangler::NAME),
+    ])
+}
+
+/// `cloud link`: the code for another device, only to the person's terminal (or with `force`).
+pub fn link(data: &Path, terminal: bool, force: bool) -> Result<Vec<String>, String> {
+    let cfg = configured(data)?;
+    if !terminal && !force {
+        return Err(
+            "el código de enlace solo se muestra en una terminal (--force lo imprime igual)".into(),
+        );
+    }
+    Ok(vec![
+        "Quien tenga este código puede leer y escribir tu memoria en la nube: llévalo tú, no lo pegues en un chat.".into(),
+        cloud::link(&cfg),
+    ])
+}
+
+/// `cloud status`: connected or not, where, as what, and how the passes went (never the token).
+pub fn status(data: &Path) -> Result<Vec<String>, String> {
+    let cfg = match cloud::load(data)? {
+        Answer::Yes(cfg) => cfg,
+        Answer::No => {
+            return Ok(vec![
+                "nube: no conectada (se respondió que no; `clio-memory setup cloud` la conecta)"
+                    .into(),
+            ]);
+        }
+        Answer::Unasked => {
+            return Ok(vec![
+                "nube: no conectada (`clio-memory setup cloud` la conecta)".into(),
+            ]);
+        }
+    };
+    let st = cloud::state(data);
+    let now = clio_memory::Clock::now(&clio_memory::SystemClock);
+    let mut lines = vec![
+        "nube: conectada".to_owned(),
+        format!("url: {}", cfg.url),
+        format!("equipo: {}", cfg.device),
+        format!(
+            "última subida: {}",
+            st.last_ok.map_or("nunca".into(), |at| ago(now - at))
+        ),
+        match cloud::pending(data) {
+            1 => "pendiente: 1 operación".to_owned(),
+            n => format!("pendiente: {n} operaciones"),
+        },
+        format!(
+            "último error: {}",
+            st.last_error.as_deref().unwrap_or("ninguno")
+        ),
+    ];
+    if let Some(writer) = &st.displaced_by {
+        lines.push(format!(
+            "escribe otro equipo: «{writer}» (clio-memory doctor lo explica)"
+        ));
+    }
+    Ok(lines)
+}
+
+/// `hace 12 s`, `hace 5 min`, `hace 3 h`, `hace 2 días`.
+fn ago(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => format!("hace {s} s"),
+        s if s < 3600 => format!("hace {} min", s / 60),
+        s if s < 86_400 => format!("hace {} h", s / 3600),
+        s => format!("hace {} días", s / 86_400),
+    }
+}
+
+/// `cloud sync`: one pass now, of at most 30 s.
+pub fn sync(data: &Path) -> Result<Vec<String>, String> {
+    said(&cloud::sync_default(data, 30)).map(|line| vec![line])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ago_says_the_largest_unit() {
+        assert_eq!(ago(5), "hace 5 s");
+        assert_eq!(ago(125), "hace 2 min");
+        assert_eq!(ago(7200), "hace 2 h");
+        assert_eq!(ago(3 * 86_400), "hace 3 días");
+        assert_eq!(ago(-4), "hace 0 s");
+    }
+}

@@ -71,7 +71,8 @@ pub struct State {
     pub stopped_with: Option<String>,
 }
 
-fn state_path(data: &Path) -> PathBuf {
+/// `<data>/cloud-state.json`: what the passes saw (`setup cloud --remove` deletes it).
+pub fn state_path(data: &Path) -> PathBuf {
     data.join("cloud-state.json")
 }
 

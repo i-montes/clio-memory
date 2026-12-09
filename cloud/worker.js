@@ -7,7 +7,8 @@ const EXPORT_FORMAT = 'clio-memory-export';
 const EXPORT_FORMAT_VERSION = '1.1.0';
 const SCHEMA_VERSION = 2;
 
-// The small tables, replaced whole by PUT /v1/tables, in the order the engine exports them.
+// The small tables, replaced whole by PUT /v1/tables, in the order the engine exports them
+// (scopes and actors before the log, the rest after it).
 const TABLES = {
   scopes: { type: 'scope', cols: ['id', 'name', 'language', 'retention_days'], order: 'id' },
   actors: { type: 'actor', cols: ['id', 'name', 'kind', 'quota_max', 'quota_window'], order: 'id' },
@@ -37,7 +38,8 @@ class HttpError extends Error {
     this.body = body;
   }
 }
-const bad = (message) => new HttpError(400, { error: message });
+const bad = (detail) => new HttpError(400, { error: 'bad_request', detail });
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -69,7 +71,7 @@ async function body(request) {
   } catch {
     throw bad('the body is not JSON');
   }
-  if (b === null || typeof b !== 'object' || Array.isArray(b)) throw bad('the body is not an object');
+  if (!isObject(b)) throw bad('the body is not an object');
   if (typeof b.device !== 'string' || b.device === '') throw bad('device is missing');
   return b;
 }
@@ -79,6 +81,13 @@ const registerDevice = (db, device) =>
   db
     .prepare('INSERT INTO devices(name, number, joined_at, writer) SELECT ?, 0, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM devices)')
     .bind(device, nowSecs());
+
+const writerOf = async (db) => (await db.prepare('SELECT name FROM devices WHERE writer = 1').first())?.name ?? null;
+
+// An empty cloud has no writer yet: the first device to write becomes it.
+function refuseOthers(writer, device) {
+  if (writer !== null && writer !== device) throw new HttpError(409, { error: 'writer', writer });
+}
 
 const setMeta = (db, key, value) =>
   db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value);
@@ -116,23 +125,53 @@ async function putTables(request, db) {
   const stmts = [registerDevice(db, device)];
   for (const [name, rows] of Object.entries(tables)) {
     const t = Object.hasOwn(TABLES, name) ? TABLES[name] : null;
-    if (!t || !Array.isArray(rows)) throw bad(`cannot replace table ${name}`);
+    if (!t || !Array.isArray(rows) || !rows.every(isObject)) throw bad(`cannot replace table ${name}`);
     stmts.push(db.prepare(`DELETE FROM ${name}`));
     const insert = db.prepare(`INSERT INTO ${name}(${t.cols.join(', ')}) VALUES (${marks(t.cols.length)})`);
     for (const r of rows) stmts.push(insert.bind(...t.cols.map((c) => val(r[c]))));
   }
   for (const [name, hash] of Object.entries(hashes)) {
+    if (!Object.hasOwn(TABLES, name)) throw bad(`${name} is not a table`);
     if (typeof hash !== 'string') throw bad(`the hash of ${name} is not a string`);
     stmts.push(setMeta(db, `hash:${name}`, hash));
   }
+  refuseOthers(await writerOf(db), device);
   await db.batch(stmts);
   return { ok: true };
 }
 
+function checkOperation(op) {
+  const fits = (c) => isObject(c) && isObject(c.after) && (c.before == null || isObject(c.before));
+  if (!Number.isInteger(op.id) || !Array.isArray(op.changes) || !op.changes.every(fits)) throw bad(`operation ${op.id} is malformed`);
+  if (op.kind === 'Purge' && !Number.isInteger(op.memory)) throw bad(`purge ${op.id} names no memory`);
+  return op;
+}
+
+// The engine's `scrub`: what identifies a memory's content goes; ids, state, validity and links
+// stay. title and category are None there, which the engine does not serialize.
+function scrub(row) {
+  Object.assign(row, { content: '', content_hash: '', topic_key: null, session: null, episode: null, source: null });
+  delete row.title;
+  delete row.category;
+}
+const scrubChanges = (changes, memory) => {
+  for (const c of changes.filter((c) => c.memory === memory)) {
+    scrub(c.after);
+    if (c.before) scrub(c.before);
+  }
+};
+
+// `purge_one` and `fold::forget`, minus the log rewrite and the decisions (postOps does those).
+const purgeStatements = (db, memory) => [
+  ...['memories WHERE id = ?', 'pins WHERE memory = ?', 'reviews WHERE memory = ?', 'feedback WHERE memory = ?',
+    'block_memories WHERE memory = ?'].map((w) => db.prepare(`DELETE FROM ${w}`).bind(memory)),
+  // a relation names both memories: it goes when either does
+  db.prepare('DELETE FROM relations WHERE source = ? OR target = ?').bind(memory, memory),
+];
+
 // What one operation writes: its row, the memories it touched, and the fold of its changes into
 // `memories` (the last `after` wins, as in the engine).
 function operationStatements(db, op, device) {
-  if (!Number.isInteger(op.id) || !Array.isArray(op.changes)) throw bad('an operation is malformed');
   const stmts = [
     db
       .prepare(`INSERT INTO operations(${OP_COLS.join(', ')}, device, seq) VALUES (${marks(OP_COLS.length + 2)})`)
@@ -155,18 +194,83 @@ function decisionStatement(db, d) {
     .bind(...DECISION_COLS.map((c) => val(d[c])));
 }
 
+const increasing = (rs) => rs.every((r, i) => i === 0 || r.id > rs[i - 1].id);
+
 async function postOps(request, db) {
-  const { device, last_hash, records } = await body(request);
+  const { device, prev_hash, last_hash, records } = await body(request);
   if (!Array.isArray(records)) throw bad('records is missing');
-  const stmts = [registerDevice(db, device)];
+  if (typeof last_hash !== 'string') throw bad('last_hash is missing');
+  if (prev_hash !== null && typeof prev_hash !== 'string') throw bad('prev_hash is neither a string nor null');
+  const ops = [];
+  const decisions = [];
   for (const r of records) {
-    if (r?.type === 'operation') stmts.push(...operationStatements(db, r, device));
-    else if (r?.type === 'decision') stmts.push(decisionStatement(db, r));
+    if (r?.type === 'operation') ops.push(checkOperation(r));
+    else if (r?.type === 'decision') decisions.push(r);
     else throw bad('a record is neither an operation nor a decision');
   }
-  if (typeof last_hash === 'string') stmts.push(setMeta(db, 'last_op_hash', last_hash));
+  if (!increasing(ops) || !increasing(decisions)) throw bad('records are not in id order');
+  const purges = ops.filter((o) => o.kind === 'Purge');
+  const purged = [...new Set(purges.map((p) => p.memory))];
+
+  // Reads first; every write below goes in one batch.
+  const [writer, last, hash, ...touched] = (
+    await db.batch([
+      db.prepare('SELECT name FROM devices WHERE writer = 1'),
+      db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM operations'),
+      db.prepare("SELECT value FROM meta WHERE key = 'last_op_hash'"),
+      ...purged.map((m) =>
+        db.prepare('SELECT o.id, o.changes FROM operation_memories m JOIN operations o ON o.id = m.op WHERE m.memory = ?').bind(m),
+      ),
+    ])
+  ).map((r) => r.results);
+  refuseOthers(writer[0]?.name ?? null, device);
+  const lastOp = last[0].n;
+  if (ops.length > 0 && ops[0].id !== lastOp + 1) throw new HttpError(409, { error: 'gap', last_op: lastOp });
+  if (prev_hash !== (hash[0]?.value ?? null)) throw new HttpError(409, { error: 'diverged' });
+
+  // redact_operations: the snapshots of M before its purge, in D1 and in this batch
+  const stored = new Map();
+  for (const p of purges) {
+    for (const { id, changes } of touched[purged.indexOf(p.memory)]) {
+      if (!stored.has(id)) stored.set(id, JSON.parse(changes));
+      scrubChanges(stored.get(id), p.memory);
+    }
+    for (const o of ops) if (o.id < p.id) scrubChanges(o.changes, p.memory);
+  }
+
+  const stmts = [registerDevice(db, device)];
+  // A purge's deletes go right after it: an operation after it may bring the id back.
+  for (const o of ops) stmts.push(...operationStatements(db, o, device), ...(o.kind === 'Purge' ? purgeStatements(db, o.memory) : []));
+  for (const d of decisions) stmts.push(decisionStatement(db, d));
+  // after the decisions of this batch, so theirs are covered too
+  for (const p of purges) {
+    stmts.push(
+      db
+        .prepare('UPDATE decisions SET reason = NULL WHERE op IN (SELECT op FROM operation_memories WHERE memory = ? AND op < ?)')
+        .bind(p.memory, p.id),
+    );
+  }
+  for (const [id, changes] of stored) {
+    stmts.push(db.prepare('UPDATE operations SET changes = ? WHERE id = ?').bind(JSON.stringify(changes), id));
+  }
+  stmts.push(setMeta(db, 'last_op_hash', last_hash));
   await db.batch(stmts);
-  return { last_op: (await db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM operations').first()).n };
+  return { last_op: ops.at(-1)?.id ?? lastOp };
+}
+
+// Takes the writer's place; a new device gets the next number.
+async function setWriter(request, db) {
+  const { device } = await body(request);
+  await db.batch([
+    db.prepare('UPDATE devices SET writer = 0 WHERE name <> ?').bind(device),
+    db
+      .prepare(
+        'INSERT INTO devices(name, number, joined_at, writer) VALUES (?, (SELECT COALESCE(MAX(number), -1) + 1 FROM devices), ?, 1) ' +
+          'ON CONFLICT(name) DO UPDATE SET writer = 1',
+      )
+      .bind(device, nowSecs()),
+  ]);
+  return { writer: device };
 }
 
 const intParam = (url, name, fallback) => {
@@ -176,13 +280,26 @@ const intParam = (url, name, fallback) => {
   return Number(raw);
 };
 
-// `after` counts the log records (operations by id, then decisions by id) already read; the small
-// tables and the header come once, on the page that starts at 0.
+// The engine's order (export_all): header, scopes, actors, operations by id, decisions by id, the
+// other small tables (never usage). `op`/`decision` are the last ids already read: an upload
+// between two pages neither repeats nor skips a record. Header, scopes and actors come on the
+// page that starts at 0/0, the other small tables on the last page (next is null).
 async function exportPage(_request, db, url) {
-  const after = intParam(url, 'after', 0);
+  const op = intParam(url, 'op', 0);
+  const decision = intParam(url, 'decision', 0);
   const limit = Math.min(Math.max(intParam(url, 'limit', 500), 1), 1000);
   const records = [];
-  if (after === 0) {
+  const small = async (names) => {
+    for (const name of names) {
+      const t = TABLES[name];
+      const { results } = await db.prepare(`SELECT ${t.cols.join(', ')} FROM ${name} ORDER BY ${t.order}`).all();
+      for (const r of results) {
+        for (const b of t.bools ?? []) r[b] = Boolean(r[b]);
+        records.push({ type: t.type, ...r });
+      }
+    }
+  };
+  if (op === 0 && decision === 0) {
     records.push({
       type: 'header',
       format: EXPORT_FORMAT,
@@ -190,36 +307,18 @@ async function exportPage(_request, db, url) {
       schema_version: SCHEMA_VERSION,
       exported_at: nowSecs(),
     });
-    for (const [name, t] of Object.entries(TABLES)) {
-      const { results } = await db.prepare(`SELECT ${t.cols.join(', ')} FROM ${name} ORDER BY ${t.order}`).all();
-      for (const r of results) {
-        for (const b of t.bools ?? []) r[b] = Boolean(r[b]);
-        records.push({ type: t.type, ...r });
-      }
-    }
+    await small(['scopes', 'actors']);
   }
-  const count = async (table) => (await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first()).n;
-  const nOps = await count('operations');
-  const nDecisions = await count('decisions');
-  let taken = 0;
-  if (after < nOps) {
-    const { results } = await db
-      .prepare(`SELECT ${OP_COLS.join(', ')} FROM operations ORDER BY id LIMIT ? OFFSET ?`)
-      .bind(limit, after)
-      .all();
-    for (const r of results) records.push({ type: 'operation', ...r, changes: JSON.parse(r.changes) });
-    taken += results.length;
+  const page = async (sql, after, n) => (await db.prepare(`${sql} WHERE id > ? ORDER BY id LIMIT ?`).bind(after, n).all()).results;
+  const ops = await page(`SELECT ${OP_COLS.join(', ')} FROM operations`, op, limit);
+  const decisions = ops.length < limit ? await page(`SELECT ${DECISION_COLS.join(', ')} FROM decisions`, decision, limit - ops.length) : [];
+  for (const r of ops) records.push({ type: 'operation', ...r, changes: JSON.parse(r.changes) });
+  for (const r of decisions) records.push({ type: 'decision', ...r, acted: Boolean(r.acted) });
+  if (ops.length + decisions.length < limit) {
+    await small(['blocks', 'block_memories', 'feedback', 'pins', 'reviews', 'relations']);
+    return { records, next: null };
   }
-  if (taken < limit && after + taken < nOps + nDecisions) {
-    const { results } = await db
-      .prepare(`SELECT ${DECISION_COLS.join(', ')} FROM decisions ORDER BY id LIMIT ? OFFSET ?`)
-      .bind(limit - taken, Math.max(after - nOps, 0))
-      .all();
-    for (const r of results) records.push({ type: 'decision', ...r, acted: Boolean(r.acted) });
-    taken += results.length;
-  }
-  const next = after + taken < nOps + nDecisions ? after + taken : null;
-  return { records, next };
+  return { records, next: { op: ops.at(-1)?.id ?? op, decision: decisions.at(-1)?.id ?? decision } };
 }
 
 const ROUTES = {
@@ -227,11 +326,14 @@ const ROUTES = {
   'PUT /v1/tables': putTables,
   'POST /v1/ops': postOps,
   'GET /v1/export': exportPage,
+  'POST /v1/writer': setWriter,
 };
 
 export default {
   async fetch(request, env) {
     if (!authorized(request, env)) return json({ error: 'unauthorized' }, 401);
+    const protocol = request.headers.get('x-clio-protocol');
+    if (protocol !== null && protocol !== String(PROTOCOL)) return json({ error: 'protocol', protocol: PROTOCOL }, 426);
     const url = new URL(request.url);
     const route = ROUTES[`${request.method} ${url.pathname}`];
     if (!route) return json({ error: 'not found' }, 404);

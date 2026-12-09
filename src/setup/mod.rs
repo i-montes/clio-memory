@@ -51,7 +51,7 @@ pub fn update(url: &str) -> Result<(), String> {
     let status = Command::new("sh")
         .args([
             "-c",
-            r#"s=$(curl -fsSL --proto-redir =https --retry 3 "$1") || exit 90; shift; sh -c "$s" sh "$@""#,
+            r#"s=$(curl -q -fsSL --proto-redir =https --retry 3 "$1") || exit 90; shift; sh -c "$s" sh "$@""#,
             "sh",
             url,
             "--yes",

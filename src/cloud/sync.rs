@@ -166,12 +166,11 @@ fn schedule_pass(data: PathBuf, delay: Duration, again: bool) {
 
 /// One upload pass. Never panics and never returns an error: the outcome is in the state.
 pub fn sync(data: &Path, call: &Call) -> Pass {
-    let cfg = match load(data) {
-        Ok(Answer::Yes(cfg)) => cfg,
+    let (cfg, config) = match config_and_key(data) {
+        Ok((Answer::Yes(cfg), key)) => (cfg, key),
         Ok(_) => return Pass::Off,
         Err(e) => return Pass::Refused(e),
     };
-    let config = key_of(data);
     let seen = state(data);
     if seen.stopped_with.is_some() && seen.stopped_with == config {
         return match seen.displaced_by {
@@ -232,7 +231,18 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
 fn key_of(data: &Path) -> Option<String> {
     std::fs::read(config_path(data))
         .ok()
-        .map(|b| content_hash(&format!("{PROTOCOL}:{}", String::from_utf8_lossy(&b))))
+        .map(|b| key(&String::from_utf8_lossy(&b)))
+}
+
+fn key(config: &str) -> String {
+    content_hash(&format!("{PROTOCOL}:{config}"))
+}
+
+/// The config a pass uploads with and its stop key, from one read of `cloud.json`: a `save` between
+/// two reads would have a pass call the old cloud and write its state over the new one's.
+fn config_and_key(data: &Path) -> Result<(Answer, Option<String>), String> {
+    let (answer, text) = super::load_text(data)?;
+    Ok((answer, text.as_deref().map(key)))
 }
 
 fn open(data: &Path) -> crate::Result<Engine> {
@@ -503,4 +513,37 @@ fn odd(cfg: &Config, text: &str) -> Pass {
 fn short(cfg: &Config, s: &str) -> String {
     let line = s.replace(&cfg.token, "…").replace(['\n', '\r'], " ");
     line.chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(url: &str) -> Config {
+        Config {
+            url: url.into(),
+            token: "ab".repeat(32),
+            device: "ark".into(),
+        }
+    }
+
+    #[test]
+    fn the_config_and_its_key_come_from_one_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        super::super::save(dir, &cfg("https://uno.example")).unwrap();
+        let (answer, key) = config_and_key(dir).unwrap();
+        let Answer::Yes(read) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(read.url, "https://uno.example");
+        assert_eq!(
+            key,
+            key_of(dir),
+            "the key is that of the bytes the config came from"
+        );
+        // another cloud saved since: the key read then no longer matches, so the pass stops
+        super::super::save(dir, &cfg("https://dos.example")).unwrap();
+        assert_ne!(key, key_of(dir));
+    }
 }

@@ -1076,7 +1076,8 @@ fn a_run_cut_between_save_and_claim_goes_on() {
         said(&o)
     );
     assert!(m.saved().is_some(), "cloud.json is saved before the claim");
-    // a run again with a Worker to deploy: D1 has nobody writing and no operation
+    // a run again with a Worker to deploy: D1 has nobody writing and no operation, and with a
+    // saved config that can be another account's, so it is refused with the way out
     std::fs::remove_file(m.bin.join("claim-fails")).unwrap();
     std::fs::write(m.bin.join("old"), "").unwrap();
     fake_wrangler(
@@ -1087,6 +1088,17 @@ fn a_run_cut_between_save_and_claim_goes_on() {
             ..WranglerOpts::default()
         },
     );
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 1, "{}", said(&o));
+    assert!(
+        said(&o).contains("`clio-memory setup cloud --remove` y luego `clio-memory setup cloud`"),
+        "{}",
+        said(&o)
+    );
+    assert_eq!(count(&m.wrangler(), &["deploy"]), 0);
+    // the person takes it: --remove, then setup goes through
+    let o = m.run(&["setup", "cloud", "--remove"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
     let o = m.run(&["setup", "cloud"]);
     assert!(said(&o).contains("✓ nube · conectada"), "{}", said(&o));
     assert_eq!(count(&m.wrangler(), &["deploy"]), 1);
@@ -1125,16 +1137,17 @@ fn a_claim_that_finds_another_writer_does_not_take_over() {
         &format!("{}\n", "cd".repeat(32)),
     );
     assert_eq!(code(&o), 1, "{}", said(&o));
+    // that cloud is the other device's live copy: the way out is the restore, never deleting it,
+    // and no config of this run is left pointing at it
     assert!(
-        said(&o).contains("esta nube ya guarda la memoria de «otro»"),
+        said(&o).contains("otro equipo («otro») tomó esta nube"),
         "{}",
         said(&o)
     );
-    assert!(
-        said(&o).contains("wrangler d1 delete clio-memory"),
-        "{}",
-        said(&o)
-    );
+    assert!(said(&o).contains("setup cloud --restore"), "{}", said(&o));
+    assert!(!said(&o).contains("wrangler"), "{}", said(&o));
+    assert!(m.saved().is_none(), "the config this run saved is gone");
+    assert!(!m.data.join("cloud-state.json").exists());
     assert!(posted_ops(&m.bin).is_empty());
 }
 

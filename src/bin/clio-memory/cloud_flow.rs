@@ -221,13 +221,13 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                 Ok(head) => head,
                 Err(e) => return fail(screen, "base", e),
             };
-            // An empty log has nothing to protect: one that names this device (a claim whose
-            // `cloud.json` was lost, or removed with `--remove`) or nobody (a `cloud.json` saved
-            // before its claim) is this device's to use.
+            // Without a `cloud.json`, an empty log that names this device (a claim whose
+            // `cloud.json` was lost, or removed with `--remove`) is this device's to use. With
+            // one, a D1 with nobody writing can be another account's: `--remove` first.
             let ours = local_mark(data, head.last_op) == head.last_op_hash
                 && match (&saved, &head.writer) {
                     (Some(cfg), Some(writer)) => *writer == cfg.device,
-                    (Some(_), None) => head.last_op == 0,
+                    (Some(_), None) => false,
                     (None, None) => true,
                     (None, Some(writer)) => *writer == device,
                 };
@@ -379,8 +379,9 @@ fn finish(
     if let Some(other) = state["writer"].as_str().filter(|w| *w != cfg.device) {
         return others(screen, data, other);
     }
-    // Saved before the claim: a run cut between them finds its config, and its cloud with nobody
-    // writing and nothing in it, and goes on.
+    // Saved before the claim: a run cut between them finds its config (and, after `--remove`, its
+    // cloud with nobody writing and nothing in it, and goes on).
+    let had = matches!(cloud::load(data), Ok(Answer::Yes(_)));
     if let Err(e) = cloud::save(data, &cfg) {
         return fail(screen, "nube", e);
     }
@@ -388,8 +389,25 @@ fn finish(
     if state["writer"].as_str().is_none() {
         match cloud::restore::claim(&cfg, &*curl_call(curl.to_path_buf(), 30)) {
             Ok(None) => {}
-            // another device claimed it since the state was read
-            Ok(Some(other)) => return others(screen, data, &other),
+            // another device claimed it since the state was read: it is that device's live copy,
+            // never one to delete, and this run leaves no config pointing at it
+            Ok(Some(other)) => {
+                if !had {
+                    remove(data)?;
+                }
+                let other = crate::output::from_cloud(&other);
+                let why = if local_last(data) == 0 {
+                    format!(
+                        "otro equipo («{other}») tomó esta nube mientras se conectaba este: para traer su memoria aquí, corre `clio-memory cloud link` en ese equipo y aquí `clio-memory setup cloud --restore`"
+                    )
+                } else {
+                    format!(
+                        "otro equipo («{other}») tomó esta nube mientras se conectaba este: no se tocó. Para seguir con esa nube aquí: guarda una copia con `clio-memory export ARCHIVO`, {}",
+                        start_again(data)
+                    )
+                };
+                return fail(screen, "nube", why);
+            }
             Err(e) => {
                 return fail(
                     screen,

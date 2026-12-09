@@ -42,15 +42,26 @@ pub fn config_path(data: &Path) -> PathBuf {
 
 /// Err: unreadable, not JSON, or reachable by group or others (the token is in it).
 pub fn load(data: &Path) -> Result<Answer, String> {
+    load_text(data).map(|(answer, _)| answer)
+}
+
+/// `load`, with the text it was read from (`None` without a file): what is derived from it
+/// comes from one read, never from a second one a `save` may have changed.
+pub fn load_text(data: &Path) -> Result<(Answer, Option<String>), String> {
     let path = config_path(data);
     let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
     match crate::platform::check_db_file(&path) {
         Ok(()) => {}
-        Err(crate::Error::NotFound) => return Ok(Answer::Unasked),
+        Err(crate::Error::NotFound) => return Ok((Answer::Unasked, None)),
         Err(e) => return Err(e.to_string()),
     }
     let text = std::fs::read_to_string(&path).map_err(|e| fail(&e))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| fail(&e))?;
+    Ok((parse(&text).map_err(|e| fail(&e))?, Some(text)))
+}
+
+fn parse(text: &str) -> Result<Answer, String> {
+    let fail = |why: &dyn std::fmt::Display| why.to_string();
+    let v: Value = serde_json::from_str(text).map_err(|e| fail(&e))?;
     let field = |k: &str| {
         v.get(k)?
             .as_str()

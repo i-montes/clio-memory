@@ -215,10 +215,14 @@ pub trait Store: VectorIndex + Send + Sync {
     ) -> Result<std::collections::HashMap<MemoryId, (u32, u32)>>;
     /// Health checks over the file; reads only. `model` is the embedder's, if there is one.
     fn doctor(&self, model: Option<&str>) -> Result<Vec<Check>>;
-    /// Streams the whole file as export records from one consistent snapshot, header first.
+    /// Streams the file as export records from one consistent snapshot, header first. Only the
+    /// operations with id > `after_op` and the decisions with id > `after_decision` are sent;
+    /// every other table is whole.
     fn export_snapshot(
         &self,
         now: i64,
+        after_op: i64,
+        after_decision: i64,
         f: &mut dyn FnMut(ExportRecord) -> Result<()>,
     ) -> Result<()>;
     /// Restores an export into an empty file in one transaction: `next` yields the records with
@@ -251,6 +255,10 @@ pub trait Store: VectorIndex + Send + Sync {
     /// Operations touching the memory, oldest first.
     fn history(&self, id: MemoryId) -> Result<Vec<Operation>>;
     fn operation(&self, id: OpId) -> Result<Operation>;
+    /// The highest operation id, 0 if the log is empty.
+    fn last_op(&self) -> Result<i64>;
+    /// SHA-256 (hex) fingerprint of an operation's immutable columns; `None` if it does not exist.
+    fn op_mark(&self, id: i64) -> Result<Option<String>>;
     /// Operations with id >= `from`, oldest first.
     fn operations_from(&self, from: OpId) -> Result<Vec<Operation>>;
     fn operations_by_actor(&self, actor: ActorId) -> Result<Vec<Operation>>;

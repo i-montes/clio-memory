@@ -222,6 +222,8 @@ fn stream<T>(
 fn export_all(
     conn: &Connection,
     now: i64,
+    after_op: i64,
+    after_decision: i64,
     f: &mut dyn FnMut(ExportRecord) -> Result<()>,
 ) -> Result<()> {
     let schema_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -260,13 +262,13 @@ fn export_all(
     )?;
     stream(
         conn,
-        &format!("SELECT {OP_COLS} FROM operations ORDER BY id"),
+        &format!("SELECT {OP_COLS} FROM operations WHERE id > {after_op} ORDER BY id"),
         |r| op_from(r).map(ExportRecord::Operation),
         f,
     )?;
     stream(
         conn,
-        &format!("SELECT {DECISION_COLS} FROM decisions ORDER BY id"),
+        &format!("SELECT {DECISION_COLS} FROM decisions WHERE id > {after_decision} ORDER BY id"),
         |r| decision_from(r).map(ExportRecord::Decision),
         f,
     )?;
@@ -2183,13 +2185,15 @@ impl Store for SqliteStore {
     fn export_snapshot(
         &self,
         now: i64,
+        after_op: i64,
+        after_decision: i64,
         f: &mut dyn FnMut(ExportRecord) -> Result<()>,
     ) -> Result<()> {
         // One read transaction: every table is read from the same WAL snapshot, so a writer
         // proposing meanwhile cannot leave a line that points at an operation not exported.
         let conn = self.reader()?;
         conn.execute_batch("BEGIN")?;
-        let result = export_all(&conn, now, f);
+        let result = export_all(&conn, now, after_op, after_decision, f);
         let _ = conn.execute_batch("COMMIT"); // nothing to commit; just ends the snapshot
         result
     }
@@ -2462,6 +2466,38 @@ impl Store for SqliteStore {
         )?
         .pop()
         .ok_or(Error::NotFound)
+    }
+
+    fn last_op(&self) -> Result<i64> {
+        Ok(self
+            .reader()?
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM operations", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    fn op_mark(&self, id: i64) -> Result<Option<String>> {
+        // These columns are never rewritten (a purge cleans `changes` and `reason`), so the
+        // mark of an operation is the same before and after one.
+        let row = self
+            .reader()?
+            .query_row(
+                "SELECT kind, memory, actor, at FROM operations WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(kind, memory, actor, at)| {
+            let memory = memory.map(|m| m.to_string()).unwrap_or_default();
+            content_hash(&format!("{id}|{kind}|{memory}|{actor}|{at}"))
+        }))
     }
 
     fn operations_from(&self, from: OpId) -> Result<Vec<Operation>> {

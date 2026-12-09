@@ -803,9 +803,20 @@ impl Engine {
     /// snapshot. Vectors, jobs and quota counters are left out: they are recomputed or
     /// operational. The output is not encrypted. Works on read-only engines.
     pub fn export(&self, out: &mut dyn std::io::Write) -> Result<ExportSummary> {
+        self.export_since(0, 0, out)
+    }
+
+    /// Like `export`, but only the `operation` lines with id > `after_op` and the `decision`
+    /// lines with id > `after_decision`; the header and the small tables come whole.
+    pub fn export_since(
+        &self,
+        after_op: i64,
+        after_decision: i64,
+        out: &mut dyn std::io::Write,
+    ) -> Result<ExportSummary> {
         let mut summary = ExportSummary::default();
         self.store
-            .export_snapshot(self.clock.now(), &mut |record| {
+            .export_snapshot(self.clock.now(), after_op, after_decision, &mut |record| {
                 record.tally(&mut summary);
                 serde_json::to_writer(&mut *out, &record)?;
                 out.write_all(b"\n")?;
@@ -813,6 +824,17 @@ impl Engine {
             })?;
         out.flush()?;
         Ok(summary)
+    }
+
+    /// The highest operation id, 0 if there are none. Works on read-only engines.
+    pub fn last_op(&self) -> Result<i64> {
+        self.store.last_op()
+    }
+
+    /// A stable fingerprint (SHA-256, hex) of operation `id`, or `None` if it does not exist.
+    /// It survives a purge. Works on read-only engines.
+    pub fn op_mark(&self, id: i64) -> Result<Option<String>> {
+        self.store.op_mark(id)
     }
 
     /// Restores an export (see `export`) into an empty file, with the original ids, in one

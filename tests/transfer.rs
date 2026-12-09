@@ -315,6 +315,63 @@ fn kind(line: &serde_json::Value) -> &str {
     line["type"].as_str().unwrap()
 }
 
+fn lines_since(engine: &Engine, after_op: i64, after_decision: i64) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    engine
+        .export_since(after_op, after_decision, &mut out)
+        .unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn of_type<'a>(lines: &'a [serde_json::Value], t: &str) -> Vec<&'a serde_json::Value> {
+    lines.iter().filter(|l| kind(l) == t).collect()
+}
+
+fn op_ids(lines: &[serde_json::Value]) -> Vec<i64> {
+    of_type(lines, "operation")
+        .iter()
+        .map(|l| l["id"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn export_since_leaves_out_the_operations_already_sent() {
+    let f = fixture();
+    for c in ["vive en Medellín", "tiene un perro", "usa Rust"] {
+        f.engine.propose(prop(f.scope, f.person, c)).unwrap();
+    }
+    let all = lines_since(&f.engine, 0, 0);
+    let rest = lines_since(&f.engine, 2, 0);
+    assert_eq!(op_ids(&all), vec![1, 2, 3]);
+    assert_eq!(op_ids(&rest), vec![3]);
+    // small tables come whole
+    assert_eq!(of_type(&all, "scope"), of_type(&rest, "scope"));
+    assert_eq!(f.engine.last_op().unwrap(), 3);
+}
+
+#[test]
+fn op_mark_survives_a_purge_and_differs_between_operations() {
+    let f = fixture();
+    let a = f
+        .engine
+        .propose(prop(f.scope, f.person, "vive en Medellín"))
+        .unwrap()
+        .memory;
+    f.engine
+        .propose(prop(f.scope, f.person, "tiene un perro"))
+        .unwrap();
+    let before = f.engine.op_mark(1).unwrap().unwrap();
+    f.engine.purge(a, f.person, "test").unwrap();
+    assert_eq!(f.engine.op_mark(1).unwrap().unwrap(), before);
+    assert_ne!(f.engine.op_mark(1).unwrap(), f.engine.op_mark(2).unwrap());
+    assert_eq!(f.engine.op_mark(999).unwrap(), None);
+    assert_eq!(before.len(), 64);
+}
+
 #[test]
 fn export_writes_a_versioned_header_then_typed_lines_in_order() {
     let f = populated();

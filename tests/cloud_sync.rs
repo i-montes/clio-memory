@@ -32,10 +32,12 @@ struct Seen {
     body: Option<Value>,
 }
 
-/// A cloud that keeps only its position in the log; `answer` may replace any reply.
+/// A cloud that keeps only its position in the log and the table hashes it was sent; `answer`
+/// may replace any reply.
 struct Cloud {
     calls: Mutex<Vec<Seen>>,
     last_op: Mutex<(i64, Option<String>)>,
+    tables: Mutex<serde_json::Map<String, Value>>,
     answer: Script,
 }
 
@@ -48,6 +50,7 @@ impl Cloud {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             last_op: Mutex::new((0, None)),
+            tables: Mutex::new(serde_json::Map::new()),
             answer: Box::new(answer),
         })
     }
@@ -66,9 +69,14 @@ impl Cloud {
         let reply = match (method, path) {
             ("GET", "/v1/state") => json!({
                 "protocol": 1, "worker_version": 1, "writer": null,
-                "last_op": last.0, "last_op_hash": last.1, "last_decision": 0, "tables": {}
+                "last_op": last.0, "last_op_hash": last.1, "last_decision": 0,
+                "tables": *self.tables.lock().unwrap()
             }),
-            ("PUT", "/v1/tables") => json!({"ok": true}),
+            ("PUT", "/v1/tables") => {
+                let sent = seen.body.unwrap()["hashes"].as_object().unwrap().clone();
+                self.tables.lock().unwrap().extend(sent);
+                json!({"ok": true})
+            }
             ("POST", "/v1/ops") => {
                 let b = seen.body.unwrap();
                 assert_eq!(b["prev_hash"].as_str(), last.1.as_deref(), "prev_hash");
@@ -81,6 +89,12 @@ impl Cloud {
             other => panic!("unexpected call {other:?}"),
         };
         Ok((200, reply.to_string()))
+    }
+
+    /// As if its D1 were rebuilt empty, with the same URL and token.
+    fn reset(&self) {
+        *self.last_op.lock().unwrap() = (0, None);
+        self.tables.lock().unwrap().clear();
     }
 
     fn take(&self) -> Vec<Seen> {
@@ -340,6 +354,8 @@ fn another_writer_stops_the_passes() {
         state(f._dir.path()).displaced_by.as_deref(),
         Some("servidor")
     );
+    // the cloud answered, even if it said no
+    assert!(state(f._dir.path()).last_ok.is_some());
     cloud.take();
     assert_eq!(cloud.pass(f._dir.path()), displaced);
     assert!(cloud.take().is_empty());
@@ -396,4 +412,50 @@ fn the_pass_reads_while_another_process_writes() {
     assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 1 });
     note(&f, "y sigue escribiendo");
     assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 1 });
+}
+
+#[test]
+fn a_new_refusal_is_not_reported_as_the_old_displacement() {
+    let f = linked();
+    note(&f, "el build usa cargo");
+    let writer = json!({"error": "writer", "writer": "servidor"}).to_string();
+    let displacing = Cloud::answering(move |_| Some(Ok((409, writer.clone()))));
+    assert!(matches!(
+        displacing.pass(f._dir.path()),
+        Pass::Displaced { .. }
+    ));
+    // the person edits cloud.json; now the cloud refuses the token
+    save(f._dir.path(), &cfg("portatil-2")).unwrap();
+    let refusing =
+        Cloud::answering(|_| Some(Ok((401, json!({"error": "unauthorized"}).to_string()))));
+    let refused = Pass::Refused("unauthorized".into());
+    assert_eq!(refusing.pass(f._dir.path()), refused);
+    assert_eq!(state(f._dir.path()).displaced_by, None);
+    refusing.take();
+    assert_eq!(refusing.pass(f._dir.path()), refused);
+    assert!(refusing.take().is_empty());
+}
+
+#[test]
+fn a_cloud_rebuilt_empty_gets_everything_again() {
+    let f = linked();
+    note(&f, "el build usa cargo");
+    note(&f, "las pruebas usan tempfile");
+    let cloud = Cloud::new();
+    assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 2 });
+    cloud.reset();
+    cloud.take();
+    // nothing changed locally, so the pass only looks at the cloud once something new is written
+    note(&f, "el CI corre en Linux");
+    assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 3 });
+    let calls = cloud.take();
+    let put = calls
+        .iter()
+        .find(|c| c.method == "PUT")
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert_eq!(put["tables"].as_object().unwrap().len(), 8);
+    assert_eq!(op_ids(&posts(&calls)[0]), [1, 2, 3]);
 }

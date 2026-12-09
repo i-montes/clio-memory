@@ -57,7 +57,7 @@ pub enum Pass {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// When a pass last reached the cloud (seconds).
+    /// When the cloud last answered a pass (seconds), whatever it said.
     pub last_ok: Option<i64>,
     pub last_error: Option<String>,
     /// The last operation the cloud has.
@@ -121,22 +121,31 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
     // read again under the lock: a pass that just ended may have moved it
     let mut st = state(data);
     let pass = upload(data, &cfg, call, &mut st).unwrap_or_else(|p| p);
+    let now = crate::Clock::now(&SystemClock);
     match &pass {
         Pass::Off | Pass::Nothing | Pass::Busy => return pass,
         Pass::Uploaded { .. } => {
-            st.last_ok = Some(crate::Clock::now(&SystemClock));
+            st.last_ok = Some(now);
             st.last_error = None;
             st.displaced_by = None;
             st.stopped_with = None;
         }
-        Pass::Offline(why) => st.last_error = Some(why.clone()),
+        Pass::Offline(why) => {
+            st.last_error = Some(why.clone());
+            st.displaced_by = None;
+            st.stopped_with = None;
+        }
+        // every Displaced and Refused that gets here is the cloud's answer
         Pass::Displaced { writer } => {
+            st.last_ok = Some(now);
             st.last_error = Some(format!("ahora escribe {writer}"));
             st.displaced_by = Some(writer.clone());
             st.stopped_with = config;
         }
         Pass::Refused(why) => {
+            st.last_ok = Some(now);
             st.last_error = Some(why.clone());
+            st.displaced_by = None;
             st.stopped_with = config;
         }
     }
@@ -235,6 +244,11 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
     // Where the cloud is, if its last operation is ours (a lost state file, an earlier pass).
     if mark(cloud_op)?.as_deref() != cloud["last_op_hash"].as_str() {
         return Err(Pass::Refused("diverged".into()));
+    }
+    // A cloud behind us (D1 rebuilt) or with other tables than we sent: send them all again.
+    let cloud_tables = serde_json::from_value::<BTreeMap<String, String>>(cloud["tables"].clone());
+    if cloud_op < st.uploaded_op || cloud_tables.ok().as_ref() != Some(&st.tables) {
+        st.tables.clear();
     }
     st.uploaded_op = cloud_op;
 

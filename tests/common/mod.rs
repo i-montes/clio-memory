@@ -368,10 +368,11 @@ pub fn dev_cloud() -> Option<DevCloud> {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    out.read_line(&mut line).unwrap();
+    // keep reading what it prints, so a later line cannot fail on a closed pipe
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
     let url = line
         .trim()
         .strip_prefix("listening ")

@@ -175,7 +175,7 @@ Si vive en Cloudflare, enlaza el mismo D1 y lee `memories` con `scopes`, `actors
 - Un hueco de ids o un equipo que no es el escritor recibe 409 y no cambia nada.
 - El `setup` con una `Screen` falsa y programas falsos de `wrangler` y `curl` (como ya se prueba Temis y los agentes): sin Wrangler, sin sesión, base que ya existe, corte a la mitad y reanudación.
 - Las órdenes de la persona se niegan desde un agente.
-- Una prueba de punta a punta contra `wrangler dev --local`, obligatoria solo con `CLIO_MEMORY_REQUIRE_WRANGLER=1` (en CI).
+- Una prueba de punta a punta con el `curl` real contra el mismo `worker.js` servido por Node sobre `node:sqlite` (`cloud/dev-server.mjs`, sin instalar nada), obligatoria solo con `CLIO_MEMORY_REQUIRE_NODE=1` (en CI). La comprobación contra Cloudflare de verdad se hace una vez, a mano, antes de publicar.
 
 ## Entrega 2 (esbozo): varios equipos escriben
 

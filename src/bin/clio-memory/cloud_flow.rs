@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::setup_flow::Screen;
 
 /// The one question `setup` asks also with `--yes` (in a terminal, and only once).
-pub const QUESTION: &str = "¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días.";
+pub const QUESTION: &str = "¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días (7 en el plan gratis).";
 
 /// Shows a step and gives its outcome back.
 fn step(
@@ -501,6 +501,30 @@ pub fn restore(
     use clio_memory::cloud::restore as r;
     let data = &env.data;
     // before the code is read and before any call: a refusal leaves everything as it was
+    let left: Vec<String> = ["-wal", "-shm"]
+        .iter()
+        .map(|end| format!("{DB_FILE}{end}"))
+        .filter(|name| data.join(name).exists())
+        .collect();
+    if !left.is_empty() && !data.join(DB_FILE).exists() {
+        // a new memory.db beside an old write-ahead log can come out broken
+        return fail(
+            screen,
+            "memoria",
+            format!(
+                "{} quedó sin {DB_FILE}: {}",
+                left.join(" y "),
+                start_again(data)
+            ),
+        );
+    }
+    if matches!(crate::daemon_reply(data, "status"), Ok(Some(_))) {
+        return fail(
+            screen,
+            "memoria",
+            "el demonio de esta carpeta está corriendo y puede tener la memoria abierta: corre `clio-memory daemon --stop` y vuelve a restaurar; no se escribió nada",
+        );
+    }
     if let Err(e) = r::check_empty(data) {
         return fail(screen, "memoria", e);
     }
@@ -586,10 +610,7 @@ pub fn restore(
             s.operations, s.decisions, s.scopes
         )),
     )?;
-    let again = format!(
-        "borra {} y vuelve a restaurar",
-        data.join(DB_FILE).display()
-    );
+    let again = start_again(data);
     // what came after the cloud's last operation (the purges) is what the next pass uploads
     if let Err(e) = r::note_restored(data, uploaded).and_then(|()| cloud::save(data, &cfg)) {
         return fail(
@@ -633,7 +654,7 @@ pub fn restore(
             return fail(
                 screen,
                 "escritor",
-                format!("{e}: este equipo no tomó el relevo; escribe todavía «{shown}»"),
+                format!("{e}: este equipo no tomó el relevo; escribe todavía «{shown}»; {again}"),
             );
         }
     }
@@ -641,7 +662,7 @@ pub fn restore(
         return fail(
             screen,
             "escritor",
-            format!("{e}: la memoria quedó aquí, pero escribe todavía «{shown}»"),
+            format!("{e}: la memoria quedó aquí, pero escribe todavía «{shown}»; {again}"),
         );
     }
     // the purges go up now, so the cloud does not keep those texts until the next write
@@ -660,6 +681,15 @@ pub fn restore(
     }
     step(screen, "escritor", Ok(line))?;
     Ok(cfg)
+}
+
+/// The way back for a device that restored but does not write: nothing may keep the old file
+/// open, and a new `memory.db` must not meet an old write-ahead log.
+pub(crate) fn start_again(data: &Path) -> String {
+    format!(
+        "corre `clio-memory daemon --stop`, borra {DB_FILE}, {DB_FILE}-wal y {DB_FILE}-shm de {} y vuelve a restaurar (`clio-memory setup cloud --restore`)",
+        data.display()
+    )
 }
 
 /// What a purge cannot take from the cloud: the reason an operation was written with.

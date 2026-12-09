@@ -3002,7 +3002,8 @@ fn doctor_says_where_the_cloud_stands() {
     );
     for way in [
         "clio-memory export",
-        "memory.db",
+        "clio-memory daemon --stop",
+        "memory.db, memory.db-wal y memory.db-shm",
         "clio-memory setup cloud --restore",
     ] {
         assert!(said.contains(way), "{way}: {said}");
@@ -3056,5 +3057,20 @@ fn doctor_does_not_fail_for_a_cloud_that_is_behind() {
     let (code, said) = c.doctor_cloud();
     assert_eq!(code, 1, "{said}");
     assert!(said.starts_with("FAIL nube: "), "{said}");
-    assert!(!said.contains(&"ab".repeat(32)));
+    // a good one that other users can read is refused too, and its token is not shown
+    fakes::link_fake_cloud(&c.data);
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains(&"ab".repeat(32))
+    );
+    std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    let o = c.run(&["doctor"]);
+    let (code, said) = c.doctor_cloud();
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.starts_with("FAIL nube: ") && said.contains("group or others"),
+        "{said}"
+    );
+    assert!(!out(&o).contains(&"ab".repeat(32)) && !err(&o).contains(&"ab".repeat(32)));
 }

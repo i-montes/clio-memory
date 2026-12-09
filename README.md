@@ -68,7 +68,7 @@ Medido el 2026-11-15 con el servicio real sobre los 28 pares de `bench/recall` (
 Es opcional. Con un sí a la pregunta de `setup` o `update` (o con `clio-memory setup cloud`), clio-memory crea un Worker y una base D1 **en tu propia cuenta de Cloudflare**, con tu sesión de Wrangler, y sube ahí toda la memoria. No hay ningún servicio del proyecto en medio, y cabe en el plan gratis.
 
 - La memoria de tu equipo sigue siendo la principal. Cada cambio sube solo, poco después; sin internet todo funciona igual y lo pendiente sube al volver la conexión.
-- En D1 todo queda **legible**, sin cifrar, también lo que está en cuarentena. Una purga llega también a la nube, pero el *Time Travel* de D1 guarda lo purgado hasta 30 días.
+- En D1 todo queda **legible**, sin cifrar, también lo que está en cuarentena. Una purga llega también a la nube, pero el *Time Travel* de D1 guarda lo purgado hasta 30 días (7 en el plan gratis).
 - Con la copia, `clio-memory setup cloud --restore` trae la memoria a una máquina vacía. En esta versión escribe un solo equipo: dos a la vez llega en una versión próxima.
 - `clio-memory doctor` dice si la nube está al día.
 

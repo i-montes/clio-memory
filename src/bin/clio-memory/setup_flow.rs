@@ -1423,16 +1423,86 @@ mod tests {
         };
         let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&cfg)), true)
             .expect_err("no take-over");
-        assert!(
-            e.starts_with(
-                "«portatil» escribió mientras restaurabas: este equipo no tomó el relevo; borra "
-            ) && e.ends_with("memory.db y vuelve a restaurar"),
-            "{e}"
+        assert_eq!(
+            e,
+            format!(
+                "«portatil» escribió mientras restaurabas: este equipo no tomó el relevo; {}",
+                crate::cloud_flow::start_again(&env.data)
+            )
         );
         let call = cloud::http::curl_call("curl".into(), 30);
         let (_, state) = call(&cfg, "GET", "/v1/state", None).expect("state");
         let state: serde_json::Value = serde_json::from_str(&state).expect("json");
         assert_eq!(state["writer"], "portatil");
+    }
+
+    // The two take-overs that fail without a newer write (no answer to the check, the writer
+    // refused) say the same way back as the others.
+    #[test]
+    fn a_failed_take_over_says_how_to_start_again() {
+        let again = |env: &Env| crate::cloud_flow::start_again(&env.data);
+        // the check gets no answer: the cloud is gone when the question is answered
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let cfg = a.cfg.clone();
+        let mut dev = Some(dev);
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![true],
+            on_confirm: Some(Box::new(move |q: &str| {
+                if q.contains("pasa a ser el que escribe") {
+                    dev.take();
+                }
+            })),
+            ..Script::default()
+        };
+        let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&cfg)), true)
+            .expect_err("no take-over");
+        assert!(
+            e.contains("este equipo no tomó el relevo; escribe todavía «portatil»; ")
+                && e.ends_with(&again(&env)),
+            "{e}"
+        );
+
+        // the check answers, `POST /v1/writer` does not: a `curl` that fails only that call
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let (_t, env) = home();
+        let curl = env.path[0].join("curl");
+        std::fs::write(
+            &curl,
+            "#!/bin/sh\nconfig=$(cat)\ncase \"$config\" in *v1/writer*) echo 'curl: (7) Failed to connect' >&2; exit 7;; esac\nprintf '%s' \"$config\" | exec curl \"$@\"\n",
+        )
+        .expect("curl");
+        std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("mode");
+        let mut s = Script {
+            answers: vec![true],
+            ..Script::default()
+        };
+        let e = crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .expect_err("no take-over");
+        assert!(
+            e.contains("la memoria quedó aquí, pero escribe todavía «portatil»; ")
+                && e.ends_with(&again(&env)),
+            "{e}"
+        );
     }
 
     // A writer's name of 40 characters: `<name>-2` would be cleaned back to it; the name offered

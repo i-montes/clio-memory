@@ -419,9 +419,9 @@ fn cloud_line(db: &std::path::Path, home: Option<&std::path::Path>) -> (bool, St
     let mut said = if let Some(writer) = &st.displaced_by {
         format!(
             "otro equipo escribe ahora: «{writer}», y lo de este equipo ya no sube. Para volver a \
-             subir: guarda una copia con `clio-memory export ARCHIVO`, borra {} y corre \
-             `clio-memory setup cloud --restore` (unir los dos llega en una versión próxima)",
-            db.display()
+             subir: guarda una copia con `clio-memory export ARCHIVO`, {}. Unir los dos llega en \
+             una versión próxima",
+            crate::cloud_flow::start_again(data)
         )
     } else if pending > 0 || st.stopped_with.is_some() {
         let why = match st.last_error.as_deref() {

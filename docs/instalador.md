@@ -165,7 +165,7 @@ En esta versión **escribe un solo equipo**. Otro equipo puede traer la memoria 
 
 `clio-memory setup` y `clio-memory update`, en una terminal, preguntan una sola vez (por defecto, no):
 
-> ¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días.
+> ¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días (7 en el plan gratis).
 
 Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
 
@@ -244,7 +244,7 @@ En el otro equipo, con clio-memory instalado y sin memoria todavía:
 clio-memory setup cloud --restore
 ```
 
-Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea de la entrada estándar), baja la memoria entera y la restaura. No necesita Wrangler. Si este equipo ya tiene memoria, se niega antes de leer el código. Pide un nombre para este equipo, distinto del que escribe en la nube. Los vectores se recalculan después; mientras tanto, la búsqueda es por texto.
+Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea de la entrada estándar), baja la memoria entera y la restaura. No necesita Wrangler. Antes de leer el código, se niega si este equipo ya tiene memoria, si el demonio de esta carpeta está corriendo (puede tener la memoria abierta: `clio-memory daemon --stop` lo detiene) o si quedaron `memory.db-wal` o `memory.db-shm` sin su `memory.db` (un `memory.db` nuevo junto a un registro viejo puede salir dañado). Pide un nombre para este equipo, distinto del que escribe en la nube. Los vectores se recalculan después; mientras tanto, la búsqueda es por texto.
 
 **Lo que parece un secreto.** `import` rechaza el archivo entero si algo parece un secreto, y esa regla no se afloja. Si la nube tiene memorias así (guardadas antes del detector de hoy), la restauración las nombra y pregunta si restaurar sin ellas. Por defecto no: cancela sin escribir nada. Sin ellas quiere decir que llegan purgadas, y su purga sube a la nube cuando este equipo pase a escribir. Si el secreto estaba en el motivo de una operación, ese texto sigue en el registro de la nube aunque la memoria se purgue. La restauración lo dice, y solo se borra a mano en D1.
 
@@ -253,15 +253,20 @@ Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea
 - Con un sí, este equipo sube desde ahora y el otro deja de subir. Justo antes, vuelve a mirar la nube: si el otro equipo escribió mientras restaurabas, no toma el relevo.
 - Con un no, el otro equipo sigue escribiendo. Este tiene la copia, pero lo suyo no sube.
 
-Si el relevo no se pudo tomar (el otro escribió, o falló la conexión), este equipo queda conectado sin poder subir. La salida es borrar `memory.db` (con sus `-wal` y `-shm`, si están) y restaurar otra vez. El mensaje dice la ruta.
+Si el relevo no se pudo tomar (el otro escribió, o falló la conexión), este equipo queda conectado sin poder subir. La salida es empezar de nuevo, y el mensaje dice la carpeta:
+
+1. `clio-memory daemon --stop`;
+2. borra `memory.db`, `memory.db-wal` y `memory.db-shm`;
+3. vuelve a restaurar: `clio-memory setup cloud --restore`.
 
 ### Cuando otro equipo escribe
 
 Si otro equipo tomó el relevo, el de aquí sigue funcionando en local, pero lo suyo ya no sube. Cada respuesta de escritura de `clio-memory m` lleva un aviso, y `doctor` lo explica. Hoy la única vuelta es esta:
 
 1. guarda lo que solo está aquí: `clio-memory export ARCHIVO`;
-2. borra `memory.db`;
-3. corre `clio-memory setup cloud --restore`.
+2. `clio-memory daemon --stop`;
+3. borra `memory.db`, `memory.db-wal` y `memory.db-shm`;
+4. corre `clio-memory setup cloud --restore`.
 
 Lo exportado no se mezcla con lo restaurado: queda como copia. Mezclar llega en una versión próxima.
 
@@ -310,7 +315,7 @@ Recién instalado, antes de que un agente guarde algo, `memory.db` todavía no e
 
 - `sin conectar`;
 - `al día (última subida hace 5 min)`;
-- `N cambios sin subir (motivo)`, o `la subida está detenida (motivo)` cuando no queda nada pendiente pero la nube dejó de recibir. El motivo es lo último que pasó: sin conexión, la nube no acepta la clave de este equipo, la historia de la nube no es la de este equipo…;
+- `N cambios sin subir (motivo)`, o `la subida está detenida (motivo)` cuando no queda nada pendiente pero la nube dejó de recibir. El motivo es el último error: el de la conexión tal como llegó (de `curl`, por ejemplo), o, cuando la nube se negó, en palabras: la nube no acepta la clave de este equipo, la historia de la nube no es la de este equipo, la nube habla otro protocolo;
 - `otro equipo escribe ahora: «x»`, con la vuelta ([Cuando otro equipo escribe](#cuando-otro-equipo-escribe));
 - y, detrás de cualquiera, `el Worker es viejo: corre clio-memory update en una terminal` o `sin timer del sueño: solo sube al usar la memoria`.
 

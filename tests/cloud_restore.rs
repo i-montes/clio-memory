@@ -387,9 +387,67 @@ fn a_failure_after_the_import_says_how_to_start_again() {
     let o = restore_cli(&data, &link(&cfg));
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
     let want = format!(
-        "la memoria quedó aquí, pero sin conectar a la nube; borra {} y vuelve a restaurar",
-        data.join("memory.db").display()
+        "la memoria quedó aquí, pero sin conectar a la nube; corre `clio-memory daemon --stop`, borra memory.db, memory.db-wal y memory.db-shm de {} y vuelve a restaurar (`clio-memory setup cloud --restore`)",
+        data.display()
     );
     assert!(said(&o).contains(&want), "{}", said(&o));
     assert!(!config_path(&data).exists());
+}
+
+// A write-ahead log left without its file: a new memory.db beside it could come out broken.
+#[test]
+fn a_leftover_write_ahead_log_is_refused_before_anything() {
+    for left in ["memory.db-wal", "memory.db-shm"] {
+        let t = tempfile::tempdir().unwrap();
+        let data = empty_machine(&t);
+        std::fs::write(data.join(left), "viejo").unwrap();
+        // nobody listens there: the refusal comes before any call
+        let o = restore_cli(&data, &format!("http://127.0.0.1:9#{}", "ab".repeat(32)));
+        assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+        for part in [
+            format!("{left} quedó sin memory.db"),
+            "clio-memory daemon --stop".into(),
+            "borra memory.db, memory.db-wal y memory.db-shm".into(),
+        ] {
+            assert!(said(&o).contains(&part), "{part}: {}", said(&o));
+        }
+        assert!(!data.join("memory.db").exists());
+        assert_eq!(std::fs::read(data.join(left)).unwrap(), b"viejo");
+        assert!(!config_path(&data).exists());
+        assert!(!state_path(&data).exists());
+    }
+}
+
+// The folder's daemon may hold the memory open: the restore waits for it to stop.
+#[test]
+fn a_running_daemon_is_refused_before_anything() {
+    let t = short_dir();
+    let data = empty_machine(&t);
+    let mut daemon = clio_in(&data, Path::new("/usr/bin:/bin"))
+        .env_remove("CLIO_MEMORY_NO_DAEMON")
+        .env("CLIO_MEMORY_DAEMON_IDLE", "30")
+        .arg("daemon")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !data.join("daemon.sock").exists()
+        && started.elapsed() < std::time::Duration::from_secs(5)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let o = restore_cli(&data, &format!("http://127.0.0.1:9#{}", "ab".repeat(32)));
+    let _ = clio_memory::daemon::request(&data, None, &serde_json::json!({"op": "shutdown"}));
+    let _ = daemon.kill();
+    daemon.wait().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    assert!(
+        said(&o).contains("el demonio de esta carpeta está corriendo")
+            && said(&o).contains("clio-memory daemon --stop"),
+        "{}",
+        said(&o)
+    );
+    assert!(!data.join("memory.db").exists());
+    assert!(!config_path(&data).exists());
+    assert!(!state_path(&data).exists());
 }

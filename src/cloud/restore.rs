@@ -135,7 +135,7 @@ pub fn fetch(cfg: &Config, call: &Call) -> Result<Fetched, String> {
 /// The memories `import` would refuse for S-18: a snapshot of theirs, the reason of an operation
 /// that touched them, or the reason of that operation's decision looks like a secret. Also those
 /// of them flagged through an operation's reason.
-fn tainted_in(records: &[ExportRecord]) -> (Vec<(i64, String)>, Vec<i64>) {
+pub(super) fn tainted_in(records: &[ExportRecord]) -> super::Tainted {
     let mut touched: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut latest: HashMap<i64, &MemoryRow> = HashMap::new();
     let (mut found, mut in_log) = (BTreeSet::new(), BTreeSet::new());

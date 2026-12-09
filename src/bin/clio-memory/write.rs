@@ -91,7 +91,8 @@ fn purge_in_the_cloud(pass: &Pass) -> Option<String> {
     Some(match pass {
         Pass::Off => return None,
         Pass::Nothing | Pass::Uploaded { .. } => "purgada también en la nube".into(),
-        Pass::Offline(_) | Pass::Busy => "sin conexión: se purgará en la nube al volver".into(),
+        Pass::Offline(_) => "sin conexión: se purgará en la nube al volver".into(),
+        Pass::Busy => "otra subida está en curso; se purgará en la nube en la próxima".into(),
         Pass::Displaced { writer } => displaced(writer),
         Pass::Refused(why) => {
             format!("la nube no aceptó el cambio: {why} (clio-memory doctor lo explica)")

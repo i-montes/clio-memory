@@ -1131,6 +1131,8 @@ mod tests {
             fakes::WranglerOpts {
                 session: true,
                 database: true,
+                // a connected device always is its cloud's writer
+                writer: Some("portatil"),
                 ..fakes::WranglerOpts::default()
             },
         );
@@ -1434,6 +1436,47 @@ mod tests {
         let (_, state) = call(&cfg, "GET", "/v1/state", None).expect("state");
         let state: serde_json::Value = serde_json::from_str(&state).expect("json");
         assert_eq!(state["writer"], "portatil");
+    }
+
+    // A pass between the restore and the take-over sees the old writer and stops the passes; the
+    // take-over just made this device the writer, so that stop does not outlive it.
+    #[test]
+    fn a_stop_seen_before_the_take_over_does_not_outlive_it() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let (_t, env) = home();
+        let data = env.data.clone();
+        let mut s = Script {
+            answers: vec![true],
+            on_confirm: Some(Box::new(move |q: &str| {
+                if q.contains("pasa a ser el que escribe") {
+                    assert_eq!(
+                        cloud::sync_default(&data, 30),
+                        cloud::Pass::Displaced {
+                            writer: "portatil".into()
+                        }
+                    );
+                }
+            })),
+            ..Script::default()
+        };
+        crate::cloud_flow::restore(&mut s, &env, || Ok(cloud::link(&a.cfg)), true)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        let last = s.steps.last().expect("a step");
+        assert!(
+            last.outcome.as_ref().is_ok_and(|l| !l.contains("aviso")),
+            "{last:?}"
+        );
+        let st = cloud::state(&env.data);
+        assert_eq!((st.stopped_with, st.displaced_by), (None, None));
     }
 
     // The two take-overs that fail without a newer write (no answer to the check, the writer

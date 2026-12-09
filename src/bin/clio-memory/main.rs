@@ -734,7 +734,9 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
     use std::io::IsTerminal;
     let terminal = std::io::stdout().is_terminal();
     let (url, allow_http, restore) = match command {
-        args::Command::SetupCloud { check: true, .. } => return done(cloud_flow::check(data)),
+        args::Command::SetupCloud { check: true, .. } => {
+            return done(machine(data).and_then(|env| cloud_flow::check(&env)));
+        }
         args::Command::SetupCloud { remove: true, .. } => return done(cloud_flow::remove(data)),
         args::Command::CloudLink { force } => {
             return done(cloud_flow::link(data, terminal, *force));

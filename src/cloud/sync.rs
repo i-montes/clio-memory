@@ -46,12 +46,13 @@ pub enum Pass {
     Busy,
     /// No answer, or one that makes no sense; the next pass tries again.
     Offline(String),
-    /// Another device writes to this cloud; no pass tries again until `cloud.json` changes.
+    /// Another device writes to this cloud; no pass tries again until `cloud.json` or the protocol
+    /// changes, or a step sees the cloud answer as this device's (`note_verified`).
     Displaced {
         writer: String,
     },
-    /// Another protocol, a refused token, or a log that is not this one ("diverged"); no pass
-    /// tries again until `cloud.json` changes.
+    /// Another protocol, a refused token, or a log that is not this one ("diverged"); stops the
+    /// passes as `Displaced` does.
     Refused(String),
 }
 
@@ -67,7 +68,8 @@ pub struct State {
     pub tables: BTreeMap<String, String>,
     pub displaced_by: Option<String>,
     pub worker_version: Option<u32>,
-    /// sha256 of the `cloud.json` a `Displaced` or `Refused` stopped the passes with.
+    /// sha256 of the protocol and the `cloud.json` a `Displaced` or `Refused` stopped the passes
+    /// with.
     pub stopped_with: Option<String>,
 }
 
@@ -84,17 +86,24 @@ pub fn state(data: &Path) -> State {
         .unwrap_or_default()
 }
 
-/// Notes the version of the Worker that just answered (setup's own `GET /v1/state`): a pass with
-/// nothing to upload never asks, and an old number left here would ask for a redeploy again.
-/// Skipped while a pass holds `cloud.lock`: that pass writes the state itself.
-pub fn note_worker_version(data: &Path, version: u32) -> Result<(), String> {
-    let Some(_lock) = crate::platform::try_lock(&data.join("cloud.lock"))
-        .map_err(|e| format!("cloud.lock: {e}"))?
-    else {
-        return Ok(());
-    };
+/// `<data>/cloud.lock`, waiting for a pass that holds it: for whoever changes the state or
+/// `cloud.json` beside the passes.
+pub fn lock(data: &Path) -> Result<std::fs::File, String> {
+    crate::platform::lock(&data.join("cloud.lock")).map_err(|e| format!("cloud.lock: {e}"))
+}
+
+/// A step just saw the cloud answer as this device's (setup's own `GET /v1/state`, a take-over):
+/// a `Displaced` or `Refused` noted before no longer stops the passes, and the Worker's `version`
+/// is noted (a pass with nothing to upload never asks). Waits for a pass that runs, so that pass
+/// cannot write its older answer over this.
+pub fn note_verified(data: &Path, version: Option<u32>) -> Result<(), String> {
+    let _lock = lock(data)?;
     let mut st = state(data);
-    st.worker_version = Some(version);
+    st.stopped_with = None;
+    st.displaced_by = None;
+    if version.is_some() {
+        st.worker_version = version;
+    }
     let value = serde_json::to_value(&st).map_err(|e| e.to_string())?;
     write_private(data, &state_path(data), &value)
 }
@@ -159,9 +168,10 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
         Ok(_) => return Pass::Off,
         Err(e) => return Pass::Refused(e),
     };
+    // the protocol is in the key: a binary updated since asks again
     let config = std::fs::read(config_path(data))
         .ok()
-        .map(|b| content_hash(&String::from_utf8_lossy(&b)));
+        .map(|b| content_hash(&format!("{PROTOCOL}:{}", String::from_utf8_lossy(&b))));
     let seen = state(data);
     if seen.stopped_with.is_some() && seen.stopped_with == config {
         return match seen.displaced_by {

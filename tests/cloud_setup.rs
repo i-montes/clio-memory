@@ -20,7 +20,9 @@ struct Machine {
 
 /// A machine with a fake `curl` that answers like the Worker (and is down with `<bin>/down`, refuses
 /// the token with `<bin>/refuse`, is an older Worker with `<bin>/old` until the fake `wrangler`
-/// deployed, and another device's cloud with `<bin>/writer`), and no `wrangler`.
+/// deployed, and another device's cloud with `<bin>/writer`; with `<bin>/oldproto`, until the
+/// fake `wrangler` deployed, a Worker of another protocol that answers 426 to any call that says
+/// this one's), and no `wrangler`.
 fn machine() -> Machine {
     let t = tempfile::tempdir().unwrap();
     let (data, bin) = (t.path().join("data"), t.path().join("bin"));
@@ -32,7 +34,11 @@ fn machine() -> Machine {
             r#"[ -f '{b}/down' ] && exit 6
 [ -f '{b}/refuse' ] && {{ printf '%s\n401' '{{"error":"unauthorized"}}'; exit 0; }}
 [ -f '{b}/old' ] && [ ! -f '{b}/deployed.jsonc' ] && worker_version=0
-[ -f '{b}/writer' ] && writer="\"$(cat '{b}/writer')\"""#
+[ -f '{b}/writer' ] && writer="\"$(cat '{b}/writer')\""
+if [ -f '{b}/oldproto' ] && [ ! -f '{b}/deployed.jsonc' ]; then
+  case "$config" in *X-Clio-Protocol*) printf '%s\n426' '{{"error":"protocol","protocol":0}}'; exit 0;; esac
+  protocol=0; worker_version=0
+fi"#
         ),
     );
     Machine { _t: t, data, bin }
@@ -523,12 +529,12 @@ fn secrets_are_named_before_the_first_upload() {
     let m = machine();
     m.remember("una memoria cualquiera");
     m.remember("otra memoria cualquiera");
-    // a memory saved before today's detector knew its format
+    // a memory saved before today's detector knew its format: in the log, which is what goes up
     let secret = format!("la clave es ghp_{}", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
     rusqlite::Connection::open(m.data.join("memory.db"))
         .unwrap()
         .execute(
-            "UPDATE memories SET content = ?1, title = 'clave de github' WHERE id = 2",
+            "UPDATE operations SET changes = replace(changes, 'otra memoria cualquiera', ?1) WHERE id = 2",
             [&secret],
         )
         .unwrap();
@@ -544,7 +550,7 @@ fn secrets_are_named_before_the_first_upload() {
     );
     // no terminal: the question's default, no
     assert_eq!(code(&o), 1, "{}", said(&o));
-    assert!(said(&o).contains("m2 clave de github"), "{}", said(&o));
+    assert!(said(&o).contains("m2 la clave es"), "{}", said(&o));
     assert!(!said(&o).contains("m1 "), "{}", said(&o));
     assert!(!said(&o).contains("ghp_"), "{}", said(&o));
     assert!(m.saved().is_none());
@@ -615,6 +621,7 @@ fn an_old_worker_is_redeployed_with_the_same_token() {
         WranglerOpts {
             session: true,
             database: true,
+            writer: Some("portatil"),
             ..WranglerOpts::default()
         },
     );
@@ -722,4 +729,285 @@ fn bad_uses_of_setup_cloud_are_usage_errors() {
         let o = m.run(args);
         assert_eq!(code(&o), 2, "{args:?}: {}", said(&o));
     }
+}
+
+/// This machine's name as `setup cloud` offers it for the device.
+fn this_device() -> String {
+    let host = ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .iter()
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .unwrap_or_default();
+    clio_memory::cloud::device_name(host.trim())
+}
+
+/// The engine's mark of operation `id` in `data`'s memory.
+fn op_mark(data: &std::path::Path, id: i64) -> String {
+    clio_memory::Engine::open(
+        &data.join("memory.db"),
+        clio_memory::OpenMode::ReadOnly,
+        std::sync::Arc::new(clio_memory::SystemClock),
+    )
+    .unwrap()
+    .op_mark(id)
+    .unwrap()
+    .unwrap()
+}
+
+// What goes up is the whole log: an earlier version of a memory and the reason of an operation are
+// named too, not only what each memory says now.
+#[test]
+fn secrets_anywhere_in_the_log_are_named_before_the_first_upload() {
+    use clio_memory::{ActorKind, Engine, OpenMode, Proposal, Quota};
+    let m = machine();
+    {
+        let e = Engine::open(
+            &m.data.join("memory.db"),
+            OpenMode::ReadWrite,
+            std::sync::Arc::new(clio_memory::SystemClock),
+        )
+        .unwrap();
+        let scope = e.create_scope("main", "es").unwrap();
+        let ana = e
+            .register_actor("ana", ActorKind::Person, Quota::default())
+            .unwrap();
+        let old = e
+            .propose(Proposal {
+                title: Some("credencial vieja".into()),
+                ..prop(scope, ana, "la clave MARCA del servidor")
+            })
+            .unwrap()
+            .memory;
+        e.replace(
+            old,
+            Proposal {
+                title: Some("credencial nueva".into()),
+                ..prop(scope, ana, "el servidor ya usa otra clave")
+            },
+        )
+        .unwrap();
+        let gone = e
+            .propose(prop(scope, ana, "una nota que se olvida"))
+            .unwrap()
+            .memory;
+        e.forget(gone, ana, "por MARCA").unwrap();
+    }
+    let key = format!("AKIA{}", "ABCDEFGHIJKLMNOP");
+    rusqlite::Connection::open(m.data.join("memory.db"))
+        .unwrap()
+        .execute(
+            "UPDATE operations SET changes = replace(changes, 'MARCA', ?1), reason = replace(reason, 'MARCA', ?1)",
+            [&key],
+        )
+        .unwrap();
+    let o = m.run_with(
+        m.cmd(&[
+            "setup",
+            "cloud",
+            "--url",
+            "https://nube.test",
+            "--token-stdin",
+        ]),
+        &format!("{}\n", "cd".repeat(32)),
+    );
+    let text = said(&o);
+    assert_eq!(code(&o), 1, "{text}");
+    assert!(text.contains("credencial"), "{text}");
+    assert!(text.contains("una nota que se olvida"), "{text}");
+    assert!(text.contains("motivo de una operación"), "{text}");
+    assert!(!text.contains(&key), "{text}");
+    assert!(m.saved().is_none());
+    assert!(cloud_calls(&m.bin).is_empty());
+}
+
+// The Worker did not answer right after the deploy, and a pass in that window was refused: the
+// run again finds the cloud answering, and that refusal does not stop its first upload.
+#[test]
+fn a_refusal_before_the_cloud_answered_does_not_outlive_setup() {
+    let m = machine();
+    // a place and no operation: the pass asks the cloud, and the first upload compares 0 with 0
+    clio_memory::Engine::open(
+        &m.data.join("memory.db"),
+        clio_memory::OpenMode::ReadWrite,
+        std::sync::Arc::new(clio_memory::SystemClock),
+    )
+    .unwrap()
+    .create_scope("main", "es")
+    .unwrap();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            ..WranglerOpts::default()
+        },
+    );
+    std::fs::write(m.bin.join("down"), "").unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 1, "{}", said(&o));
+    assert!(m.saved().is_some());
+    std::fs::remove_file(m.bin.join("down")).unwrap();
+    std::fs::write(m.bin.join("refuse"), "").unwrap();
+    let o = m.run(&["cloud", "sync"]);
+    assert!(said(&o).contains("unauthorized"), "{}", said(&o));
+
+    std::fs::remove_file(m.bin.join("refuse")).unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(!said(&o).contains("unauthorized"), "{}", said(&o));
+    assert_eq!(clio_memory::cloud::state(&m.data).stopped_with, None);
+}
+
+// A database whose writer has this machine's name, but whose log is not this memory's (another
+// machine with the same name): nothing is deployed into it.
+#[test]
+fn a_database_named_like_this_device_with_another_log_is_not_reused() {
+    let m = machine();
+    m.remember("una memoria de este equipo");
+    let me = this_device();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            ..WranglerOpts::default()
+        },
+    );
+    std::fs::write(m.bin.join("writer"), &me).unwrap();
+    std::fs::write(m.bin.join("last_op"), format!("1 {}", "0".repeat(64))).unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 1, "{}", said(&o));
+    assert!(
+        said(&o).contains(&format!("esta nube ya guarda la memoria de «{me}»")),
+        "{}",
+        said(&o)
+    );
+    let calls = m.wrangler();
+    for words in [&["deploy"][..], &["secret"], &["d1", "create"]] {
+        assert_eq!(count(&calls, words), 0, "{words:?}: {calls:?}");
+    }
+    assert!(
+        !calls.iter().any(|c| c.contains(&"--file".to_owned())),
+        "{calls:?}"
+    );
+    assert!(m.saved().is_none());
+}
+
+// A connected device deploys only into a database whose log is a beginning of its own and whose
+// writer it is: not one with another log, not one nobody writes to.
+#[test]
+fn a_connected_device_deploys_only_into_its_own_log() {
+    let m = machine();
+    m.remember("uno");
+    m.remember("dos");
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("portatil"),
+            ..WranglerOpts::default()
+        },
+    );
+    let before = link_at(&m.data, FAKE_WORKER_URL);
+    std::fs::write(m.bin.join("old"), "").unwrap();
+    let refused = |m: &Machine| {
+        let o = m.run(&["setup", "cloud"]);
+        assert_eq!(code(&o), 1, "{}", said(&o));
+        assert!(said(&o).contains("no se desplegó nada"), "{}", said(&o));
+        let calls = m.wrangler();
+        assert_eq!(count(&calls, &["deploy"]), 0, "{calls:?}");
+        assert_eq!(count(&calls, &["secret"]), 0, "{calls:?}");
+        assert_eq!(std::fs::read(m.data.join("cloud.json")).unwrap(), before);
+    };
+    // its writer's name, another log
+    std::fs::write(m.bin.join("last_op"), format!("1 {}", "0".repeat(64))).unwrap();
+    refused(&m);
+    // nobody writes to it
+    std::fs::remove_file(m.bin.join("writer")).unwrap();
+    std::fs::remove_file(m.bin.join("last_op")).unwrap();
+    refused(&m);
+    // its own log, one operation behind
+    std::fs::write(m.bin.join("writer"), "portatil").unwrap();
+    std::fs::write(m.bin.join("last_op"), format!("1 {}", op_mark(&m.data, 1))).unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert!(said(&o).contains("desplegado"), "{}", said(&o));
+    assert_eq!(count(&m.wrangler(), &["deploy"]), 1);
+}
+
+// A cloud nobody writes to yet: the device that connects claims it, so the next setup knows it.
+#[test]
+fn setup_claims_the_writer_of_a_cloud_with_none() {
+    let m = machine();
+    let o = m.run_with(
+        m.cmd(&[
+            "setup",
+            "cloud",
+            "--url",
+            "https://nube.test",
+            "--token-stdin",
+        ]),
+        &format!("{}\n", "cd".repeat(32)),
+    );
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    let device = m.saved().unwrap()["device"].as_str().unwrap().to_owned();
+    let claims: Vec<String> = cloud_calls(&m.bin)
+        .into_iter()
+        .filter(|c| c.contains("/v1/writer\""))
+        .collect();
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    assert!(
+        claims[0].contains(&format!(r#"\"device\":\"{device}\""#)),
+        "{}",
+        claims[0]
+    );
+}
+
+// A Worker of an older protocol refuses every call that says this one's: setup asks for its state
+// without it, and deploys this binary's Worker over it.
+#[test]
+fn a_worker_of_another_protocol_is_deployed_again() {
+    let m = machine();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("portatil"),
+            ..WranglerOpts::default()
+        },
+    );
+    link_at(&m.data, FAKE_WORKER_URL);
+    std::fs::write(m.bin.join("oldproto"), "").unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert_eq!(count(&m.wrangler(), &["deploy"]), 1);
+}
+
+// `--remove` while a pass uploads: it waits for the pass, so the state the pass writes at its end
+// does not outlive the removal.
+#[test]
+fn remove_waits_for_a_pass_that_is_uploading() {
+    let m = machine();
+    link_fake_cloud(&m.data);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(m.data.join("cloud.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let child = m
+        .cmd(&["setup", "cloud", "--remove"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(m.data.join("cloud.json").exists());
+    // the pass ends: its state, then the lock
+    std::fs::write(m.data.join("cloud-state.json"), "{}").unwrap();
+    drop(lock);
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(!m.data.join("cloud.json").exists());
+    assert!(!m.data.join("cloud-state.json").exists());
 }

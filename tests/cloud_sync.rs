@@ -382,6 +382,27 @@ fn another_protocol_stops_the_passes() {
     assert!(state(f._dir.path()).last_error.is_some());
 }
 
+// A stop noted under another protocol (a binary updated since): this one asks the cloud again.
+#[test]
+fn a_stop_noted_under_another_protocol_does_not_stop_this_binary() {
+    use sha2::{Digest, Sha256};
+    let f = linked();
+    note(&f, "el build usa cargo");
+    let config = std::fs::read(config_path(f._dir.path())).unwrap();
+    // the key of a stop that does not carry this binary's protocol
+    let key: String = Sha256::digest(&config)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        state_path(f._dir.path()),
+        json!({"stopped_with": key, "last_error": "protocol"}).to_string(),
+    )
+    .unwrap();
+    let cloud = Cloud::new();
+    assert_eq!(cloud.pass(f._dir.path()), Pass::Uploaded { ops: 1 });
+}
+
 #[test]
 fn two_passes_at_once_do_not_collide() {
     let f = linked();

@@ -115,6 +115,21 @@ fn local_last(data: &Path) -> i64 {
     .unwrap_or(0)
 }
 
+/// The mark (`Engine::op_mark`) of operation `id` here; `None` for 0, or one this memory lacks.
+fn local_mark(data: &Path, id: i64) -> Option<String> {
+    if id == 0 {
+        return None;
+    }
+    clio_memory::Engine::open(
+        &data.join(DB_FILE),
+        clio_memory::OpenMode::ReadOnly,
+        Arc::new(clio_memory::SystemClock),
+    )
+    .and_then(|e| e.op_mark(id))
+    .ok()
+    .flatten()
+}
+
 /// The name of this machine, as the system has it.
 pub(crate) fn hostname() -> String {
     ["/proc/sys/kernel/hostname", "/etc/hostname"]
@@ -199,22 +214,46 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     let id = match wrangler::database_id(&w) {
         Err(e) => return fail(screen, "base", e),
         Ok(Some(id)) => {
-            // Another device's cloud: its Worker's token is not replaced from here, before any
-            // wrangler write. (One nobody has written to yet has no writer.)
-            match wrangler::writer(&w, &id) {
+            // Whose it is, before any wrangler write: its log is a beginning of this one, and a
+            // connected device's names it as the writer. A device's name alone can be another
+            // machine's: the log tells them apart.
+            let head = match wrangler::d1_head(&w, &id) {
+                Ok(head) => head,
                 Err(e) => return fail(screen, "base", e),
-                Ok(Some(other)) if other != device && saved.is_some() => {
-                    return fail(
+            };
+            let ours = local_mark(data, head.last_op) == head.last_op_hash
+                && match (&saved, &head.writer) {
+                    (Some(cfg), Some(writer)) => *writer == cfg.device,
+                    (Some(_), None) => false,
+                    (None, None) => true,
+                    (None, Some(writer)) => head.last_op > 0 && *writer == device,
+                };
+            if !ours {
+                let name = wrangler::NAME;
+                return match (&saved, head.writer) {
+                    (None, Some(other)) => others(screen, data, &other),
+                    (Some(cfg), Some(other)) if other != cfg.device => fail(
                         screen,
                         "base",
                         format!(
-                            "la base {} de esta cuenta es de otro equipo («{other}»): no se desplegó nada",
-                            wrangler::NAME
+                            "la base {name} de esta cuenta es de otro equipo («{other}»): no se desplegó nada"
                         ),
-                    );
-                }
-                Ok(Some(other)) if other != device => return others(screen, data, &other),
-                Ok(_) => {}
+                    ),
+                    (Some(_), None) => fail(
+                        screen,
+                        "base",
+                        format!(
+                            "nadie escribe en la base {name} de esta cuenta, y la nube de este equipo siempre lo nombra: no se desplegó nada. Si esa base es la tuya: `clio-memory setup cloud --remove` y luego `clio-memory setup cloud`"
+                        ),
+                    ),
+                    _ => fail(
+                        screen,
+                        "base",
+                        format!(
+                            "la base {name} de esta cuenta guarda otra memoria que la de este equipo: no se desplegó nada"
+                        ),
+                    ),
+                };
             }
             step(
                 screen,
@@ -333,12 +372,24 @@ fn finish(
     if let Some(other) = state["writer"].as_str().filter(|w| *w != cfg.device) {
         return others(screen, data, other);
     }
+    // a connected device is its cloud's writer: a later setup knows its database by that
+    if state["writer"].as_str().is_none()
+        && let Err(e) = cloud::restore::take_over(&cfg, &*curl_call(curl.to_path_buf(), 30))
+    {
+        return fail(
+            screen,
+            "nube",
+            format!(
+                "{e}: este equipo no quedó como el que escribe en la nube; vuelve a correr `clio-memory setup cloud`"
+            ),
+        );
+    }
     if let Err(e) = cloud::save(data, &cfg) {
         return fail(screen, "nube", e);
     }
-    // a pass with nothing to upload never asks: what answered now is what the next setup sees
-    if let Some(v) = version_of(state) {
-        let _ = cloud::note_worker_version(data, v);
+    // the cloud just answered as this device's: a stop a pass noted before is over
+    if let Err(e) = cloud::note_verified(data, version_of(state)) {
+        return fail(screen, "nube", e);
     }
     step(
         screen,
@@ -451,7 +502,7 @@ fn ask_device(screen: &mut dyn Screen, default: &str) -> Result<String, String> 
 
 /// Before anything goes up: the memories that look like they carry a secret, and a no by default.
 fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
-    let found = match cloud::tainted(data) {
+    let (found, in_log) = match cloud::tainted(data) {
         Ok(found) => found,
         Err(e) => return fail(screen, "memoria", e),
     };
@@ -462,10 +513,26 @@ fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
         1 => "1 memoria lleva algo que hoy parece una clave o un token".to_owned(),
         n => format!("{n} memorias llevan algo que hoy parece una clave o un token"),
     };
-    screen.note(&format!(
-        "{head}, y en la nube quedaría legible:\n{}",
+    let mut note = format!(
+        "{head} (ahora o en una versión anterior), y en la nube quedaría legible:\n{}",
         listed(&found)
-    ));
+    );
+    if !in_log.is_empty() {
+        let named: Vec<(i64, String)> = found
+            .iter()
+            .filter(|(m, _)| in_log.contains(m))
+            .cloned()
+            .collect();
+        let who = match named.len() {
+            1 => "1 lo lleva".to_owned(),
+            n => format!("{n} lo llevan"),
+        };
+        note.push_str(&format!(
+            "\n{who} en el motivo de una operación, que una purga no vacía: ese texto subiría igual:\n{}",
+            listed(&named)
+        ));
+    }
+    screen.note(&note);
     match screen.confirm("¿Subir la memoria igual?", false) {
         Some(true) => Ok(()),
         _ => fail(
@@ -665,6 +732,17 @@ pub fn restore(
             format!("{e}: la memoria quedó aquí, pero escribe todavía «{shown}»; {again}"),
         );
     }
+    // this device writes now: a pass that saw the old writer before does not stop the next ones
+    if let Err(e) = cloud::note_verified(data, None) {
+        return fail(
+            screen,
+            "escritor",
+            format!(
+                "{e}: ahora escribe «{}», pero las subidas pueden seguir paradas; `clio-memory setup cloud` lo arregla",
+                cfg.device
+            ),
+        );
+    }
     // the purges go up now, so the cloud does not keep those texts until the next write
     let pass = cloud::sync(data, &*call);
     let mut line = format!("ahora escribe «{}»", cfg.device);
@@ -762,9 +840,9 @@ fn configured(data: &Path) -> Result<Config, String> {
 }
 
 /// `setup cloud --check`: whether the Worker answers, and its version.
-pub fn check(data: &Path) -> Result<Vec<String>, String> {
-    let cfg = configured(data)?;
-    let state = ask_state(Path::new("curl"), &cfg, 30)?;
+pub fn check(env: &Env) -> Result<Vec<String>, String> {
+    let cfg = configured(&env.data)?;
+    let state = ask_state(&curl_of(env), &cfg, 30)?;
     let version = version_of(&state).unwrap_or_default();
     let older = if version < WORKER_VERSION {
         format!(" (este binario trae la v{WORKER_VERSION}: `clio-memory setup cloud` la despliega)")
@@ -784,6 +862,12 @@ pub fn check(data: &Path) -> Result<Vec<String>, String> {
 /// `setup cloud --remove`: this device stops uploading. What is in the account stays: the orders
 /// that delete it are shown, never run.
 pub fn remove(data: &Path) -> Result<Vec<String>, String> {
+    // a pass that runs would write its state back after this
+    let _lock = if cloud::config_path(data).exists() {
+        Some(cloud::lock(data)?)
+    } else {
+        None
+    };
     let was = cloud::remove(data)?;
     match std::fs::remove_file(cloud::state_path(data)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

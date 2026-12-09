@@ -157,8 +157,8 @@ esac
 
 /// A fake `curl` that answers as the cloud's Worker: it appends what it reads on stdin (its
 /// `--config`) to `<dir>/curl.log`, with a `----` line after each call, runs `before` (shell,
-/// e.g. `sleep 2`, `exit 6`, `writer='"otro"'` for another device writing, or `worker_version=0`
-/// for an older Worker), then answers a
+/// e.g. `sleep 2`, `exit 6`, `writer='"otro"'` for another device writing, `worker_version=0`
+/// for an older Worker, or `protocol=0` for one of another protocol), then answers a
 /// `GET` with an empty cloud and anything else with `{"ok":true}`. Its `PATH` is its own, so
 /// the `PATH` it is found on can be its folder alone.
 pub fn fake_cloud_curl(dir: &Path, before: &str) -> PathBuf {
@@ -173,9 +173,10 @@ config=$(cat)
 printf '%s\n----\n' "$config" >> '{log}'
 writer=null
 worker_version=1
+protocol=1
 {before}
 case "$config" in
-  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":1,\"worker_version\":$worker_version,\"writer\":$writer,\"last_op\":0,\"last_decision\":0,\"last_op_hash\":null,\"tables\":{{}}}}";;
+  *'request = "GET"'*) printf '%s\n200' "{{\"protocol\":$protocol,\"worker_version\":$worker_version,\"writer\":$writer,\"last_op\":0,\"last_decision\":0,\"last_op_hash\":null,\"tables\":{{}}}}";;
   *) printf '%s\n200' '{{"ok":true}}';;
 esac
 "#,
@@ -215,7 +216,8 @@ pub fn link_fake_cloud(data: &Path) {
 }
 
 /// What the fake `wrangler` finds when it starts. Each is a file in its folder (`session`,
-/// `database`, `deploy-fails`, `writer`), so a test can add or take one away between runs.
+/// `database`, `deploy-fails`, `writer`), so a test can add or take one away between runs; so is
+/// D1's last operation, `<dir>/last_op` (`<id> <last_op_hash>`; none: an empty log).
 #[derive(Default)]
 pub struct WranglerOpts {
     /// `whoami` answers (else only after `login`).
@@ -262,9 +264,10 @@ case "$1 $2" in
   "d1 list") if [ -f "$d/database" ]; then echo '[{{"uuid":"{id}","name":"clio-memory"}}]'; else echo '[]'; fi;;
   "d1 create") touch "$d/database"; echo "Successfully created DB 'clio-memory'";;
   "d1 execute") case "$*" in
-      *--command*) w=$(cat "$d/writer" 2>/dev/null)
-        if [ -n "$w" ]; then printf '[{{"results":[{{"name":"%s"}}],"success":true}}]' "$w"
-        else printf '[{{"results":[],"success":true}}]'; fi;;
+      *--command*) w=$(cat "$d/writer" 2>/dev/null); n=0; h=null
+        if [ -n "$w" ]; then w="\"$w\""; else w=null; fi
+        if [ -f "$d/last_op" ]; then read -r n h < "$d/last_op"; h="\"$h\""; fi
+        printf '[{{"results":[{{"writer":%s,"last_op":%s,"last_op_hash":%s}}],"success":true}}]' "$w" "$n" "$h";;
       *) cp schema.sql "$d/schema.applied";;
     esac;;
   "deploy ") if [ -f "$d/deploy-fails" ]; then echo "A request to the Cloudflare API failed." >&2; exit 1; fi

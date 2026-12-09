@@ -192,11 +192,24 @@ pub fn create_database(w: &Wrangler) -> Result<String, String> {
     database_id(w)?.ok_or_else(|| format!("wrangler d1 create no dejó la base {NAME}"))
 }
 
-/// The device D1 names as the writer, if any: what a cloud that holds memory says, before its
-/// Worker's token would be replaced. A database without the tables yet has none.
-pub fn writer(w: &Wrangler, database_id: &str) -> Result<Option<String>, String> {
+/// Where D1's log stands, read before any Wrangler write: whose it is is told by its last operation
+/// (and the writer it names), never by a device's name alone.
+#[derive(Debug, Default, PartialEq)]
+pub struct D1Head {
+    /// The device D1 names as the writer, if any.
+    pub writer: Option<String>,
+    /// Its last operation (0 without one) and that operation's hash (`meta.last_op_hash`).
+    pub last_op: i64,
+    pub last_op_hash: Option<String>,
+}
+
+/// D1's writer and last operation, with a read-only `--command`. A database without the tables yet
+/// has none of them.
+pub fn d1_head(w: &Wrangler, database_id: &str) -> Result<D1Head, String> {
     let dir = Scratch::new(Some(database_id))?;
-    let sql = "SELECT name FROM devices WHERE writer = 1";
+    let sql = "SELECT (SELECT name FROM devices WHERE writer = 1) AS writer, \
+               (SELECT COALESCE(MAX(id), 0) FROM operations) AS last_op, \
+               (SELECT value FROM meta WHERE key = 'last_op_hash') AS last_op_hash";
     let out = match w.run(
         &dir.0,
         &[
@@ -212,12 +225,18 @@ pub fn writer(w: &Wrangler, database_id: &str) -> Result<Option<String>, String>
         None,
     ) {
         Ok(out) => out,
-        Err(e) if e.contains("no such table") => return Ok(None),
+        Err(e) if e.contains("no such table") => return Ok(D1Head::default()),
         Err(e) => return Err(e),
     };
-    Ok(json_of(&out)?[0]["results"][0]["name"]
-        .as_str()
-        .map(str::to_owned))
+    let row = &json_of(&out)?[0]["results"][0];
+    let text = |k: &str| row[k].as_str().map(str::to_owned);
+    Ok(D1Head {
+        writer: text("writer"),
+        last_op: row["last_op"]
+            .as_i64()
+            .ok_or("wrangler contestó algo que no se entiende: sin last_op")?,
+        last_op_hash: text("last_op_hash"),
+    })
 }
 
 /// The Worker, deployed with the files of this binary bound to `database_id`: the schema applied

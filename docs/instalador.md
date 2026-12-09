@@ -173,14 +173,14 @@ Es la única pregunta que también sale con `--yes` (así corre `update` a `setu
 
 Con un sí, o con `clio-memory setup cloud`, cada paso sale con ✔ o ✖ y su motivo. Si uno falla, volver a correrlo sigue donde quedó.
 
-Antes de tocar la red, si alguna memoria lleva algo que hoy parece una clave o un token, dice cuántas y cuáles y pregunta «¿Subir la memoria igual?» (por defecto, no). Con un no, no se crea nada: purga esas memorias (`clio-memory purge ID`) y vuelve a correrlo.
+Antes de tocar la red, mira todo lo que subiría: cada versión de cada memoria y los motivos de las operaciones y decisiones que la tocaron, con la misma regla que la restauración. Si algo de eso parece hoy una clave o un token, dice cuántas memorias y cuáles y pregunta «¿Subir la memoria igual?» (por defecto, no). Con un no, no se crea nada: purga esas memorias (`clio-memory purge ID`) y vuelve a correrlo. Si lo que parece un secreto está en el motivo de una operación, lo dice aparte: la purga no vacía ese motivo, y subiría igual.
 
 1. **Wrangler.** Usa `wrangler` del `PATH`; si no está, `npx --yes wrangler@4`. Si no hay ninguno, dice cómo instalar Node.js, y el resto de `setup` sigue.
 2. **Sesión.** `wrangler whoami`. Sin sesión, corre `wrangler login`, que abre el navegador para entrar a tu cuenta. En una máquina sin navegador, pon `CLOUDFLARE_API_TOKEN` (un token de la API de tu cuenta) antes de correrlo.
 3. **Nombre del equipo.** Pregunta cómo se llama esta máquina en la nube. Por defecto, su nombre de red, limpio como las firmas (`a-z`, `0-9`, `-`). Ese nombre queda en cada operación y cada memoria que suba.
-4. **Base.** Crea la base D1 `clio-memory`, o usa la que ya existe, y le aplica su esquema.
+4. **Base.** Crea la base D1 `clio-memory`, o usa la que ya existe, y le aplica su esquema. Antes de escribir nada en una que ya existe, lee su última operación: solo la usa si su registro es el comienzo del de este equipo (el nombre de un equipo no basta: otra máquina puede llamarse igual). Una vacía y sin equipo que escriba solo vale para una nube que se conecta por primera vez; la de un equipo ya conectado tiene que nombrarlo como el que escribe. Si no, no despliega nada.
 5. **Worker.** Despliega el Worker `clio-memory` desde una carpeta temporal privada y le guarda la clave como secreto. La clave son 32 bytes al azar. Nunca se imprime, y llega a `wrangler` y a `curl` por la entrada estándar.
-6. **Nube.** Guarda `<datos>/cloud.json` y comprueba que el Worker responde.
+6. **Nube.** Comprueba que el Worker responde y guarda `<datos>/cloud.json`. Si nadie escribe todavía en esa nube, este equipo pasa a ser el que escribe. Si una subida se había parado (la clave no valía, otro equipo escribía) y ahora la nube responde como de este equipo, las subidas vuelven.
 7. **Primera subida.** Sube toda la memoria y compara la última operación de la nube con la de este equipo.
 
 Si la base ya guarda la memoria de otro equipo, no se sube nada. Con la memoria de este equipo vacía, el paso dice cómo restaurarla ([abajo](#restaurar-en-una-máquina-vacía)); con memoria propia, se niega.
@@ -207,7 +207,7 @@ El motivo de una operación (`purge --reason`, por ejemplo) no se vacía con la 
 
 - **El demonio**, 5 s después de contestar una llamada, en un hilo aparte. Nunca retrasa una respuesta.
 - **`clio-memory m` y `mcp` sin demonio, y las órdenes de la persona** (`remember`, `purge`, `promote`…), antes de salir, con 10 s de tope. Si falla, queda anotado y la orden termina bien igual.
-- **`purge`** espera su subida y dice si se purgó también en la nube o si se purgará al volver la conexión.
+- **`purge`** espera su subida y dice si se purgó también en la nube, si se purgará al volver la conexión o, si otra subida está en curso, con la próxima.
 - **El sueño**, al empezar (también cuando se salta) y al terminar. Así sube lo que escribió Clio y lo que quedó pendiente sin red, a más tardar en media hora.
 - **`clio-memory cloud sync`**, a mano.
 
@@ -218,7 +218,7 @@ Sin el timer del sueño, solo sube al usar la memoria. `doctor` lo dice.
 ```sh
 clio-memory setup cloud            # conecta la nube (o sigue donde quedó)
 clio-memory setup cloud --check    # si el Worker responde, su versión y qué equipo escribe
-clio-memory setup cloud --remove   # desconecta este equipo; no borra nada en Cloudflare
+clio-memory setup cloud --remove   # desconecta este equipo (espera a la subida en curso); no borra nada en Cloudflare
 clio-memory setup cloud --url URL --token-stdin   # conecta a un Worker que ya existe, sin Wrangler
 clio-memory setup cloud --restore  # trae la memoria de la nube a una máquina vacía
 clio-memory cloud link             # el código de enlace, para llevarlo a otro equipo
@@ -250,7 +250,7 @@ Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea
 
 **Tomar el relevo.** Al final pregunta si este equipo pasa a ser el que escribe (por defecto, no).
 
-- Con un sí, este equipo sube desde ahora y el otro deja de subir. Justo antes, vuelve a mirar la nube: si el otro equipo escribió mientras restaurabas, no toma el relevo.
+- Con un sí, este equipo sube desde ahora y el otro deja de subir. Justo antes, vuelve a mirar la nube: si el otro equipo escribió mientras restaurabas, no toma el relevo. Una subida de este equipo que vio al otro escribiendo antes del relevo no lo deja parado.
 - Con un no, el otro equipo sigue escribiendo. Este tiene la copia, pero lo suyo no sube.
 
 Si el relevo no se pudo tomar (el otro escribió, o falló la conexión), este equipo queda conectado sin poder subir. La salida es empezar de nuevo, y el mensaje dice la carpeta:
@@ -272,7 +272,7 @@ Lo exportado no se mezcla con lo restaurado: queda como copia. Mezclar llega en 
 
 ### Actualizar el Worker
 
-El binario sabe qué versión del Worker trae. Si la desplegada es más vieja, `update` en una terminal la vuelve a desplegar, con la misma clave. Sin terminal, `doctor` lo dice. Antes de desplegar, comprueba que la base de tu cuenta es la de este equipo; si es de otro, no toca nada.
+El binario sabe qué versión del Worker trae. Si la desplegada es más vieja, `update` en una terminal la vuelve a desplegar, con la misma clave; también una de otro protocolo, que a las subidas les dice que no. Sin terminal, `doctor` lo dice. Antes de desplegar, comprueba que la base de tu cuenta es la de este equipo (su registro es el comienzo del de aquí y la nombra como el que escribe); si no, no toca nada. Una subida parada porque la nube hablaba otro protocolo vuelve a intentarlo con el binario nuevo.
 
 ### Desconectar y borrar
 

@@ -174,6 +174,35 @@ fn an_empty_machine_gets_the_whole_memory_back() {
     assert_eq!(pending(&data), 0);
 }
 
+// More than one page of `GET /v1/export` (500 records a page): every page comes back, in order.
+#[test]
+fn a_memory_of_many_pages_comes_back_whole() {
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    link_a(&f, &cloud);
+    f.engine
+        .set_quota(
+            f.person,
+            Quota {
+                max: 1000,
+                window_secs: 3600,
+            },
+        )
+        .unwrap();
+    for i in 0..520 {
+        note(&f, &format!("nota número {i} sobre el tema {}", i * 7));
+    }
+    assert!(matches!(
+        sync_default(f._dir.path(), 60),
+        Pass::Uploaded { ops: 520 }
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let data = empty_machine(&t);
+    restore_lib(&data, &cloud, "b");
+    assert_eq!(local_export(&data.join("memory.db")), local_export(&f.path));
+    assert_eq!(state(&data).uploaded_op, 520);
+}
+
 fn load_yes(data: &Path) -> Config {
     match load(data).unwrap() {
         Answer::Yes(cfg) => cfg,

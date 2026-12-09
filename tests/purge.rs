@@ -695,3 +695,45 @@ fn purge_says_whether_the_cloud_got_it() {
         assert_eq!(lines.len(), 1 + usize::from(said.is_some()), "{out}");
     }
 }
+
+// Another pass holds the cloud's lock: the purge is not offline, it goes up with the next pass.
+#[test]
+fn purge_while_another_pass_uploads_says_the_next_takes_it() {
+    let t = short_dir();
+    let (data, bin) = (t.path().join("data"), t.path().join("bin"));
+    std::fs::create_dir_all(&data).unwrap();
+    let id = {
+        let e = Engine::open(
+            &data.join("memory.db"),
+            OpenMode::ReadWrite,
+            std::sync::Arc::new(SystemClock),
+        )
+        .unwrap();
+        let scope = e.create_scope("main", "es").unwrap();
+        let actor = e
+            .register_actor("ana", ActorKind::Person, Quota::default())
+            .unwrap();
+        e.propose(prop(scope, actor, "un dato para borrar"))
+            .unwrap()
+            .memory
+    };
+    fakes::fake_cloud_curl(&bin, "");
+    fakes::link_fake_cloud(&data);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data.join("cloud.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let o = clio_in(&data, &bin)
+        .args(["purge", &id.0.to_string(), "--yes"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        out.lines().nth(1),
+        Some("otra subida está en curso; se purgará en la nube en la próxima"),
+        "{out}"
+    );
+}

@@ -32,8 +32,12 @@ fn curl_config(
         // `[]` and `{}` in the URL are not curl's ranges.
         "globoff".into(),
         format!(r#"header = "Authorization: Bearer {}""#, esc(&cfg.token)),
-        format!(r#"header = "X-Clio-Protocol: {PROTOCOL}""#),
     ];
+    // The state says its protocol and every caller checks it: a Worker of another protocol still
+    // answers it, so setup can tell it is there and deploy over it.
+    if (method, path) != ("GET", "/v1/state") {
+        lines.push(format!(r#"header = "X-Clio-Protocol: {PROTOCOL}""#));
+    }
     if let Some(b) = body {
         lines.push(r#"header = "Content-Type: application/json""#.into());
         lines.push(format!(r#"data-binary = "{}""#, esc(b)));

@@ -64,7 +64,7 @@ pub fn load(data: &Path) -> Result<Answer, String> {
             token: field("token").ok_or_else(|| fail(&"falta token"))?,
             device: field("device").ok_or_else(|| fail(&"falta device"))?,
         })),
-        _ => Ok(Answer::Unasked),
+        _ => Err(fail(&"answer no es \"yes\" ni \"no\"")),
     }
 }
 

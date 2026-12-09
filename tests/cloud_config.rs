@@ -97,3 +97,20 @@ fn a_pasted_link_is_trimmed_or_refused() {
     assert!(parse_link(&format!("{}#{}", c.url, "zz".repeat(32)), false).is_err());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn a_file_that_is_neither_a_yes_nor_a_no_is_an_error_not_unasked() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = cfg().url;
+    for body in [
+        "{}".to_owned(),
+        r#"{"answer":"maybe"}"#.to_owned(),
+        format!(r#"{{"answer":"yes","url":"{url}"}}"#),
+    ] {
+        let path = config_path(dir.path());
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(load(dir.path()).is_err());
+    }
+}

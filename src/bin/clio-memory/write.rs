@@ -94,16 +94,18 @@ fn purge_in_the_cloud(pass: &Pass) -> Option<String> {
         Pass::Offline(_) => "sin conexión: se purgará en la nube al volver".into(),
         Pass::Busy => "otra subida está en curso; se purgará en la nube en la próxima".into(),
         Pass::Displaced { writer } => displaced(writer),
-        Pass::Refused(why) => {
-            format!("la nube no aceptó el cambio: {why} (clio-memory doctor lo explica)")
-        }
+        Pass::Refused(why) => format!(
+            "la nube no aceptó el cambio: {} (clio-memory doctor lo explica)",
+            crate::output::from_cloud(why)
+        ),
     })
 }
 
 /// The line that says this device's writes no longer reach the cloud.
 pub fn displaced(writer: &str) -> String {
     format!(
-        "aviso: la nube no recibe lo de este equipo: ahora escribe «{writer}» (clio-memory doctor lo explica)"
+        "aviso: la nube no recibe lo de este equipo: ahora escribe «{}» (clio-memory doctor lo explica)",
+        crate::output::from_cloud(writer)
     )
 }
 

@@ -221,12 +221,15 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                 Ok(head) => head,
                 Err(e) => return fail(screen, "base", e),
             };
+            // An empty log has nothing to protect: one that names this device (a claim whose
+            // `cloud.json` was lost, or removed with `--remove`) or nobody (a `cloud.json` saved
+            // before its claim) is this device's to use.
             let ours = local_mark(data, head.last_op) == head.last_op_hash
                 && match (&saved, &head.writer) {
                     (Some(cfg), Some(writer)) => *writer == cfg.device,
-                    (Some(_), None) => false,
+                    (Some(_), None) => head.last_op == 0,
                     (None, None) => true,
-                    (None, Some(writer)) => head.last_op > 0 && *writer == device,
+                    (None, Some(writer)) => *writer == device,
                 };
             if !ours {
                 let name = wrangler::NAME;
@@ -235,8 +238,11 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                     (Some(cfg), Some(other)) if other != cfg.device => fail(
                         screen,
                         "base",
+                        // the way out is the displaced device's, never deleting that cloud
                         format!(
-                            "la base {name} de esta cuenta es de otro equipo («{other}»): no se desplegó nada"
+                            "la base {name} de esta cuenta es de otro equipo («{}»): no se desplegó nada. Para seguir con esa nube aquí: guarda una copia con `clio-memory export ARCHIVO`, {}",
+                            crate::output::from_cloud(&other),
+                            start_again(data)
                         ),
                     ),
                     (Some(_), None) => fail(
@@ -250,7 +256,8 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                         screen,
                         "base",
                         format!(
-                            "la base {name} de esta cuenta guarda otra memoria que la de este equipo: no se desplegó nada"
+                            "la base {name} de esta cuenta guarda otra memoria que la de este equipo: no se desplegó nada. {}",
+                            start_over()
                         ),
                     ),
                 };
@@ -269,7 +276,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                 screen,
                 "base",
                 format!(
-                    "la base {} no está en esta cuenta de Cloudflare: la nube de este equipo está en {url}",
+                    "la base {} no está en esta cuenta de Cloudflare: la nube de este equipo está en {url}. Entra con la cuenta de esa nube, o desconéctala con `clio-memory setup cloud --remove`",
                     wrangler::NAME
                 ),
             );
@@ -372,20 +379,27 @@ fn finish(
     if let Some(other) = state["writer"].as_str().filter(|w| *w != cfg.device) {
         return others(screen, data, other);
     }
-    // a connected device is its cloud's writer: a later setup knows its database by that
-    if state["writer"].as_str().is_none()
-        && let Err(e) = cloud::restore::take_over(&cfg, &*curl_call(curl.to_path_buf(), 30))
-    {
-        return fail(
-            screen,
-            "nube",
-            format!(
-                "{e}: este equipo no quedó como el que escribe en la nube; vuelve a correr `clio-memory setup cloud`"
-            ),
-        );
-    }
+    // Saved before the claim: a run cut between them finds its config, and its cloud with nobody
+    // writing and nothing in it, and goes on.
     if let Err(e) = cloud::save(data, &cfg) {
         return fail(screen, "nube", e);
+    }
+    // a connected device is its cloud's writer: a later setup knows its database by that
+    if state["writer"].as_str().is_none() {
+        match cloud::restore::claim(&cfg, &*curl_call(curl.to_path_buf(), 30)) {
+            Ok(None) => {}
+            // another device claimed it since the state was read
+            Ok(Some(other)) => return others(screen, data, &other),
+            Err(e) => {
+                return fail(
+                    screen,
+                    "nube",
+                    format!(
+                        "{e}: este equipo no quedó como el que escribe en la nube; vuelve a correr `clio-memory setup cloud`"
+                    ),
+                );
+            }
+        }
     }
     // the cloud just answered as this device's: a stop a pass noted before is over
     if let Err(e) = cloud::note_verified(data, version_of(state)) {
@@ -403,16 +417,27 @@ fn finish(
 /// The cloud keeps another device's memory: an empty memory here may take it (`--restore`), one
 /// with memory of its own cannot join it yet.
 fn others(screen: &mut dyn Screen, data: &Path, other: &str) -> Result<Config, String> {
+    let other = crate::output::from_cloud(other);
     let why = if local_last(data) == 0 {
         format!(
             "esta nube ya guarda la memoria de «{other}»: para traerla a este equipo, corre `clio-memory cloud link` en ese equipo y aquí `clio-memory setup cloud --restore`"
         )
     } else {
         format!(
-            "esta nube ya guarda la memoria de «{other}»: unir equipos llega en una versión próxima"
+            "esta nube ya guarda la memoria de «{other}»: unir equipos llega en una versión próxima. {}",
+            start_over()
         )
     };
     fail(screen, "nube", why)
+}
+
+/// The way out of a cloud this device cannot use: deleting it in the account (it is never run
+/// from here), then a new `setup cloud`.
+fn start_over() -> String {
+    format!(
+        "Si esa nube ya no te sirve, bórrala con `wrangler delete --name {name}` y `wrangler d1 delete {name}` (se pierde lo que guarda) y vuelve a correr `clio-memory setup cloud`",
+        name = wrangler::NAME
+    )
 }
 
 /// Step 7: everything goes up, and the cloud's last operation is compared with this one's.
@@ -607,7 +632,11 @@ pub fn restore(
     let call = curl_call(curl_of(env), 60);
     let fetched = match r::fetch(&cfg, &*call) {
         Ok(f) => f,
-        Err(e) => return fail(screen, "nube", format!("{e}: no se escribió nada")),
+        // a refused record may quote what the cloud sent
+        Err(e) => {
+            let e = crate::output::clean(&e);
+            return fail(screen, "nube", format!("{e}: no se escribió nada"));
+        }
     };
     let Some(writer) = fetched.writer.clone() else {
         return fail(
@@ -616,8 +645,8 @@ pub fn restore(
             "la nube está vacía: no hay nada que restaurar (`clio-memory setup cloud --url URL --token-stdin` conecta este equipo)",
         );
     };
-    // the cloud's own word: shown, never trusted to be printable
-    let shown = crate::output::clean(&writer);
+    // the cloud's own word: shown, never trusted to be printable or short
+    let shown = crate::output::from_cloud(&writer);
     step(
         screen,
         "nube",
@@ -679,7 +708,11 @@ pub fn restore(
     )?;
     let again = start_again(data);
     // what came after the cloud's last operation (the purges) is what the next pass uploads
-    if let Err(e) = r::note_restored(data, uploaded).and_then(|()| cloud::save(data, &cfg)) {
+    // a cloud.json of another cloud goes first, or saving this one would start this state over
+    if let Err(e) = cloud::remove(data)
+        .and_then(|_| r::note_restored(data, uploaded))
+        .and_then(|()| cloud::save(data, &cfg))
+    {
         return fail(
             screen,
             "nube",
@@ -802,7 +835,7 @@ pub(crate) fn device_beside(
             }
             stem.pop();
         };
-        let shown = crate::output::clean(writer);
+        let shown = crate::output::from_cloud(writer);
         if default == writer {
             return fail(
                 screen,
@@ -825,9 +858,12 @@ fn said(pass: &Pass) -> Result<String, String> {
         Pass::Nothing => Ok("nada nuevo que subir".into()),
         Pass::Uploaded { ops } => Ok(format!("subidas {ops} operaciones")),
         Pass::Busy => Ok("otra pasada está subiendo ahora".into()),
-        Pass::Offline(why) => Err(format!("sin conexión: {why}")),
+        Pass::Offline(why) => Err(format!("sin conexión: {}", crate::output::from_cloud(why))),
         Pass::Displaced { writer } => Err(crate::write::displaced(writer)),
-        Pass::Refused(why) => Err(format!("la nube no aceptó el cambio: {why}")),
+        Pass::Refused(why) => Err(format!(
+            "la nube no aceptó el cambio: {}",
+            crate::output::from_cloud(why)
+        )),
     }
 }
 
@@ -854,8 +890,11 @@ pub fn check(env: &Env) -> Result<Vec<String>, String> {
         cfg.url,
         state["writer"]
             .as_str()
-            .map_or("nadie todavía".into(), |w| format!("«{w}»")),
-        state["last_op"]
+            .map_or("nadie todavía".into(), |w| format!(
+                "«{}»",
+                crate::output::from_cloud(w)
+            )),
+        crate::output::from_cloud(&state["last_op"].to_string())
     )])
 }
 
@@ -884,6 +923,7 @@ pub fn remove(data: &Path) -> Result<Vec<String>, String> {
         "El Worker y la base siguen en tu cuenta de Cloudflare. Para borrarlos (desde aquí no se corre nada):".into(),
         format!("  wrangler delete --name {}", wrangler::NAME),
         format!("  wrangler d1 delete {}", wrangler::NAME),
+        "Si no los borras, `clio-memory setup cloud` vuelve a usarlos.".into(),
     ])
 }
 
@@ -933,12 +973,15 @@ pub fn status(data: &Path) -> Result<Vec<String>, String> {
         },
         format!(
             "último error: {}",
-            st.last_error.as_deref().unwrap_or("ninguno")
+            st.last_error
+                .as_deref()
+                .map_or("ninguno".into(), crate::output::from_cloud)
         ),
     ];
     if let Some(writer) = &st.displaced_by {
         lines.push(format!(
-            "escribe otro equipo: «{writer}» (clio-memory doctor lo explica)"
+            "escribe otro equipo: «{}» (clio-memory doctor lo explica)",
+            crate::output::from_cloud(writer)
         ));
     }
     Ok(lines)

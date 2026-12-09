@@ -418,12 +418,14 @@ fn cloud_line(db: &std::path::Path, home: Option<&std::path::Path>) -> (bool, St
     let pending = cloud::pending(data);
     let mut said = if let Some(writer) = &st.displaced_by {
         format!(
-            "otro equipo escribe ahora: «{writer}», y lo de este equipo ya no sube. Para volver a \
+            "otro equipo escribe ahora: «{}», y lo de este equipo ya no sube. Para volver a \
              subir: guarda una copia con `clio-memory export ARCHIVO`, {}. Unir los dos llega en \
              una versión próxima",
+            crate::output::from_cloud(writer),
             crate::cloud_flow::start_again(data)
         )
     } else if pending > 0 || st.stopped_with.is_some() {
+        let other;
         let why = match st.last_error.as_deref() {
             Some("unauthorized") => {
                 "la nube no acepta la clave de este equipo; `clio-memory setup cloud --check` lo \
@@ -433,7 +435,10 @@ fn cloud_line(db: &std::path::Path, home: Option<&std::path::Path>) -> (bool, St
             Some("protocol") => {
                 "la nube habla otro protocolo: corre clio-memory update en una terminal"
             }
-            Some(other) => other,
+            Some(said) => {
+                other = crate::output::from_cloud(said);
+                &other
+            }
             None => "esperan la próxima pasada",
         };
         match pending {

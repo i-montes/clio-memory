@@ -1,8 +1,9 @@
 //! The Rust side against `tests/fixtures/temis_goldens.json`, made by Temis' own Python
 //! (`bench/temis/goldens.py`).
 
+use super::answer::{format_answer, probabilities, round2, temperature};
 use super::request;
-use super::schema::render_state;
+use super::schema::{Kind, render_state};
 use serde_json::Value;
 
 fn fixture() -> Value {
@@ -88,4 +89,64 @@ fn the_model_names_and_the_state_type_are_checked() {
     b["state"] = "x".into();
     b["context"] = serde_json::json!([1]);
     assert!(request(&b, "temis-0.2.0").is_err());
+}
+
+#[test]
+fn rounding_is_pythons() {
+    for (x, want) in [
+        (0.125, 0.12),
+        (0.375, 0.38),
+        (2.675, 2.67),
+        (0.8951, 0.9),
+        (0.005, 0.01),
+    ] {
+        assert_eq!(round2(x), want, "{x}");
+    }
+}
+
+#[test]
+fn temperatures_as_temis() {
+    let t = serde_json::json!({"choice": 0.8});
+    assert_eq!(temperature(&t, Kind::Choice, 3), 0.8);
+    assert_eq!(temperature(&t, Kind::Score, 3), 1.0);
+    let t = serde_json::json!({"choice": {"3": 0.9, "*": 0.8}});
+    assert_eq!(temperature(&t, Kind::Choice, 3), 0.9);
+    assert_eq!(temperature(&t, Kind::Choice, 5), 0.8);
+}
+
+#[test]
+fn answers_match_python_from_its_logits() {
+    let f = fixture();
+    let temps = &f["config"]["temperatures_accuracy"];
+    let model = f["model"].as_str().unwrap();
+    let mut n = 0;
+    for c in f["cases"].as_array().unwrap() {
+        let Some(resp) = c.get("response") else {
+            continue;
+        };
+        let r = request(&c["body"], model).unwrap();
+        for (q, g) in r.questions.iter().zip(c["questions"].as_array().unwrap()) {
+            let f32s = |v: &Value| -> Vec<f32> {
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap() as f32)
+                    .collect()
+            };
+            let (logits, want) = (f32s(&g["logits"]), f32s(&g["probs"]));
+            let p = probabilities(&logits, temperature(temps, q.kind, q.options.len()));
+            for (a, b) in p.iter().zip(&want) {
+                assert!((a - b).abs() < 1e-6, "{} {}", c["name"], q.qid);
+            }
+            assert_eq!(
+                format_answer(q, &p),
+                resp["answers"][&q.qid],
+                "{} {}",
+                c["name"],
+                q.qid
+            );
+            n += 1;
+        }
+    }
+    assert_eq!(n, 112);
 }

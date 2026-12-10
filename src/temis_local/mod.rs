@@ -3,6 +3,7 @@
 // Task 5 wires these in and removes this.
 #![allow(dead_code)]
 
+mod answer;
 mod schema;
 #[cfg(all(test, feature = "cli"))]
 mod tests;

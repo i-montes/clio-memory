@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod answer;
+mod encode;
 mod schema;
 #[cfg(all(test, feature = "cli"))]
 mod tests;

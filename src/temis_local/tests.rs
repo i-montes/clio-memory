@@ -2,6 +2,7 @@
 //! (`bench/temis/goldens.py`).
 
 use super::answer::{format_answer, probabilities, round2, temperature};
+use super::encode::Encoder;
 use super::request;
 use super::schema::{Kind, render_state};
 use serde_json::Value;
@@ -149,4 +150,77 @@ fn answers_match_python_from_its_logits() {
         }
     }
     assert_eq!(n, 112);
+}
+
+/// The encoder over `$CLIO_MEMORY_TEMIS_DIR/tokenizer.json`, or `None` (and "skipped") without it.
+fn encoder() -> Option<Encoder> {
+    let dir = std::env::var_os("CLIO_MEMORY_TEMIS_DIR").map(std::path::PathBuf::from);
+    let Some(path) = dir
+        .map(|d| d.join("tokenizer.json"))
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("skipped: CLIO_MEMORY_TEMIS_DIR has no tokenizer.json");
+        return None;
+    };
+    Some(Encoder::from_file(&path).expect("tokenizer"))
+}
+
+#[test]
+fn ids_match_python() {
+    let Some(enc) = encoder() else { return };
+    let as_i64s = |v: &Value| -> Vec<i64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_i64().unwrap())
+            .collect()
+    };
+    let f = fixture();
+    let model = f["model"].as_str().unwrap();
+    let long = f["config"]["long_max_len"].as_u64().unwrap() as usize;
+    let mut n = 0;
+    for c in f["cases"].as_array().unwrap() {
+        if c.get("response").is_none() {
+            continue;
+        }
+        let r = request(&c["body"], model).unwrap();
+        let state = enc.ids(&r.state_text).unwrap();
+        let ctx = r
+            .context
+            .as_ref()
+            .map(|t| enc.ids(&format!(" context: {t}")).unwrap());
+        let max_len = if ctx.is_some() { 2048 } else { long };
+        for (q, g) in r.questions.iter().zip(c["questions"].as_array().unwrap()) {
+            let e = enc.encode(q, &state, ctx.as_deref(), max_len).unwrap();
+            assert_eq!(e.ids, as_i64s(&g["ids"]), "{} {}", c["name"], q.qid);
+            assert_eq!(e.opt_pos, as_i64s(&g["opt_pos"]), "{} {}", c["name"], q.qid);
+            n += 1;
+        }
+    }
+    assert_eq!(n, 112);
+}
+
+#[test]
+fn markers_that_would_be_cut_are_refused() {
+    let Some(enc) = encoder() else { return };
+    let f = fixture();
+    let c = f["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "cut_markers")
+        .unwrap();
+    let r = request(&c["body"], f["model"].as_str().unwrap()).unwrap();
+    let state = enc.ids(&r.state_text).unwrap();
+    let max_len = f["config"]["long_max_len"].as_u64().unwrap() as usize;
+    assert!(enc.encode(&r.questions[0], &state, None, max_len).is_err());
+}
+
+#[test]
+fn special_ids_are_mrberts() {
+    let Some(enc) = encoder() else { return };
+    assert_eq!(
+        (enc.bos, enc.eos, enc.opt, enc.ctx, enc.prefix_space),
+        (0, 2, 4, 5, true)
+    );
 }

@@ -542,10 +542,20 @@ fn write_whole(path: &Path, text: &str, mode: Option<std::fs::Permissions>) -> R
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn sha256_of(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+/// Streamed: a model's hundreds of MB are never all in memory (the daemon checks Temis' on load).
+pub(crate) fn sha256_of(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+    loop {
+        match file.read(&mut buf).ok()? {
+            0 => break,
+            n => hasher.update(&buf[..n]),
+        }
+    }
     Some(
-        Sha256::digest(&bytes)
+        hasher
+            .finalize()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect(),
@@ -640,6 +650,16 @@ pub fn runtime_for(os: &str, arch: &str) -> Vec<&'static Archive> {
         ("macos", "aarch64") => vec![&ORT_MACOS_ARM64],
         _ => Vec::new(),
     }
+}
+
+/// The runtime's library as `setup model` leaves it under `home`: what Granite and Temis load.
+pub fn runtime_library(home: &Path) -> PathBuf {
+    let lib = format!(
+        "{}onnxruntime{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    home.join(RUNTIME_DIR).join("ort/lib").join(lib)
 }
 
 /// What this machine needs.

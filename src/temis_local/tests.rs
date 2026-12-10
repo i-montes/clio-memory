@@ -246,7 +246,7 @@ fn a_cut_model_file_is_refused_at_load() {
     assert!(load_err(d.path()).contains("decisor.int8.onnx"));
     std::fs::write(d.path().join("decisor.int8.onnx"), [8u8; 10]).unwrap();
     let why = load_err(d.path());
-    assert!(why.contains("decisor.int8.onnx"), "{why}");
+    assert!(why.contains("sha256"), "{why}");
 }
 
 #[test]
@@ -271,6 +271,25 @@ fn model_dir() -> Option<PathBuf> {
         eprintln!("skipped: CLIO_MEMORY_TEMIS_DIR does not hold the model");
     }
     dir
+}
+
+// A file that is not the one `setup` verified (corrupt, swapped) is refused at load: one byte of
+// `config.json` is enough.
+#[test]
+fn a_changed_file_is_refused_at_load() {
+    let Some(m) = model_dir() else { return };
+    let d = tempfile::tempdir().unwrap();
+    for f in ["tokenizer.json", "decisor.int8.onnx"] {
+        std::os::unix::fs::symlink(m.join(f), d.path().join(f)).unwrap();
+    }
+    let mut config = std::fs::read(m.join("config.json")).unwrap();
+    std::fs::write(d.path().join("config.json"), &config).unwrap();
+    LocalTemis::load(d.path()).expect("the verified files load");
+    config[0] ^= 1;
+    std::fs::write(d.path().join("config.json"), &config).unwrap();
+    let why = load_err(d.path());
+    assert!(why.starts_with("judge failed: config.json"), "{why}");
+    assert!(why.contains("sha256"), "{why}");
 }
 
 #[test]

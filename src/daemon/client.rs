@@ -192,6 +192,8 @@ pub fn decide(data: &Path, launch: Option<&Launch>, body: &Value) -> Result<Valu
     match answer.get("answer") {
         Some(a) if answer["ok"] == true => Ok(a.clone()),
         _ if answer["error"] == "no-judge" => Err(format!("{NO_JUDGE}: {why}")),
+        // An older daemon that leaves (only a `launch` replaces it): there is none to ask.
+        _ if answer["error"] == "stale" => Err(format!("{NO_DAEMON}: {why}")),
         _ => Err(why.to_owned()),
     }
 }

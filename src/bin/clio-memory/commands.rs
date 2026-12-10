@@ -371,12 +371,12 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
         // What is set, not whether Temis answers: `setup temis --check` calls it, `doctor` never.
         let env = |k: &str| std::env::var(k).ok();
         let local = !clio_memory::temis::is_explicit(data_of(&cli.db), &env)
-            && !clio_memory::setup::runtime_here().is_empty()
             && machine.is_some_and(|env| {
-                clio_memory::setup::model_choice::is_installed(
-                    &env.home,
-                    &clio_memory::setup::TEMIS,
-                )
+                clio_memory::setup::runtime_library(&env.home).is_file()
+                    && clio_memory::setup::model_choice::is_installed(
+                        &env.home,
+                        &clio_memory::setup::TEMIS,
+                    )
             });
         line(&if local {
             format!("info temis: local ({})", clio_memory::setup::TEMIS_LABEL)

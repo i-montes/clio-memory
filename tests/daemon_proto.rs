@@ -693,6 +693,22 @@ fn decide_without_the_judge_says_no_judge() {
     assert!(matches!(after, After::Continue));
 }
 
+// Files that are not Temis' (corrupt, swapped): the daemon has no judge, as without them.
+#[cfg(feature = "granite")]
+#[test]
+fn decide_with_a_corrupt_judge_says_no_judge() {
+    let t = tempfile::tempdir().unwrap();
+    let d = daemon(t.path());
+    let dir = t.path().join("home/.cache/clio-models/temis-0.2.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    let (a, _) = ask(&d, t.path(), &decide(a_body()));
+    assert_eq!(a["error"], "no-judge", "{a}");
+    assert!(a["text"].as_str().unwrap().contains("sha256"), "{a}");
+}
+
 #[test]
 fn decide_needs_a_body() {
     let t = tempfile::tempdir().unwrap();

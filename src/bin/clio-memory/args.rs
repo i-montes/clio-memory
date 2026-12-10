@@ -101,8 +101,9 @@ agents:
                               connected stays, the skill is brought up to date
   setup model [potion]        download the vector model (pinned, sha256-checked): Granite
                               Embedding 311M, quantized, on the CPU (with ONNX Runtime) to
-                              ~/.cache/clio-models/granite-embedding-311m-multilingual-r2, or with
-                              potion the static fallback, potion-multilingual-128M
+                              ~/.cache/clio-models/granite-embedding-311m-multilingual-r2, and
+                              with it Temis 0.2.0, the sleep's judge (176 MB), or with potion the
+                              static fallback, potion-multilingual-128M
 
 memory (what an agent runs; see the skill):
   m [--agent NAME] <verb>     one memory tool call, through the daemon (else this process), as

@@ -23,7 +23,8 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::idle::IdleCache;
-use crate::onnx::{env, looks_like_onnx, runtime_of};
+use crate::onnx::{env, runtime_of};
+use crate::setup::{TEMIS, TEMIS_LABEL, sha256_of};
 use answer::{format_answer, probabilities, temperature};
 use encode::{Encoded, Encoder};
 
@@ -53,19 +54,25 @@ impl LocalTemis {
         Self::load_idle(dir, Some(TEMIS_IDLE))
     }
 
-    /// Checks the files, reads the config and the tokenizer and loads the runtime; the model itself
-    /// is read on the first request and leaves memory after `idle` without one (`None`: never).
+    /// Checks the files (each one's sha256 is `setup::TEMIS`'s: a corrupt or swapped file is
+    /// refused), reads the config and the tokenizer and loads the runtime; the model itself is read
+    /// on the first request and leaves memory after `idle` without one (`None`: never).
     pub fn load_idle(dir: &Path, idle: Option<Duration>) -> crate::Result<LocalTemis> {
-        for f in ["config.json", "tokenizer.json", MODEL] {
+        // The smaller files first: a bad one is said before the model's 169 MB are read.
+        let files = ["config.json", "tokenizer.json", MODEL];
+        for f in files {
             if !dir.join(f).is_file() {
                 return Err(judge(format!("no {f} in {}", dir.display())));
             }
         }
-        if !looks_like_onnx(&dir.join(MODEL)) {
-            return Err(judge(format!(
-                "{MODEL} in {} is not an ONNX model",
-                dir.display()
-            )));
+        for f in files {
+            let want = TEMIS.files.iter().find(|m| m.local == f).map(|m| m.sha256);
+            if sha256_of(&dir.join(f)).as_deref() != want {
+                return Err(judge(format!(
+                    "{f} in {} is not {TEMIS_LABEL}'s (its sha256 differs)",
+                    dir.display()
+                )));
+            }
         }
         let config: Value = serde_json::from_slice(
             &std::fs::read(dir.join("config.json"))

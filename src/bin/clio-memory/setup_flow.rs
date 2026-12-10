@@ -21,7 +21,7 @@ use clio_memory::setup::modes::{self, Mode};
 use clio_memory::setup::plan::{Selection, Step, apply, connected};
 use clio_memory::setup::{
     GRANITE, ModelSpec, POTION, RUNTIME_DIR, TEMIS, TEMIS_LABEL, curl_get_watching, install_model,
-    install_runtime, remove_obsolete, runtime_here, tar_unpack,
+    install_runtime, remove_obsolete, runtime_here, runtime_library, tar_unpack,
 };
 
 /// What `setup` was given on the command line (`args::Command::Setup`).
@@ -476,6 +476,13 @@ pub fn run(screen: &mut dyn Screen, env: &Env, args: SetupArgs) -> ExitCode {
     // only once the chosen one is in place, so a failed download never leaves the memory without.
     let mut installed = true;
     for s in model_steps(screen, &env.home, model, &args.curl, !removal.is_empty()) {
+        // The judge is not the model: its failed download is a warning, never the exit code.
+        if let ("juez", Err(e)) = (s.what.as_str(), &s.outcome) {
+            screen.note(&format!(
+                "Ojo: no se pudo bajar el juez ({e}); el próximo `clio-memory setup` lo intenta otra vez."
+            ));
+            continue;
+        }
         installed &= s.outcome.is_ok();
         screen.step(&s);
     }
@@ -595,10 +602,10 @@ fn model_steps(
         let size = spec.files.iter().find(|f| f.local == name).map(|f| f.size);
         watched(&format!("{label} · {name}"), &url, size, to)
     };
-    // Granite brings Temis, the judge, which runs on the same ONNX Runtime. Its failure is its own
-    // step: the model stays installed.
+    // Granite brings Temis, the judge, which runs on the same ONNX Runtime: only with that runtime
+    // on disk. Its failure is its own step (`run` makes it a warning): the model stays installed.
     let judge = |steps: &mut Vec<Step>| {
-        if model != ModelChoice::Granite || runtime_here().is_empty() {
+        if model != ModelChoice::Granite || !runtime_library(home).is_file() {
             return;
         }
         let dest = home.join(TEMIS.dir);
@@ -659,9 +666,10 @@ fn model_steps(
         "runtime",
         installed.map(|_| format!("listo en {} (procesador)", root.display())),
     ));
-    judge(&mut steps);
-    // What an older version left (the full model, CUDA's libraries): only once Granite runs.
+    // Only once Granite runs: the judge, and what an older version left (the full model, CUDA's
+    // libraries) goes.
     if ok {
+        judge(&mut steps);
         let removed = remove_obsolete(home);
         if !removed.is_empty() {
             let failed = removed.iter().any(|r| r.starts_with("no se pudo"));
@@ -1057,12 +1065,48 @@ mod tests {
         assert!(s.steps.iter().all(|st| st.outcome.is_ok()), "{:?}", s.steps);
     }
 
-    // Granite brings the judge, even when Granite was there already; its failure is its own step.
+    /// The runtime's library where `setup model` leaves it (its content is never loaded here).
+    fn runtime_installed(env: &Env) {
+        let lib = clio_memory::setup::runtime_library(&env.home);
+        std::fs::create_dir_all(lib.parent().expect("lib folder")).expect("folder");
+        std::fs::write(lib, "lib").expect("lib");
+    }
+
+    // Granite brings the judge, even when Granite was there already; its failed download is an
+    // "Ojo" note, not a failed step: the exit code stays 0 (`setup` and `update` alike).
     #[test]
     fn granite_brings_the_judge_even_when_already_installed() {
-        if runtime_here().is_empty() {
-            return;
-        }
+        let (t, env) = home();
+        granite_installed(&env);
+        runtime_installed(&env);
+        let mut s = Script {
+            model: Some(ModelChoice::Granite),
+            ..Script::default()
+        };
+        let args = SetupArgs {
+            terminal: true,
+            curl: failing_curl(t.path()),
+            ..SetupArgs::default()
+        };
+        let code = run(&mut s, &env, args);
+        let log = std::fs::read_to_string(t.path().join("curl.log")).expect("curl.log");
+        assert!(log.contains("decisor.int8.onnx"), "{log}");
+        assert!(s.steps.iter().all(|st| st.what != "juez"), "{:?}", s.steps);
+        assert!(s.steps.iter().all(|st| st.outcome.is_ok()), "{:?}", s.steps);
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| n.starts_with("Ojo: no se pudo bajar el juez (")),
+            "{:?}",
+            s.notes
+        );
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+    }
+
+    // No runtime on disk (its install failed, or none is published here): Temis could not run, so
+    // it is not downloaded.
+    #[test]
+    fn no_runtime_brings_no_judge() {
         let (t, env) = home();
         granite_installed(&env);
         let mut s = Script {
@@ -1070,24 +1114,14 @@ mod tests {
             ..Script::default()
         };
         ask(&mut s, &env, &failing_curl(t.path()));
-        let log = std::fs::read_to_string(t.path().join("curl.log")).expect("curl.log");
-        assert!(log.contains("decisor.int8.onnx"), "{log}");
-        let outcome = |what: &str| {
-            s.steps
-                .iter()
-                .find(|st| st.what == what)
-                .map(|st| st.outcome.is_ok())
-        };
-        assert_eq!(outcome("juez"), Some(false), "{:?}", s.steps);
-        assert_eq!(outcome("modelo"), Some(true), "{:?}", s.steps);
+        assert!(!t.path().join("curl.log").exists(), "{:?}", s.steps);
+        assert!(s.steps.iter().all(|st| st.what != "juez"), "{:?}", s.steps);
     }
 
     #[test]
     fn the_static_model_brings_no_judge() {
-        if runtime_here().is_empty() {
-            return;
-        }
         let (t, env) = home();
+        runtime_installed(&env);
         let mut s = Script {
             model: Some(ModelChoice::Potion),
             answers: vec![true],

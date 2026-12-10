@@ -466,6 +466,8 @@ fn without_the_model_the_judge_is_the_configured_one() {
     c.url = "http://127.0.0.1:9/temis".into();
     save(data.path(), &c).unwrap();
     let t = from_data(data.path(), home.path()).unwrap();
+    // asked in any build: without `granite` there is never a local one
+    assert!(!t.is_local());
     let err = t.health().unwrap_err();
     assert!(err.contains("curl"), "{err}");
 }

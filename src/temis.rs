@@ -385,10 +385,12 @@ impl Temis {
         }
     }
 
-    /// Whether it decides on this machine, with no server.
-    #[cfg(feature = "granite")]
+    /// Whether it decides on this machine, with no server (never without `granite`).
     pub fn is_local(&self) -> bool {
-        self.local.is_some()
+        #[cfg(feature = "granite")]
+        return self.local.is_some();
+        #[cfg(not(feature = "granite"))]
+        false
     }
 
     /// A Temis that decides with `judge`, in this process: no URL, token or `curl`. `health` and

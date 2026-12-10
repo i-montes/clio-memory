@@ -2621,10 +2621,6 @@ fn doctor_says_whether_temis_is_set_without_calling_it() {
 
 #[test]
 fn doctor_says_the_local_judge() {
-    if setup::runtime_here().is_empty() {
-        eprintln!("skipped: no ONNX Runtime for this machine");
-        return;
-    }
     let m = machine();
     let log = fake_temis_curl(&m.bin);
     let dir = m.home.join(".cache/clio-models/temis-0.2.0");
@@ -2632,6 +2628,17 @@ fn doctor_says_the_local_judge() {
     for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
         std::fs::write(dir.join(f), "x").unwrap();
     }
+    // Without the runtime's library on disk, Temis cannot run here: it is not local.
+    let o = m.temis(&["doctor"], "");
+    assert!(
+        out(&o).contains("info temis: no configurado"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    let lib = setup::runtime_library(&m.home);
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::write(&lib, "lib").unwrap();
     let o = m.temis(&["doctor"], "");
     // Present is enough: `doctor` never loads the model.
     assert!(

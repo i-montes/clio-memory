@@ -113,16 +113,16 @@ fn the_variables_win_over_the_local_model() {
 }
 
 #[test]
-fn a_model_that_cannot_run_turns_the_judge_off_after_three_failures() {
+fn a_corrupt_model_is_refused_and_failures_turn_the_judge_off() {
     let Some(m) = model() else { return };
     if in_parent(
-        "a_model_that_cannot_run_turns_the_judge_off_after_three_failures",
+        "a_corrupt_model_is_refused_and_failures_turn_the_judge_off",
         &[],
     ) {
         return;
     }
     // Real config and tokenizer, and a model that looks like ONNX (a megabyte, its first byte) but
-    // is not one: it loads, and every question fails to build the session.
+    // is not Temis': refused at load (its sha256), so there is no local judge and none configured.
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".cache/clio-models/temis-0.2.0");
     std::fs::create_dir_all(&dir).unwrap();
@@ -133,12 +133,12 @@ fn a_model_that_cannot_run_turns_the_judge_off_after_three_failures() {
     junk.resize(1 << 20, 0);
     std::fs::write(dir.join("decisor.int8.onnx"), junk).unwrap();
     let data = tempfile::tempdir().unwrap();
+    assert!(from_data(data.path(), home.path()).is_none());
+    // The real model, asked what it refuses: three failures in a row turn it off.
+    let home = home_with(&m);
     let t = from_data(data.path(), home.path()).unwrap();
     assert!(t.is_local());
-    let (state, questions) = (
-        json!({"a": "uno"}),
-        json!({"q": {"type": "noul", "instructions": "x"}}),
-    );
+    let (state, questions) = (json!({"a": "uno"}), json!({"q": {"type": "bogus"}}));
     for _ in 0..3 {
         let e = t.decide(&state, &questions).unwrap_err();
         assert!(!e.contains("tres veces"), "{e}");

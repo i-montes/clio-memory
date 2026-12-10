@@ -542,8 +542,8 @@ fn write_whole(path: &Path, text: &str, mode: Option<std::fs::Permissions>) -> R
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Streamed: a model's hundreds of MB are never all in memory (the daemon checks Temis' on load).
-pub(crate) fn sha256_of(path: &Path) -> Option<String> {
+/// Streamed: a model's hundreds of MB are never all in memory at once.
+fn sha256_of(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
     let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
@@ -553,13 +553,16 @@ pub(crate) fn sha256_of(path: &Path) -> Option<String> {
             n => hasher.update(&buf[..n]),
         }
     }
-    Some(
-        hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    Some(hex(&hasher.finalize()))
+}
+
+/// The sha256 of `bytes`, as `ModelFile::sha256` spells it.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Installs `files` (name, sha256) in `dest`: a file already good is kept; any other is fetched

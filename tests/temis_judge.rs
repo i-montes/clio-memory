@@ -113,16 +113,17 @@ fn the_variables_win_over_the_local_model() {
 }
 
 #[test]
-fn a_corrupt_model_is_refused_and_failures_turn_the_judge_off() {
+fn a_corrupt_model_fails_each_question_and_three_turn_the_judge_off() {
     let Some(m) = model() else { return };
     if in_parent(
-        "a_corrupt_model_is_refused_and_failures_turn_the_judge_off",
+        "a_corrupt_model_fails_each_question_and_three_turn_the_judge_off",
         &[],
     ) {
         return;
     }
     // Real config and tokenizer, and a model that looks like ONNX (a megabyte, its first byte) but
-    // is not Temis': refused at load (its sha256), so there is no local judge and none configured.
+    // is not Temis': it loads (the model is only read at the first question), and every question
+    // is refused by its sha256.
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".cache/clio-models/temis-0.2.0");
     std::fs::create_dir_all(&dir).unwrap();
@@ -133,15 +134,15 @@ fn a_corrupt_model_is_refused_and_failures_turn_the_judge_off() {
     junk.resize(1 << 20, 0);
     std::fs::write(dir.join("decisor.int8.onnx"), junk).unwrap();
     let data = tempfile::tempdir().unwrap();
-    assert!(from_data(data.path(), home.path()).is_none());
-    // The real model, asked what it refuses: three failures in a row turn it off.
-    let home = home_with(&m);
     let t = from_data(data.path(), home.path()).unwrap();
     assert!(t.is_local());
-    let (state, questions) = (json!({"a": "uno"}), json!({"q": {"type": "bogus"}}));
+    let (state, questions) = (
+        json!({"a": "uno"}),
+        json!({"q": {"type": "noul", "instructions": "x"}}),
+    );
     for _ in 0..3 {
         let e = t.decide(&state, &questions).unwrap_err();
-        assert!(!e.contains("tres veces"), "{e}");
+        assert!(e.contains("sha256"), "{e}");
     }
     let e = t.decide(&state, &questions).unwrap_err();
     assert!(e.contains("tres veces"), "{e}");

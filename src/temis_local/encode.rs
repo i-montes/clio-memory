@@ -1,7 +1,6 @@
 //! `temis/encoding.py`: a question, the state and the context as Temis' token ids.
 
 use super::schema::{Question, option_text};
-use std::path::Path;
 use tokenizers::Tokenizer;
 
 const MAX_INSTR: usize = 160;
@@ -24,8 +23,9 @@ pub(crate) struct Encoder {
 }
 
 impl Encoder {
-    pub(crate) fn from_file(path: &Path) -> Result<Encoder, String> {
-        let mut tok = Tokenizer::from_file(path).map_err(|e| e.to_string())?;
+    /// From the bytes of `tokenizer.json`.
+    pub(crate) fn from_bytes(json: &[u8]) -> Result<Encoder, String> {
+        let mut tok = Tokenizer::from_bytes(json).map_err(|e| e.to_string())?;
         tok.with_truncation(None).map_err(|e| e.to_string())?;
         tok.with_padding(None);
         let id = |name: &str| {

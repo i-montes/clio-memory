@@ -23,8 +23,8 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::idle::IdleCache;
-use crate::onnx::{env, runtime_of};
-use crate::setup::{TEMIS, TEMIS_LABEL, sha256_of};
+use crate::onnx::{env, looks_like_onnx, runtime_of};
+use crate::setup::{TEMIS, TEMIS_LABEL, sha256_hex};
 use answer::{format_answer, probabilities, temperature};
 use encode::{Encoded, Encoder};
 
@@ -54,31 +54,24 @@ impl LocalTemis {
         Self::load_idle(dir, Some(TEMIS_IDLE))
     }
 
-    /// Checks the files (each one's sha256 is `setup::TEMIS`'s: a corrupt or swapped file is
-    /// refused), reads the config and the tokenizer and loads the runtime; the model itself is read
-    /// on the first request and leaves memory after `idle` without one (`None`: never).
+    /// Checks the files, reads the config and the tokenizer (each checked against its sha256 in
+    /// `setup::TEMIS`, then parsed from the same bytes) and loads the runtime. The model is read,
+    /// checked the same way and handed to ONNX Runtime on the first request, and again after it
+    /// left memory, `idle` without one (`None`: never): what runs is always what was checked.
     pub fn load_idle(dir: &Path, idle: Option<Duration>) -> crate::Result<LocalTemis> {
-        // The smaller files first: a bad one is said before the model's 169 MB are read.
-        let files = ["config.json", "tokenizer.json", MODEL];
-        for f in files {
+        for f in ["config.json", "tokenizer.json", MODEL] {
             if !dir.join(f).is_file() {
                 return Err(judge(format!("no {f} in {}", dir.display())));
             }
         }
-        for f in files {
-            let want = TEMIS.files.iter().find(|m| m.local == f).map(|m| m.sha256);
-            if sha256_of(&dir.join(f)).as_deref() != want {
-                return Err(judge(format!(
-                    "{f} in {} is not {TEMIS_LABEL}'s (its sha256 differs)",
-                    dir.display()
-                )));
-            }
+        if !looks_like_onnx(&dir.join(MODEL)) {
+            return Err(judge(format!(
+                "{MODEL} in {} is not an ONNX model",
+                dir.display()
+            )));
         }
-        let config: Value = serde_json::from_slice(
-            &std::fs::read(dir.join("config.json"))
-                .map_err(|e| judge(format!("config.json: {e}")))?,
-        )
-        .map_err(|e| judge(format!("config.json: {e}")))?;
+        let config: Value = serde_json::from_slice(&verified(dir, "config.json")?)
+            .map_err(|e| judge(format!("config.json: {e}")))?;
         let text = |k: &str| {
             config[k]
                 .as_str()
@@ -93,14 +86,16 @@ impl LocalTemis {
             .unwrap_or(Value::Null);
         // A runtime that is missing is said now, before the slower tokenizer.
         env(&runtime_of(dir)).map_err(judge)?;
-        let encoder = Encoder::from_file(&dir.join("tokenizer.json")).map_err(judge)?;
+        let encoder = Encoder::from_bytes(&verified(dir, "tokenizer.json")?).map_err(judge)?;
         let dir = dir.to_path_buf();
+        // The bytes are dropped once ONNX Runtime has made its session from them.
         let session = IdleCache::empty(idle, move || {
+            let model = verified(&dir, MODEL)?;
             Session::builder(env(&runtime_of(&dir)).map_err(judge)?)
                 .map_err(judge)?
                 .with_intra_threads(4)
                 .map_err(judge)?
-                .commit_from_file(dir.join(MODEL))
+                .commit_from_memory(&model)
                 .map_err(judge)
         });
         Ok(LocalTemis {
@@ -162,6 +157,24 @@ impl LocalTemis {
         })
         .map_err(|m| judge(format!("Temis panicked: {m}")))?
     }
+}
+
+/// The bytes of `dir/name`, only when their sha256 is `setup::TEMIS`'s: a corrupt or swapped file
+/// is refused.
+fn verified(dir: &Path, name: &str) -> crate::Result<Vec<u8>> {
+    let bytes = std::fs::read(dir.join(name)).map_err(|e| judge(format!("{name}: {e}")))?;
+    let want = TEMIS
+        .files
+        .iter()
+        .find(|f| f.local == name)
+        .map(|f| f.sha256);
+    if want != Some(sha256_hex(&bytes).as_str()) {
+        return Err(judge(format!(
+            "{name} in {} is not {TEMIS_LABEL}'s (its sha256 differs)",
+            dir.display()
+        )));
+    }
+    Ok(bytes)
 }
 
 /// One question, batch 1, no padding: its options' logits, all finite.

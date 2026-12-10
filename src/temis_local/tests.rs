@@ -165,7 +165,7 @@ fn encoder() -> Option<Encoder> {
         eprintln!("skipped: CLIO_MEMORY_TEMIS_DIR has no tokenizer.json");
         return None;
     };
-    Some(Encoder::from_file(&path).expect("tokenizer"))
+    Some(Encoder::from_bytes(&std::fs::read(&path).expect("tokenizer.json")).expect("tokenizer"))
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn a_cut_model_file_is_refused_at_load() {
     assert!(load_err(d.path()).contains("decisor.int8.onnx"));
     std::fs::write(d.path().join("decisor.int8.onnx"), [8u8; 10]).unwrap();
     let why = load_err(d.path());
-    assert!(why.contains("sha256"), "{why}");
+    assert!(why.contains("decisor.int8.onnx"), "{why}");
 }
 
 #[test]
@@ -289,6 +289,31 @@ fn a_changed_file_is_refused_at_load() {
     std::fs::write(d.path().join("config.json"), &config).unwrap();
     let why = load_err(d.path());
     assert!(why.starts_with("judge failed: config.json"), "{why}");
+    assert!(why.contains("sha256"), "{why}");
+}
+
+// The model is checked each time it is read, the first request's and after it left memory: one
+// swapped in between is refused at the next request, never run.
+#[test]
+fn a_model_changed_after_load_is_refused_when_read() {
+    let Some(m) = model_dir() else { return };
+    let d = tempfile::tempdir().unwrap();
+    for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
+        std::os::unix::fs::symlink(m.join(f), d.path().join(f)).unwrap();
+    }
+    let f = fixture();
+    let c = &f["cases"][0];
+    let t = LocalTemis::load_idle(d.path(), Some(Duration::from_millis(50))).unwrap();
+    assert_eq!(t.decide(&c["body"]).unwrap(), c["response"]);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!t.session.loaded(), "the session left memory");
+    let mut model = std::fs::read(m.join("decisor.int8.onnx")).unwrap();
+    *model.last_mut().unwrap() ^= 1;
+    let swapped = d.path().join("decisor.int8.onnx");
+    std::fs::remove_file(&swapped).unwrap();
+    std::fs::write(&swapped, model).unwrap();
+    let why = t.decide(&c["body"]).unwrap_err().to_string();
+    assert!(why.starts_with("judge failed: decisor.int8.onnx"), "{why}");
     assert!(why.contains("sha256"), "{why}");
 }
 

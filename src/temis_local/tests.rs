@@ -3,9 +3,12 @@
 
 use super::answer::{format_answer, probabilities, round2, temperature};
 use super::encode::Encoder;
-use super::request;
 use super::schema::{Kind, render_state};
+use super::{LocalTemis, TEMIS_IDLE, request, share, shared};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn fixture() -> Value {
     let path = concat!(
@@ -223,4 +226,116 @@ fn special_ids_are_mrberts() {
         (enc.bos, enc.eos, enc.opt, enc.ctx, enc.prefix_space),
         (0, 2, 4, 5, true)
     );
+}
+
+fn load_err(dir: &Path) -> String {
+    match LocalTemis::load(dir) {
+        Ok(_) => panic!("{} loaded", dir.display()),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn a_cut_model_file_is_refused_at_load() {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<LocalTemis>();
+    assert_eq!(TEMIS_IDLE, Duration::from_secs(300));
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("config.json"), "{}").unwrap();
+    std::fs::write(d.path().join("tokenizer.json"), "\"x\"").unwrap();
+    assert!(load_err(d.path()).contains("decisor.int8.onnx"));
+    std::fs::write(d.path().join("decisor.int8.onnx"), [8u8; 10]).unwrap();
+    let why = load_err(d.path());
+    assert!(why.contains("decisor.int8.onnx"), "{why}");
+}
+
+#[test]
+fn shared_refuses_a_bad_folder_each_time() {
+    let d = tempfile::tempdir().unwrap();
+    let slot = Mutex::new(None);
+    let first = share(&slot, d.path()).err().unwrap();
+    let second = share(&slot, d.path()).err().unwrap();
+    assert_eq!(first, second);
+    assert!(slot.lock().unwrap().is_none(), "a failure is not kept");
+}
+
+/// `$CLIO_MEMORY_TEMIS_DIR` when it holds the three files, or `None` (and "skipped").
+fn model_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("CLIO_MEMORY_TEMIS_DIR").map(PathBuf::from);
+    let dir = dir.filter(|d| {
+        ["config.json", "tokenizer.json", "decisor.int8.onnx"]
+            .iter()
+            .all(|f| d.join(f).is_file())
+    });
+    if dir.is_none() {
+        eprintln!("skipped: CLIO_MEMORY_TEMIS_DIR does not hold the model");
+    }
+    dir
+}
+
+#[test]
+fn decide_matches_python() {
+    let Some(m) = model_dir() else { return };
+    let t = LocalTemis::load_idle(&m, None).unwrap();
+    let f = fixture();
+    assert_eq!(t.model_id(), f["model"]);
+    let (mut worst, mut answered, mut refused) = (0f32, 0, 0);
+    for c in f["cases"].as_array().unwrap() {
+        let name = &c["name"];
+        let Some(resp) = c.get("response") else {
+            assert!(t.decide(&c["body"]).is_err(), "{name}");
+            refused += 1;
+            continue;
+        };
+        let r = request(&c["body"], t.model_id()).unwrap();
+        let (_, logits) = t.logits(&r).unwrap();
+        for (got, g) in logits.iter().zip(c["questions"].as_array().unwrap()) {
+            let want = g["logits"].as_array().unwrap();
+            assert_eq!(got.len(), want.len(), "{name}");
+            for (a, b) in got.iter().zip(want) {
+                let d = (a - b.as_f64().unwrap() as f32).abs();
+                worst = worst.max(d);
+                assert!(d < 1e-4, "{name}: {a} against {b}");
+            }
+        }
+        assert_eq!(t.decide(&c["body"]).unwrap(), *resp, "{name}");
+        answered += 1;
+    }
+    eprintln!("logits: max abs diff {worst:e} over {answered} answered cases");
+    assert_eq!((answered, refused), (36, 8));
+}
+
+#[test]
+fn two_threads_get_what_each_gets_alone() {
+    let Some(m) = model_dir() else { return };
+    let f = fixture();
+    let cases: Vec<&Value> = f["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get("response").is_some())
+        .take(2)
+        .collect();
+    std::thread::scope(|s| {
+        for c in &cases {
+            let m = &m;
+            s.spawn(move || {
+                let t = shared(m).unwrap();
+                assert_eq!(t.decide(&c["body"]).unwrap(), c["response"]);
+            });
+        }
+    });
+    assert!(Arc::ptr_eq(&shared(&m).unwrap(), &shared(&m).unwrap()));
+}
+
+#[test]
+fn the_session_leaves_after_its_idle_time() {
+    let Some(m) = model_dir() else { return };
+    let f = fixture();
+    let c = &f["cases"][0];
+    let t = LocalTemis::load_idle(&m, Some(Duration::from_millis(50))).unwrap();
+    assert_eq!(t.decide(&c["body"]).unwrap(), c["response"]);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!t.session.loaded(), "the session left memory");
+    assert_eq!(t.decide(&c["body"]).unwrap(), c["response"]);
 }

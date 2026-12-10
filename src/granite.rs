@@ -11,11 +11,9 @@
 //! The model is read when there is a text to turn into a vector, not when the memory opens (most
 //! calls need none), and leaves memory after a minute without use.
 
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::Path;
 use std::time::Duration;
 
-use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use tokenizers::{PaddingParams, Tokenizer, TruncationParams};
@@ -23,6 +21,7 @@ use tokenizers::{PaddingParams, Tokenizer, TruncationParams};
 use crate::embed::{Embedder, catch_panic};
 use crate::error::{Error, Result};
 use crate::idle::{DEFAULT_IDLE, IdleCache};
+use crate::onnx::{env, looks_like_onnx, runtime_of};
 
 pub use crate::embed::{GRANITE_ID, GRANITE_Q8_ID};
 const DIM: usize = 384;
@@ -33,58 +32,6 @@ const QUANTIZED: &str = "model_quint8_avx2.onnx";
 
 fn err(e: impl std::fmt::Display) -> Error {
     Error::Embedding(format!("granite: {e}"))
-}
-
-/// The ONNX Runtime library, loaded once per process. A missing library is an error here, never a
-/// panic later.
-static ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
-
-fn dylib() -> String {
-    format!(
-        "{}onnxruntime{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    )
-}
-
-/// `ORT_DYLIB_PATH`, else the runtime `setup model` installed in `runtime`, else the system's.
-fn runtime_lib(runtime: &Path) -> PathBuf {
-    std::env::var_os("ORT_DYLIB_PATH")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(runtime.join("ort/lib").join(dylib())).filter(|p| p.is_file()))
-        .unwrap_or_else(|| PathBuf::from(dylib()))
-}
-
-/// ONNX Runtime starts only with its telemetry off: `clio_memory::private_runtime()` puts the
-/// variable in the program's environment before anything is loaded.
-fn private(value: Option<&std::ffi::OsStr>) -> std::result::Result<(), String> {
-    if crate::privacy::telemetry_is_off(value) {
-        return Ok(());
-    }
-    Err(format!(
-        "{}=1 no está puesta: ONNX Runtime no se inicia con la telemetría encendida (llama a clio_memory::private_runtime() al empezar el programa)",
-        crate::privacy::ORT_TELEMETRY_VAR
-    ))
-}
-
-fn env(runtime: &Path) -> Result<&'static Environment> {
-    ENV.get_or_init(|| {
-        private(std::env::var_os(crate::privacy::ORT_TELEMETRY_VAR).as_deref())?;
-        let path = runtime_lib(runtime);
-        ort::init_from(&path)
-            .map_err(|e| format!("no se pudo cargar ONNX Runtime ({}): {e}", path.display()))?
-            .with_telemetry(false)
-            .build()
-            .map_err(|e| e.to_string())
-    })
-    .as_ref()
-    .map_err(err)
-}
-
-/// Where `setup model` leaves the runtime: beside the model's folder.
-fn runtime_of(dir: &Path) -> PathBuf {
-    dir.parent().unwrap_or(dir).join("onnxruntime")
 }
 
 struct Loaded {
@@ -139,26 +86,13 @@ impl Granite {
         }
         // A runtime that is missing or does not load is said now, while the caller can still take
         // another model; it is loaded once per process and is small beside the model.
-        env(&runtime_of(dir))?;
+        env(&runtime_of(dir)).map_err(err)?;
         let (dir, file) = (dir.to_path_buf(), file.to_owned());
         Ok(Self {
             model: IdleCache::empty(idle, move || read(&dir, &file)),
             id,
         })
     }
-}
-
-/// Whether `path` can be an ONNX model: at least a megabyte, starting with its IR version (field 1,
-/// a varint). The model is only read on the first text, so a file cut short or of something else is
-/// caught here, where the caller can still take another model.
-fn looks_like_onnx(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
-    let big = f.metadata().is_ok_and(|m| m.len() >= 1 << 20);
-    let mut first = [0u8; 1];
-    big && f.read_exact(&mut first).is_ok() && first[0] == 0x08
 }
 
 /// The session (on the CPU) and the tokenizer.
@@ -171,7 +105,7 @@ fn read(dir: &Path, file: &str) -> Result<Loaded> {
         }))
         .map_err(err)?;
     tokenizer.with_padding(Some(PaddingParams::default()));
-    let session = Session::builder(env(&runtime_of(dir))?)
+    let session = Session::builder(env(&runtime_of(dir)).map_err(err)?)
         .map_err(err)?
         .commit_from_file(dir.join(file))
         .map_err(err)?;
@@ -245,16 +179,4 @@ fn run(m: &mut Loaded, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
             cls.iter().map(|x| x / norm).collect()
         })
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_runtime_is_refused_while_telemetry_is_on() {
-        let why = private(None).unwrap_err();
-        assert!(why.contains("ORT_DISABLE_TELEMETRY"), "{why}");
-        assert!(private(Some(std::ffi::OsStr::new("1"))).is_ok());
-    }
 }

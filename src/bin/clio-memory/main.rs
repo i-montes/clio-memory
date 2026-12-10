@@ -9,6 +9,7 @@ mod cloud_flow;
 mod commands;
 mod output;
 mod palette;
+mod questions;
 mod setup_flow;
 /// The integration tests' fake programs (`wrangler`, `curl`), for the flow's own tests.
 #[cfg(test)]
@@ -167,6 +168,7 @@ fn main() -> ExitCode {
             command:
                 ref command @ (args::Command::SetupCloud { .. }
                 | args::Command::CloudLink { .. }
+                | args::Command::SetupAsk
                 | args::Command::CloudStatus
                 | args::Command::CloudSync),
             actor,
@@ -184,6 +186,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             cloud(command, commands::data_of(&db))
+        }
+        Ok(args::Parsed::Run(args::Cli {
+            command: args::Command::SetupPending,
+            db,
+            ..
+        })) => {
+            // it only reads, so an agent may count
+            for id in questions::pending(commands::data_of(&db)) {
+                output::line(id);
+            }
+            ExitCode::SUCCESS
         }
         Ok(args::Parsed::Run(args::Cli {
             command: args::Command::Update,
@@ -745,6 +758,14 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
                 cloud_flow::offer(&mut setup_flow::Plain { asks }, &env, asks);
                 vec![]
             }));
+        }
+        // every pending question, for `clio update`: same rules, and it never fails it
+        args::Command::SetupAsk => {
+            let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            if asks && let Ok(env) = machine(data) {
+                questions::ask(&mut setup_flow::Plain { asks }, &env);
+            }
+            return ExitCode::SUCCESS;
         }
         args::Command::CloudLink { force } => {
             return done(cloud_flow::link(data, terminal, *force));

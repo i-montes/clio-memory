@@ -17,6 +17,14 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.16.0
+
+Lo que el setup todavía tiene que preguntar, para que una actualización no lo deje por defecto.
+
+- **`setup --pending`** lista, una por línea, las preguntas del setup que nunca se respondieron (hoy `memory.cloud`, la copia en la nube). No pregunta ni escribe nada, y responde también a un agente.
+- **`setup --ask`** las hace una vez cada una, solo en una terminal, y es de la persona (a un agente se le niega sin `CLIO_MEMORY_AS_PERSON=1`). Nunca hace fallar a quien la llama.
+- **Para quien instala clio-memory (Clio):** `clio update` cuenta con `setup --pending` y pregunta con `setup --ask`. `setup cloud --ask` sigue igual.
+
 ### v0.15.0
 
 La memoria puede guardarse también en la nube de la persona: un Worker con una base D1 en su propia cuenta de Cloudflare.

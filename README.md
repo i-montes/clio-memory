@@ -241,6 +241,8 @@ clio-memory sleep --dry-run --now   # qué haría el sueño ahora, sin cambiar n
 clio-memory sleep --report    # el informe del último sueño
 clio-memory setup temis --url URL   # que el sueño pregunte a Temis (token por la entrada estándar)
 clio-memory setup cloud       # guarda la memoria también en tu cuenta de Cloudflare
+clio-memory setup --pending   # las preguntas del setup que nunca respondiste (una por línea)
+clio-memory setup --ask       # las hace, una vez cada una y solo en una terminal (así actualiza `clio update`)
 clio-memory cloud status      # si la nube está conectada y qué falta por subir
 clio-memory doctor           # la salud de la memoria y de cada agente que encuentra
 clio-memory uninstall        # la quita de los agentes (ver «Desinstalar»)

@@ -49,42 +49,57 @@ const VAULT_SOCKET: &str = "clio/vault-gateway.sock";
 /// A vault that does not answer in this long is no vault: the sleep goes on with the file.
 const VAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+fn var(env: &dyn Fn(&str) -> Option<String>, k: &str) -> Option<String> {
+    env(k)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn file_config(data: &Path) -> Option<Config> {
+    let v =
+        serde_json::from_str::<Value>(&std::fs::read_to_string(config_path(data)).ok()?).ok()?;
+    let s = |k: &str| {
+        v.get(k)?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Some(Config {
+        url: s("url")?,
+        token: s("token")?,
+        model: s("model").unwrap_or_else(|| DEFAULT_MODEL.into()),
+    })
+}
+
+/// The environment's URL and token. The URL is checked like `setup temis` checks one (the file's
+/// was, when it was saved, and may carry `--allow-http`): a bad one is as if the variables were
+/// not set.
+fn env_pair(env: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let (url, token) = (
+        var(env, "CLIO_MEMORY_TEMIS_URL")?,
+        var(env, "CLIO_MEMORY_TEMIS_TOKEN")?,
+    );
+    Some((check_url(&url, false).ok()?, token))
+}
+
+/// Whether the person pointed at a server of their own: both variables, or a file whose URL is not
+/// `DEFAULT_URL`. Such a server wins over the local model.
+pub fn is_explicit(data: &Path, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env_pair(env).is_some() || file_config(data).is_some_and(|c| c.url != DEFAULT_URL)
+}
+
 /// The configuration, first that is there: both variables; the key from Clio's vault (for the
 /// file's URL, or `DEFAULT_URL` with no file); the file.
 pub fn load(data: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<Config> {
-    let var = |k: &str| {
-        env(k)
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-    };
-    let file = std::fs::read_to_string(config_path(data))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| {
-            let s = |k: &str| {
-                v.get(k)?
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            };
-            Some(Config {
-                url: s("url")?,
-                token: s("token")?,
-                model: s("model").unwrap_or_else(|| DEFAULT_MODEL.into()),
-            })
-        });
+    let file = file_config(data);
     let model = file
         .as_ref()
         .map_or_else(|| DEFAULT_MODEL.into(), |c| c.model.clone());
-    // The environment's URL is checked like `setup temis` checks one (the file's was, when it was
-    // saved, and may carry `--allow-http`): a bad one is as if the variables were not set.
-    if let (Some(url), Some(token)) = (var("CLIO_MEMORY_TEMIS_URL"), var("CLIO_MEMORY_TEMIS_TOKEN"))
-        && let Ok(url) = check_url(&url, false)
-    {
+    if let Some((url, token)) = env_pair(env) {
         return Some(Config { url, token, model });
     }
     let url = file.as_ref().map_or(DEFAULT_URL, |c| c.url.as_str());
-    let vault = var("XDG_RUNTIME_DIR")
+    let vault = var(env, "XDG_RUNTIME_DIR")
         .and_then(|run| from_vault(&Path::new(&run).join(VAULT_SOCKET), host_of(url)?));
     match vault {
         Some(token) => Some(Config {
@@ -135,12 +150,12 @@ fn from_vault(socket: &Path, domain: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-/// What the hosts use: the local Temis when it is installed under `home` and loads (building it
-/// reads no model), else the configuration as `load` reads it with the real environment and the
-/// real `curl`. Building it makes no call.
+/// What the hosts use: a server the person named (`is_explicit`) as today; else the local Temis
+/// when it is installed under `home` and loads (building it reads no model); else the rest of the
+/// configuration. Building it makes no call.
 pub fn from_data(data: &Path, home: &Path) -> Option<Temis> {
     #[cfg(feature = "granite")]
-    {
+    if !is_explicit(data, &|k| std::env::var(k).ok()) {
         use crate::setup::{TEMIS, model_choice::is_installed};
         if is_installed(home, &TEMIS)
             && let Ok(judge) = crate::temis_local::shared(&home.join(TEMIS.dir))
@@ -149,6 +164,11 @@ pub fn from_data(data: &Path, home: &Path) -> Option<Temis> {
         }
     }
     let _ = home;
+    from_config(data)
+}
+
+/// The configured server, with the real environment and the real `curl`; no local model.
+pub fn from_config(data: &Path) -> Option<Temis> {
     let cfg = load(data, &|k| std::env::var(k).ok())?;
     Some(Temis::new(cfg, curl_post(PathBuf::from("curl"))))
 }
@@ -363,6 +383,12 @@ impl Temis {
             local: None,
             failures: AtomicU32::new(0),
         }
+    }
+
+    /// Whether it decides on this machine, with no server.
+    #[cfg(feature = "granite")]
+    pub fn is_local(&self) -> bool {
+        self.local.is_some()
     }
 
     /// A Temis that decides with `judge`, in this process: no URL, token or `curl`. `health` and

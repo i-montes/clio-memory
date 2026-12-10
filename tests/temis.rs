@@ -470,6 +470,9 @@ fn without_the_model_the_judge_is_the_configured_one() {
     assert!(err.contains("curl"), "{err}");
 }
 
+/// A model that does not load leaves the configured judge; a server of the person's own wins even
+/// over a model that would.
+#[cfg(feature = "granite")]
 #[test]
 fn a_model_that_does_not_load_leaves_the_configured_one() {
     if rerun_clean("a_model_that_does_not_load_leaves_the_configured_one") {
@@ -478,14 +481,19 @@ fn a_model_that_does_not_load_leaves_the_configured_one() {
     let (data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     fake_model(home.path());
     assert!(from_data(data.path(), home.path()).is_none());
+    // The key's server (no variables, no vault here): the model was tried, did not load, and the
+    // file is the judge.
     let mut c = cfg();
+    c.url = DEFAULT_URL.into();
+    save(data.path(), &c).unwrap();
+    let t = from_data(data.path(), home.path()).unwrap();
+    assert!(!t.is_local());
+    // The same with a server of the person's own: not even tried.
     c.url = "http://127.0.0.1:9/temis".into();
     save(data.path(), &c).unwrap();
-    let err = from_data(data.path(), home.path())
-        .unwrap()
-        .health()
-        .unwrap_err();
-    assert!(err.contains("curl"), "{err}");
+    let t = from_data(data.path(), home.path()).unwrap();
+    assert!(!t.is_local());
+    assert!(t.health().unwrap_err().contains("curl"));
 }
 
 /// A vault on `<run>/clio/vault-gateway.sock` that reads one request and answers `reply` (or, with

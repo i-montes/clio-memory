@@ -877,9 +877,11 @@ fn sleep(
     let temis = if dry_run {
         None
     } else {
-        // No HOME (with `--model`, the sleep never needed one): no local judge there, the HTTP one.
-        let home = home().unwrap_or_else(|_| "/".into());
-        clio_memory::temis::from_data(data, &home)
+        // No HOME (the sleep with `--model` never needed one): no local judge, the configured one.
+        match home() {
+            Ok(home) => clio_memory::temis::from_data(data, &home),
+            Err(_) => clio_memory::temis::from_config(data),
+        }
     };
     let out = run_judged(
         data,

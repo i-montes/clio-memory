@@ -369,7 +369,9 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
             Err(e) => format!("FAIL demonio: {}", clean(e)),
         });
         // What is set, not whether Temis answers: `setup temis --check` calls it, `doctor` never.
-        let local = !clio_memory::setup::runtime_here().is_empty()
+        let env = |k: &str| std::env::var(k).ok();
+        let local = !clio_memory::temis::is_explicit(data_of(&cli.db), &env)
+            && !clio_memory::setup::runtime_here().is_empty()
             && machine.is_some_and(|env| {
                 clio_memory::setup::model_choice::is_installed(
                     &env.home,
@@ -379,7 +381,7 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
         line(&if local {
             format!("info temis: local ({})", clio_memory::setup::TEMIS_LABEL)
         } else {
-            match clio_memory::temis::load(data_of(&cli.db), &|k| std::env::var(k).ok()) {
+            match clio_memory::temis::load(data_of(&cli.db), &env) {
                 Some(c) => format!("info temis: configurado ({})", clean(&c.url)),
                 None => "info temis: no configurado (clio-memory setup temis --url URL)".into(),
             }

@@ -2640,6 +2640,28 @@ fn doctor_says_the_local_judge() {
         out(&o),
         err(&o)
     );
+    // A server of the person's own is what the sleep asks, so it is what `doctor` says.
+    temis_file(&m, &temis_token());
+    let o = m.temis(&["doctor"], "");
+    assert!(
+        out(&o).contains("info temis: configurado (https://h/temis)"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    // The key's server is not: the local one wins.
+    std::fs::write(
+        m.data.join("temis.json"),
+        serde_json::json!({"url": "https://api.imontes.dev/temis", "token": temis_token()})
+            .to_string(),
+    )
+    .unwrap();
+    let o = m.temis(&["doctor"], "");
+    assert!(
+        out(&o).contains("info temis: local (Temis 0.2.0)"),
+        "{}",
+        out(&o)
+    );
     assert!(!log.exists(), "doctor called Temis");
 }
 

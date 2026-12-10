@@ -14,13 +14,14 @@ use std::process::ExitCode;
 use clio_memory::setup::agents::{AgentId, Env, Found, detect, shadowing, take_away_shadow};
 use clio_memory::setup::instructions::instructions_file;
 use clio_memory::setup::model_choice::{
-    ModelChoice, default_choice, granite_available, installed_best, to_remove, up_to_date,
+    ModelChoice, default_choice, granite_available, installed_best, is_installed, to_remove,
+    up_to_date,
 };
 use clio_memory::setup::modes::{self, Mode};
 use clio_memory::setup::plan::{Selection, Step, apply, connected};
 use clio_memory::setup::{
-    GRANITE, ModelSpec, POTION, RUNTIME_DIR, curl_get_watching, install_model, install_runtime,
-    remove_obsolete, runtime_here, tar_unpack,
+    GRANITE, ModelSpec, POTION, RUNTIME_DIR, TEMIS, TEMIS_LABEL, curl_get_watching, install_model,
+    install_runtime, remove_obsolete, runtime_here, tar_unpack,
 };
 
 /// What `setup` was given on the command line (`args::Command::Setup`).
@@ -579,12 +580,6 @@ fn model_steps(
     // A better one stays; the same one is brought up to date (an older Granite has the full
     // model, not the quantized one this version installs).
     let current = rank(best) > rank(model) || (best == model && up_to_date(home, best));
-    if current && !force {
-        return vec![step(
-            "modelo",
-            Ok(format!("{} ya está instalado", model_label(best))),
-        )];
-    }
     let cell = RefCell::new(screen);
     // A download through `curl_get_watching`, its bytes on the screen. A failed one leaves its
     // partial file: `install_model` and `install_runtime` remove it.
@@ -593,19 +588,50 @@ fn model_steps(
         let tick = s.download(label, total);
         curl_get_watching(curl, url, to, &*tick)
     };
-    let label = model_label(model);
-    let dest = home.join(spec.dir);
-    let fetch = |name: &str, to: &Path| {
+    let fetch_for = |label: &str, spec: &ModelSpec, name: &str, to: &Path| {
         let url = spec
             .url(name)
             .ok_or_else(|| format!("{name} no es un archivo del modelo"))?;
         let size = spec.files.iter().find(|f| f.local == name).map(|f| f.size);
         watched(&format!("{label} · {name}"), &url, size, to)
     };
+    // Granite brings Temis, the judge, which runs on the same ONNX Runtime. Its failure is its own
+    // step: the model stays installed.
+    let judge = |steps: &mut Vec<Step>| {
+        if model != ModelChoice::Granite || runtime_here().is_empty() {
+            return;
+        }
+        let dest = home.join(TEMIS.dir);
+        // As for the model: its files being there is enough, unless `force` (`install_model`
+        // would hash 169 MB to know).
+        if is_installed(home, &TEMIS) && !force {
+            steps.push(step("juez", Ok(format!("{TEMIS_LABEL} ya está instalado"))));
+            return;
+        }
+        steps.push(step(
+            "juez",
+            install_model(&dest, &TEMIS.pairs(), &|n: &str, to: &Path| {
+                fetch_for(TEMIS_LABEL, &TEMIS, n, to)
+            })
+            .map(|_| format!("{TEMIS_LABEL} listo en {}", dest.display())),
+        ));
+    };
+    if current && !force {
+        let mut steps = vec![step(
+            "modelo",
+            Ok(format!("{} ya está instalado", model_label(best))),
+        )];
+        judge(&mut steps);
+        return steps;
+    }
+    let label = model_label(model);
+    let dest = home.join(spec.dir);
     let mut steps = vec![step(
         "modelo",
-        install_model(&dest, &spec.pairs(), &fetch)
-            .map(|_| format!("{label} listo en {}", dest.display())),
+        install_model(&dest, &spec.pairs(), &|n: &str, to: &Path| {
+            fetch_for(label, spec, n, to)
+        })
+        .map(|_| format!("{label} listo en {}", dest.display())),
     )];
     if model != ModelChoice::Granite || steps[0].outcome.is_err() {
         return steps;
@@ -633,6 +659,7 @@ fn model_steps(
         "runtime",
         installed.map(|_| format!("listo en {} (procesador)", root.display())),
     ));
+    judge(&mut steps);
     // What an older version left (the full model, CUDA's libraries): only once Granite runs.
     if ok {
         let removed = remove_obsolete(home);
@@ -1028,6 +1055,46 @@ mod tests {
         assert!(!granite.exists(), "{:?}", s.steps);
         assert!(!t.path().join("curl.log").exists());
         assert!(s.steps.iter().all(|st| st.outcome.is_ok()), "{:?}", s.steps);
+    }
+
+    // Granite brings the judge, even when Granite was there already; its failure is its own step.
+    #[test]
+    fn granite_brings_the_judge_even_when_already_installed() {
+        if runtime_here().is_empty() {
+            return;
+        }
+        let (t, env) = home();
+        granite_installed(&env);
+        let mut s = Script {
+            model: Some(ModelChoice::Granite),
+            ..Script::default()
+        };
+        ask(&mut s, &env, &failing_curl(t.path()));
+        let log = std::fs::read_to_string(t.path().join("curl.log")).expect("curl.log");
+        assert!(log.contains("decisor.int8.onnx"), "{log}");
+        let outcome = |what: &str| {
+            s.steps
+                .iter()
+                .find(|st| st.what == what)
+                .map(|st| st.outcome.is_ok())
+        };
+        assert_eq!(outcome("juez"), Some(false), "{:?}", s.steps);
+        assert_eq!(outcome("modelo"), Some(true), "{:?}", s.steps);
+    }
+
+    #[test]
+    fn the_static_model_brings_no_judge() {
+        if runtime_here().is_empty() {
+            return;
+        }
+        let (t, env) = home();
+        let mut s = Script {
+            model: Some(ModelChoice::Potion),
+            answers: vec![true],
+            ..Script::default()
+        };
+        ask(&mut s, &env, &failing_curl(t.path()));
+        assert!(s.steps.iter().all(|st| st.what != "juez"), "{:?}", s.steps);
     }
 
     // ---- the cloud's question ----

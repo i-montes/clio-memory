@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{GRANITE, ModelSpec, POTION, RUNTIME_DIR, runtime_for};
+use super::{GRANITE, ModelSpec, POTION, RUNTIME_DIR, TEMIS, runtime_for};
 
 /// The model the person picks. `None` is "no model": the memory searches by text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub fn default_choice(os: &str, arch: &str) -> ModelChoice {
 
 /// Whether every file of `spec` is in its folder under `home`: `install_model` creates the folder
 /// before it fetches anything, so a folder alone can be an install that failed or was cancelled.
-fn is_installed(home: &Path, spec: &ModelSpec) -> bool {
+pub fn is_installed(home: &Path, spec: &ModelSpec) -> bool {
     let dir = home.join(spec.dir);
     spec.files.iter().all(|f| dir.join(f.local).is_file())
 }
@@ -67,12 +67,12 @@ pub fn up_to_date(home: &Path, choice: ModelChoice) -> bool {
 
 /// The folders to delete so `choice` is the model in use, with their size in bytes: only ones that
 /// exist, and only the models' own under `~/.cache/clio-models`. Potion over Granite: Granite's
-/// folder and the runtime only it needs; none: Potion's too.
+/// folder, the runtime and the judge only it needs; none: Potion's too.
 pub fn to_remove(home: &Path, choice: ModelChoice) -> Vec<(PathBuf, u64)> {
     let dirs: &[&str] = match choice {
         ModelChoice::Granite => &[],
-        ModelChoice::Potion => &[GRANITE.dir, RUNTIME_DIR],
-        ModelChoice::None => &[GRANITE.dir, RUNTIME_DIR, POTION.dir],
+        ModelChoice::Potion => &[GRANITE.dir, RUNTIME_DIR, TEMIS.dir],
+        ModelChoice::None => &[GRANITE.dir, RUNTIME_DIR, TEMIS.dir, POTION.dir],
     };
     dirs.iter()
         .map(|d| home.join(d))

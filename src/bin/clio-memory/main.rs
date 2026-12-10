@@ -911,8 +911,8 @@ fn sleep(
 
 fn setup_model(potion: bool) -> Result<Vec<String>, String> {
     use clio_memory::setup::{
-        GRANITE, POTION, RUNTIME_DIR, curl_fetch, curl_get, install_model, install_runtime,
-        remove_obsolete, runtime_here, tar_unpack,
+        GRANITE, POTION, RUNTIME_DIR, TEMIS, TEMIS_LABEL, curl_fetch, curl_get, install_model,
+        install_runtime, remove_obsolete, runtime_here, tar_unpack,
     };
     let spec = if potion { &POTION } else { &GRANITE };
     let home = home()?;
@@ -934,6 +934,13 @@ fn setup_model(potion: bool) -> Result<Vec<String>, String> {
                 &tar_unpack,
             )?);
             said.push(format!("runtime listo en {} (procesador)", root.display()));
+            let judge = home.join(TEMIS.dir);
+            said.extend(install_model(
+                &judge,
+                &TEMIS.pairs(),
+                &curl_fetch(&curl, &TEMIS),
+            )?);
+            said.push(format!("{TEMIS_LABEL} listo en {}", judge.display()));
             said.extend(remove_obsolete(&home));
         }
     }

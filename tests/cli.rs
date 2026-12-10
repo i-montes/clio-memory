@@ -1609,6 +1609,12 @@ fn setup_default_model_downloads_nothing_when_a_good_one_is_installed() {
     for f in clio_memory::setup::GRANITE.files {
         std::fs::write(granite.join(f.local), "pesos").unwrap();
     }
+    // Granite brings the judge too: with it there as well, nothing is downloaded.
+    let temis = m.home.join(clio_memory::setup::TEMIS.dir);
+    std::fs::create_dir_all(&temis).unwrap();
+    for f in clio_memory::setup::TEMIS.files {
+        std::fs::write(temis.join(f.local), "pesos").unwrap();
+    }
     let o = setup_on(&m, None, &["setup", "--yes"]);
     let text = out(&o);
     assert_eq!(code(&o), 0, "{text}{}", err(&o));

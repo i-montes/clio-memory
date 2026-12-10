@@ -151,6 +151,36 @@ pub const POTION: ModelSpec = ModelSpec {
     ],
 };
 
+/// The label people see for Temis, the judge model.
+pub const TEMIS_LABEL: &str = "Temis 0.2.0";
+
+/// Temis, the judge model that Clio runs on this ONNX Runtime; Granite's setup brings it.
+pub const TEMIS: ModelSpec = ModelSpec {
+    repo: "imontes/temis",
+    rev: "23fd289bc372ca24d676257194d1924013a2809a",
+    dir: ".cache/clio-models/temis-0.2.0",
+    files: &[
+        ModelFile {
+            remote: "decisor.int8.onnx",
+            local: "decisor.int8.onnx",
+            sha256: "8fc29cb129100f8fc6e7e43a4998bbdb84dc45e961ff728f8be65ad7ba32dfe1",
+            size: 168701606,
+        },
+        ModelFile {
+            remote: "tokenizer.json",
+            local: "tokenizer.json",
+            sha256: "86c1dfbab59efebe083ddf7dfcec3c869f8315f3e6102c3bb7335f65fca7356f",
+            size: 6831096,
+        },
+        ModelFile {
+            remote: "config.json",
+            local: "config.json",
+            sha256: "86f89f1587082dd34cb8bef92e4b1477a58cbb284fc6dabe389ad5083d7486cb",
+            size: 3206,
+        },
+    ],
+};
+
 /// One run of `setup claude-code`.
 pub struct ClaudeCode<'a> {
     pub home: PathBuf,

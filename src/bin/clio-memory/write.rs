@@ -58,7 +58,10 @@ pub fn persons_only(
         // it keeps a credential and points the sleep at a server that gets memory text
         Command::SetupTemis { .. } => true,
         // the cloud keeps the whole memory, and its token reads and writes it
-        Command::SetupCloud { .. } | Command::CloudLink { .. } | Command::CloudStatus => true,
+        Command::SetupCloud { .. }
+        | Command::SetupAsk
+        | Command::CloudLink { .. }
+        | Command::CloudStatus => true,
         _ => false,
     };
     if persons && !as_person && caller().agent != "cli" {

@@ -609,6 +609,7 @@ fn the_persons_orders_refuse_an_agent() {
         &["setup", "cloud", "--check"],
         &["setup", "cloud", "--remove"],
         &["setup", "cloud", "--ask"],
+        &["setup", "--ask"],
         &[
             "setup",
             "cloud",
@@ -772,6 +773,19 @@ fn setup_pending_lists_the_cloud_until_it_is_answered() {
     clio_memory::cloud::decline(&m.data).unwrap();
     let o = m.run(&["setup", "--pending"]);
     assert_eq!((code(&o), o.stdout.is_empty()), (0, true), "{}", said(&o));
+}
+
+#[test]
+fn setup_ask_without_a_terminal_asks_and_writes_nothing() {
+    let m = machine();
+    fake_wrangler(&m.bin, WranglerOpts::default());
+    let o = m.run(&["setup", "--ask"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(!said(&o).contains("Cloudflare"), "{}", said(&o));
+    assert!(!m.data.join("cloud.json").exists());
+    assert!(m.wrangler().is_empty() && cloud_calls(&m.bin).is_empty());
+    let o = m.run(&["setup", "--ask", "--pending"]);
+    assert_eq!(code(&o), 2, "{}", said(&o));
 }
 
 /// This machine's name as `setup cloud` offers it for the device.

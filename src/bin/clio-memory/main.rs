@@ -168,6 +168,7 @@ fn main() -> ExitCode {
             command:
                 ref command @ (args::Command::SetupCloud { .. }
                 | args::Command::CloudLink { .. }
+                | args::Command::SetupAsk
                 | args::Command::CloudStatus
                 | args::Command::CloudSync),
             actor,
@@ -757,6 +758,14 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
                 cloud_flow::offer(&mut setup_flow::Plain { asks }, &env, asks);
                 vec![]
             }));
+        }
+        // every pending question, for `clio update`: same rules, and it never fails it
+        args::Command::SetupAsk => {
+            let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            if asks && let Ok(env) = machine(data) {
+                questions::ask(&mut setup_flow::Plain { asks }, &env);
+            }
+            return ExitCode::SUCCESS;
         }
         args::Command::CloudLink { force } => {
             return done(cloud_flow::link(data, terminal, *force));

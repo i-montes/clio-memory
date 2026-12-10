@@ -12,7 +12,6 @@ pub struct Question {
     pub id: &'static str,
     /// Never answered. State that cannot be read is not pending: nothing is asked over it.
     pub pending: fn(&Path) -> bool,
-    #[allow(dead_code)] // read by `setup --ask`, the next commit
     pub ask: fn(&mut dyn setup_flow::Screen, &Env),
 }
 
@@ -29,4 +28,11 @@ pub fn pending(data: &Path) -> Vec<&'static str> {
         .filter(|q| (q.pending)(data))
         .map(|q| q.id)
         .collect()
+}
+
+/// Each pending question's `ask`, in order and once each; the caller checked there is a terminal.
+pub fn ask(screen: &mut dyn setup_flow::Screen, env: &Env) {
+    for q in QUESTIONS.iter().filter(|q| (q.pending)(&env.data)) {
+        (q.ask)(screen, env);
+    }
 }

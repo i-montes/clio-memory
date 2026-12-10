@@ -18,6 +18,9 @@ const MAX_SOCKET_PATH: usize = 100;
 pub const NO_DAEMON: &str = "no hay demonio";
 /// How an error of [`request`] starts when the request is too long for any daemon.
 pub const TOO_LONG: &str = "la petición es demasiado larga";
+/// How an error of [`decide`] starts when the daemon has no Temis (not installed, not loading, or
+/// a build without `granite`).
+pub const NO_JUDGE: &str = "el demonio no tiene el juez";
 /// How long a daemon may take to answer: one that hangs must not leave its client waiting.
 const ANSWER_TIMEOUT: u64 = 120;
 
@@ -179,6 +182,18 @@ fn ask(sock: &Path, line: &str) -> std::io::Result<Value> {
         return Err(ErrorKind::UnexpectedEof.into());
     }
     serde_json::from_str(&answer).map_err(std::io::Error::other)
+}
+
+/// Temis' answer to `body` (the remote API's request body), from the daemon of `data`. An error
+/// starts with [`NO_DAEMON`] or [`NO_JUDGE`], or is the daemon's own words.
+pub fn decide(data: &Path, launch: Option<&Launch>, body: &Value) -> Result<Value, String> {
+    let answer = request(data, launch, &json!({"op": "decide", "body": body}))?;
+    let why = answer["text"].as_str().unwrap_or("sin motivo");
+    match answer.get("answer") {
+        Some(a) if answer["ok"] == true => Ok(a.clone()),
+        _ if answer["error"] == "no-judge" => Err(format!("{NO_JUDGE}: {why}")),
+        _ => Err(why.to_owned()),
+    }
 }
 
 /// Starts the daemon detached: `sh` backgrounds it and leaves, so init adopts it (no zombie under

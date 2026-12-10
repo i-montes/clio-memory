@@ -874,9 +874,13 @@ fn sleep(
     let clock: std::sync::Arc<dyn clio_memory::Clock> =
         std::sync::Arc::new(clio_memory::SystemClock);
     // A dry run never asks Temis, so it does not even build it.
-    let temis = (!dry_run)
-        .then(|| clio_memory::temis::from_data(data))
-        .flatten();
+    let temis = if dry_run {
+        None
+    } else {
+        // No HOME (with `--model`, the sleep never needed one): no local judge there, the HTTP one.
+        let home = home().unwrap_or_else(|_| "/".into());
+        clio_memory::temis::from_data(data, &home)
+    };
     let out = run_judged(
         data,
         &model,

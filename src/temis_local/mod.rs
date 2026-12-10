@@ -67,8 +67,11 @@ impl LocalTemis {
                 dir.display()
             )));
         }
-        let config: Value = serde_json::from_slice(&std::fs::read(dir.join("config.json"))?)
-            .map_err(|e| judge(format!("config.json: {e}")))?;
+        let config: Value = serde_json::from_slice(
+            &std::fs::read(dir.join("config.json"))
+                .map_err(|e| judge(format!("config.json: {e}")))?,
+        )
+        .map_err(|e| judge(format!("config.json: {e}")))?;
         let text = |k: &str| {
             config[k]
                 .as_str()

@@ -420,34 +420,72 @@ fn a_curl_that_fails_says_so_without_the_token() {
     assert!(!err.contains(&token()), "{err}");
 }
 
-#[test]
-fn from_data_reads_the_file_and_makes_no_call() {
-    // `from_data` reads the real environment: with the variables set in this shell, the test runs
-    // again in a child without them.
-    // `XDG_RUNTIME_DIR` too: Clio's real vault may be running and hold the key.
+/// Runs the test `name` again in a child without the variables `from_data` reads from the real
+/// environment (the URL and the token, and `XDG_RUNTIME_DIR`: Clio's real vault may be running and
+/// hold the key); true when it did, and the caller returns.
+fn rerun_clean(name: &str) -> bool {
     let vars = [
         "CLIO_MEMORY_TEMIS_URL",
         "CLIO_MEMORY_TEMIS_TOKEN",
         "XDG_RUNTIME_DIR",
     ];
-    if vars.iter().any(|v| std::env::var_os(v).is_some()) {
-        let o = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "from_data_reads_the_file_and_makes_no_call"])
-            .env_remove(vars[0])
-            .env_remove(vars[1])
-            .env_remove(vars[2])
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&o.stdout);
-        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+    if !vars.iter().any(|v| std::env::var_os(v).is_some()) {
+        return false;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", name]);
+    for v in vars {
+        child.env_remove(v);
+    }
+    let o = child.output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && said.contains("1 passed"), "{said}");
+    true
+}
+
+/// The three files of Temis, fake: the model is 10 bytes.
+fn fake_model(home: &Path) {
+    let dir = home.join(".cache/clio-models/temis-0.2.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
+        std::fs::write(dir.join(f), "0123456789").unwrap();
+    }
+}
+
+#[test]
+fn without_the_model_the_judge_is_the_configured_one() {
+    if rerun_clean("without_the_model_the_judge_is_the_configured_one") {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let (data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     // No file (and no variables): no Temis.
-    assert!(from_data(dir.path()).is_none());
-    save(dir.path(), &cfg()).unwrap();
-    // Building it calls nothing: the `curl` here would be the real one.
-    assert!(from_data(dir.path()).is_some());
+    assert!(from_data(data.path(), home.path()).is_none());
+    // Port 9 refuses: the HTTP judge was built (the local one has no server to ask), and building
+    // it called nothing.
+    let mut c = cfg();
+    c.url = "http://127.0.0.1:9/temis".into();
+    save(data.path(), &c).unwrap();
+    let t = from_data(data.path(), home.path()).unwrap();
+    let err = t.health().unwrap_err();
+    assert!(err.contains("curl"), "{err}");
+}
+
+#[test]
+fn a_model_that_does_not_load_leaves_the_configured_one() {
+    if rerun_clean("a_model_that_does_not_load_leaves_the_configured_one") {
+        return;
+    }
+    let (data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fake_model(home.path());
+    assert!(from_data(data.path(), home.path()).is_none());
+    let mut c = cfg();
+    c.url = "http://127.0.0.1:9/temis".into();
+    save(data.path(), &c).unwrap();
+    let err = from_data(data.path(), home.path())
+        .unwrap()
+        .health()
+        .unwrap_err();
+    assert!(err.contains("curl"), "{err}");
 }
 
 /// A vault on `<run>/clio/vault-gateway.sock` that reads one request and answers `reply` (or, with

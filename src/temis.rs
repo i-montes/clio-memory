@@ -135,9 +135,20 @@ fn from_vault(socket: &Path, domain: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-/// What the hosts use: the configuration as `load` reads it with the real environment, and the
+/// What the hosts use: the local Temis when it is installed under `home` and loads (building it
+/// reads no model), else the configuration as `load` reads it with the real environment and the
 /// real `curl`. Building it makes no call.
-pub fn from_data(data: &Path) -> Option<Temis> {
+pub fn from_data(data: &Path, home: &Path) -> Option<Temis> {
+    #[cfg(feature = "granite")]
+    {
+        use crate::setup::{TEMIS, model_choice::is_installed};
+        if is_installed(home, &TEMIS)
+            && let Ok(judge) = crate::temis_local::shared(&home.join(TEMIS.dir))
+        {
+            return Some(Temis::local(judge));
+        }
+    }
+    let _ = home;
     let cfg = load(data, &|k| std::env::var(k).ok())?;
     Some(Temis::new(cfg, curl_post(PathBuf::from("curl"))))
 }
@@ -336,6 +347,9 @@ pub(crate) fn run_curl(curl: &Path, config: &str, token: &str) -> Result<(u16, S
 pub struct Temis {
     cfg: Config,
     post: Box<Post>,
+    /// The model on this machine: it answers in place of `post`.
+    #[cfg(feature = "granite")]
+    local: Option<std::sync::Arc<crate::temis_local::LocalTemis>>,
     /// Failures in a row; a success sets it back to 0.
     failures: AtomicU32,
 }
@@ -345,7 +359,25 @@ impl Temis {
         Temis {
             cfg,
             post,
+            #[cfg(feature = "granite")]
+            local: None,
             failures: AtomicU32::new(0),
+        }
+    }
+
+    /// A Temis that decides with `judge`, in this process: no URL, token or `curl`. `health` and
+    /// `model` have no server to ask.
+    #[cfg(feature = "granite")]
+    pub fn local(judge: std::sync::Arc<crate::temis_local::LocalTemis>) -> Self {
+        let cfg = Config {
+            url: String::new(),
+            token: String::new(),
+            model: DEFAULT_MODEL.into(),
+        };
+        let post: Box<Post> = Box::new(|_, _, _| Err("Temis local no tiene servidor".into()));
+        Temis {
+            local: Some(judge),
+            ..Temis::new(cfg, post)
         }
     }
 
@@ -364,11 +396,21 @@ impl Temis {
     /// One call to `/v1/decide`: the `answers` object. Does not touch the failure count.
     fn call(&self, state: &Value, questions: &Value) -> Result<Value, String> {
         let body = json!({"model": self.cfg.model, "state": state, "questions": questions});
-        let (code, text) = (self.post)(&self.cfg, "/v1/decide", Some(&body.to_string()))?;
-        let parsed: Option<Value> = serde_json::from_str(&text).ok();
-        if code != 200 {
-            return Err(refusal(code, parsed.as_ref()));
-        }
+        #[cfg(feature = "granite")]
+        let local = self.local.as_ref().map(|j| j.decide(&body));
+        #[cfg(not(feature = "granite"))]
+        let local: Option<crate::Result<Value>> = None;
+        let parsed: Option<Value> = match local {
+            Some(r) => Some(r.map_err(|e| e.to_string())?),
+            None => {
+                let (code, text) = (self.post)(&self.cfg, "/v1/decide", Some(&body.to_string()))?;
+                let parsed: Option<Value> = serde_json::from_str(&text).ok();
+                if code != 200 {
+                    return Err(refusal(code, parsed.as_ref()));
+                }
+                parsed
+            }
+        };
         parsed
             .and_then(|mut v| v.get_mut("answers").map(Value::take))
             .filter(Value::is_object)

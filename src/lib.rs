@@ -45,6 +45,8 @@ pub mod mcp;
 pub mod setup;
 pub mod sleep;
 pub mod temis;
+#[cfg(feature = "granite")]
+pub mod temis_local;
 pub mod tools;
 
 pub use clock::{Clock, FixedClock, SystemClock};

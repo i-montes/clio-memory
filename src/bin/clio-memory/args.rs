@@ -55,7 +55,7 @@ agents:
                               input (never an argument), only https is accepted (http only to
                               this machine, or anywhere with --allow-http), and nothing is kept
                               before Temis answered with it
-  setup --pending            the setup's questions never answered, one id per line (today
+  setup --pending             the setup's questions never answered, one id per line (today
                               memory.cloud); asks and writes nothing
   setup --ask                 asks them, once each and only in a terminal (a person only), as
                               `clio update` does

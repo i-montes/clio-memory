@@ -62,6 +62,9 @@ pub enum Error {
     NoEmbedder,
     #[error("embedder failed: {0}")]
     Embedding(String),
+    /// Temis on this machine: the request, the model or the run failed (Clio takes it as no answer).
+    #[error("judge failed: {0}")]
+    Judge(String),
     #[error("import rejected: {0}")]
     BadImport(String),
     #[error(transparent)]

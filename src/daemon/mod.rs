@@ -7,7 +7,9 @@ mod client;
 pub mod proto;
 mod server;
 
-pub use client::{Launch, NO_DAEMON, RemoteEmbedder, TOO_LONG, request, socket_path};
+pub use client::{
+    Launch, NO_DAEMON, NO_JUDGE, RemoteEmbedder, TOO_LONG, decide, request, socket_path,
+};
 pub use server::serve;
 
 use std::collections::HashMap;
@@ -149,6 +151,7 @@ impl Daemon {
         let answer = match req["op"].as_str().unwrap_or_default() {
             "call" => self.call(&req),
             "embed" => self.embed(&req),
+            "decide" => self.decide(&req["body"]),
             "model" => match self.embedder() {
                 Ok(e) => json!({"ok": true, "model": e.model_id(), "dim": e.dim()}),
                 Err(no) => no,
@@ -232,6 +235,31 @@ impl Daemon {
                 json!({"ok": false, "text": format!("no se pudieron calcular los vectores: {why}")})
             }
         }
+    }
+
+    /// Temis' answer to `body`, from this home's Temis: the process' one model (`shared`), which
+    /// keeps only a load that worked, so a Temis installed later is picked up.
+    fn decide(&self, body: &Value) -> Value {
+        if !body.is_object() {
+            return bad("decide: body debe ser un objeto").0;
+        }
+        #[cfg(feature = "granite")]
+        {
+            use crate::setup::{TEMIS, model_choice::is_installed};
+            // `shared` keeps the first folder that loaded: it must be this home's.
+            if !is_installed(&self.home, &TEMIS) {
+                return refused("no-judge", "Temis no está instalado");
+            }
+            match crate::temis_local::shared(&self.home.join(TEMIS.dir)) {
+                Err(why) => refused("no-judge", &format!("Temis no se pudo cargar: {why}")),
+                Ok(t) => match t.decide(body) {
+                    Ok(answer) => json!({"ok": true, "answer": answer}),
+                    Err(why) => refused("judge", &why.to_string()),
+                },
+            }
+        }
+        #[cfg(not(feature = "granite"))]
+        refused("no-judge", "este programa se compiló sin granite")
     }
 
     fn embedder(&self) -> Result<Arc<dyn crate::Embedder>, Value> {

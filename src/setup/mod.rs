@@ -151,6 +151,36 @@ pub const POTION: ModelSpec = ModelSpec {
     ],
 };
 
+/// The label people see for Temis, the judge model.
+pub const TEMIS_LABEL: &str = "Temis 0.2.0";
+
+/// Temis, the judge model that Clio runs on this ONNX Runtime; Granite's setup brings it.
+pub const TEMIS: ModelSpec = ModelSpec {
+    repo: "imontes/temis",
+    rev: "23fd289bc372ca24d676257194d1924013a2809a",
+    dir: ".cache/clio-models/temis-0.2.0",
+    files: &[
+        ModelFile {
+            remote: "decisor.int8.onnx",
+            local: "decisor.int8.onnx",
+            sha256: "8fc29cb129100f8fc6e7e43a4998bbdb84dc45e961ff728f8be65ad7ba32dfe1",
+            size: 168701606,
+        },
+        ModelFile {
+            remote: "tokenizer.json",
+            local: "tokenizer.json",
+            sha256: "86c1dfbab59efebe083ddf7dfcec3c869f8315f3e6102c3bb7335f65fca7356f",
+            size: 6831096,
+        },
+        ModelFile {
+            remote: "config.json",
+            local: "config.json",
+            sha256: "86f89f1587082dd34cb8bef92e4b1477a58cbb284fc6dabe389ad5083d7486cb",
+            size: 3206,
+        },
+    ],
+};
+
 /// One run of `setup claude-code`.
 pub struct ClaudeCode<'a> {
     pub home: PathBuf,
@@ -512,14 +542,27 @@ fn write_whole(path: &Path, text: &str, mode: Option<std::fs::Permissions>) -> R
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Streamed: a model's hundreds of MB are never all in memory at once.
 fn sha256_of(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(
-        Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+    loop {
+        match file.read(&mut buf).ok()? {
+            0 => break,
+            n => hasher.update(&buf[..n]),
+        }
+    }
+    Some(hex(&hasher.finalize()))
+}
+
+/// The sha256 of `bytes`, as `ModelFile::sha256` spells it.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Installs `files` (name, sha256) in `dest`: a file already good is kept; any other is fetched
@@ -610,6 +653,16 @@ pub fn runtime_for(os: &str, arch: &str) -> Vec<&'static Archive> {
         ("macos", "aarch64") => vec![&ORT_MACOS_ARM64],
         _ => Vec::new(),
     }
+}
+
+/// The runtime's library as `setup model` leaves it under `home`: what Granite and Temis load.
+pub fn runtime_library(home: &Path) -> PathBuf {
+    let lib = format!(
+        "{}onnxruntime{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    home.join(RUNTIME_DIR).join("ort/lib").join(lib)
 }
 
 /// What this machine needs.

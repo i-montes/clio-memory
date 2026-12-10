@@ -27,7 +27,7 @@ use clio_memory::setup::agents::{AgentId, Found};
 use clio_memory::setup::model_choice::ModelChoice;
 use clio_memory::setup::modes::Mode;
 use clio_memory::setup::plan::Step;
-use clio_memory::setup::{GRANITE, ModelSpec, POTION};
+use clio_memory::setup::{GRANITE, ModelSpec, POTION, TEMIS, TEMIS_LABEL};
 use console::{Style, measure_text_width};
 
 use crate::output::clean;
@@ -411,12 +411,13 @@ fn size(spec: &ModelSpec) -> String {
     }
 }
 
-/// Granite's hint: its size is the model alone, and what it runs on (ONNX Runtime) is downloaded
-/// on top.
+/// Granite's hint: its size is the model alone, and what it runs on (ONNX Runtime) and the judge
+/// (Temis) are downloaded on top.
 fn granite_hint() -> String {
     format!(
-        "{} el modelo, más ONNX Runtime · recomendado",
-        size(&GRANITE)
+        "{} el modelo, más ONNX Runtime y el juez {TEMIS_LABEL} ({}) · recomendado",
+        size(&GRANITE),
+        size(&TEMIS)
     )
 }
 
@@ -755,6 +756,8 @@ mod tests {
         assert_eq!(size(&GRANITE), "347 MB");
         // 271 + 18 616 131 + 512 361 560 bytes.
         assert_eq!(size(&POTION), "531 MB");
+        // 168 701 606 + 6 831 096 + 3 206 bytes.
+        assert_eq!(size(&TEMIS), "176 MB");
         assert_eq!(mb(271), "271 B");
         assert_eq!(mb(18_616), "18,6 KB");
         assert_eq!(mb(512_361_560), "512,4 MB");
@@ -765,7 +768,10 @@ mod tests {
     fn granite_says_what_comes_on_top() {
         let hint = granite_hint();
         assert!(hint.starts_with("347 MB el modelo"), "{hint}");
-        assert!(hint.contains("ONNX Runtime"), "{hint}");
+        assert!(
+            hint.contains("ONNX Runtime y el juez Temis 0.2.0 (176 MB)"),
+            "{hint}"
+        );
         assert!(!hint.contains("CUDA"), "{hint}");
         assert!(hint.ends_with("recomendado"), "{hint}");
     }

@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use clio_memory::Embedder;
 use clio_memory::daemon::proto::MAX_LINE;
-use clio_memory::daemon::{Launch, NO_DAEMON, RemoteEmbedder, TOO_LONG, request, socket_path};
+use clio_memory::daemon::{
+    Launch, NO_DAEMON, RemoteEmbedder, TOO_LONG, decide, request, socket_path,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -846,4 +848,25 @@ fn a_write_during_a_pass_goes_up_after_it() {
         common::fakes::cloud_calls(&bin)
     );
     assert!(!common::fakes::posted_ops(&bin)[0].contains("cargo build"));
+}
+
+#[test]
+fn decide_without_a_daemon_is_no_daemon() {
+    let f = folder("30");
+    let body = json!({"state": "x", "questions": []});
+    let why = decide(&f.data, None, &body).unwrap_err();
+    assert!(why.starts_with(NO_DAEMON), "{why}");
+    assert!(!f.data.join("daemon.sock").exists(), "a daemon started");
+}
+
+// A daemon older than this binary answers `stale` and leaves: with no launch, there is no daemon
+// to ask (Clio then takes the judge from elsewhere).
+#[test]
+fn decide_from_a_stale_daemon_is_no_daemon() {
+    let f = folder("30");
+    let stale = json!({"ok": false, "error": "stale", "text": "este demonio es más viejo: sale"});
+    let daemon = fake_daemon(&f, vec![stale]);
+    let why = decide(&f.data, None, &json!({"state": "x", "questions": []})).unwrap_err();
+    daemon.join().unwrap();
+    assert!(why.starts_with(NO_DAEMON), "{why}");
 }

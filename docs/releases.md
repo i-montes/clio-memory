@@ -17,6 +17,19 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.17.0
+
+El sueño decide con Temis en esta máquina, sin servidor.
+
+- **El juez local.** `setup` y `setup model` con Granite instalan también Temis 0.2.0 (176 MB, `imontes/temis` en Hugging Face, fijado por revisión y sha256) en `~/.cache/clio-models/temis-0.2.0`, una vez instalado el ONNX Runtime. Se borra, junto con Granite y el ONNX Runtime, si en la pantalla de `setup` se elige potion o ninguno y se confirma el borrado, o con `uninstall --models`. Si falla la descarga, `setup` (y `update`) y `setup model` lo avisan con un «Ojo» y siguen sin cambiar su código de salida; el próximo lo intenta otra vez. Lo que corre es lo que se comprobó: `config.json` y `tokenizer.json` se comprueban (sha256) al cargarlo, y el modelo cada vez que se lee, en la primera pregunta y otra vez cuando vuelve tras salir de la memoria. Un archivo dañado o cambiado se rechaza: el de configuración o el tokenizador al cargar, el modelo en esa pregunta, que falla.
+- **El sueño lo usa solo.** Con el juez instalado y sin un servidor propio, el sueño pregunta en su propio proceso (con ONNX Runtime, en el procesador; unos 90 ms por pregunta, unos 315 MB cargado con preguntas cortas y hasta unos 900 MB con contextos largos, sale de la memoria a los 5 minutos sin uso) y nada sale de la máquina. Un servidor propio manda sobre el local: con `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN`, o con un `temis.json` cuya URL no es la de siempre (`https://api.imontes.dev/temis`), el sueño sigue usándolo como antes. Sin el juez, usa el servidor configurado con `setup temis`. El tope de 10 s y el `curl` con el token valen solo para un Temis remoto.
+- **El demonio.** Nueva operación `decide`: una sola copia de Temis para todos sus clientes (para los clientes del demonio; Clio todavía no la llama en esta versión); sale de la memoria a los 5 minutos sin uso. Sin el juez instalado, o con `config.json` o `tokenizer.json` dañados, responde `no-judge`; con el modelo dañado, la pregunta falla (`judge`).
+- **`doctor`** dice `info temis: local (Temis 0.2.0)` cuando el juez y el ONNX Runtime que instala `setup` están en disco y no hay un servidor propio, sin cargarlo; con servidor propio dice `configurado (URL)` como antes.
+- **El mismo juez que el de Python.** El código de Temis (`temis_local`) se pasó a Rust: las preguntas, el texto que juzga, los tokens, el modelo int8 y la calibración. Una prueba lo compara con las respuestas que da el `Decider` de Python sobre los mismos casos (`tests/fixtures/temis_goldens.json`, hechos con `bench/temis/goldens.py`): los mismos tokens, los mismos logits y las mismas respuestas redondeadas a dos decimales.
+- **Programas anfitriones (Clio):** `clio_memory::temis::from_data(&datos, &home)` toma ahora también la carpeta `home` (donde busca el juez); `sleep::run_judged` sigue igual. Para el host también: `setup::TEMIS` (el modelo y sus sumas), `temis_local::{LocalTemis, shared}`, y `daemon::decide` con `NO_JUDGE` cuando el demonio no tiene juez y `NO_DAEMON` cuando no hay demonio o, sin lanzarlo, responde uno más viejo (`stale`). `Temis::is_local` existe también sin `granite` (siempre falso).
+
+Después de etiquetar: `clio-memory update` y `clio-memory doctor` debe decir `info temis: local (Temis 0.2.0)`. Si lo configurado era la llave del baúl o un `temis.json` con la URL de siempre, el sueño pasa al juez local mientras esté instalado; un servidor propio sigue mandando.
+
 ### v0.16.0
 
 Lo que el setup todavía tiene que preguntar, para que una actualización no lo deje por defecto.

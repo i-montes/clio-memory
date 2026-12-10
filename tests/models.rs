@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use clio_memory::agent::{Draft, EmbedModel, Memory, Place};
-use clio_memory::setup::{GRANITE, POTION};
+use clio_memory::setup::{GRANITE, POTION, TEMIS};
 use clio_memory::{Engine, MemoryType, OpenMode, SystemClock};
 use common::HashEmbedder;
 
@@ -110,4 +110,20 @@ fn granite_is_pinned_by_revision_and_hash() {
         "https://huggingface.co/ibm-granite/granite-embedding-311m-multilingual-r2/resolve/44399559930365213510b1ee2eb15ded83374f0e/onnx/model_quint8_avx2.onnx"
     );
     assert_eq!(POTION.files.len(), 3);
+}
+
+#[test]
+fn temis_is_pinned_by_revision_and_hash() {
+    assert_eq!(TEMIS.repo, "imontes/temis");
+    assert_eq!(TEMIS.rev, "23fd289bc372ca24d676257194d1924013a2809a");
+    let names: Vec<_> = TEMIS.files.iter().map(|f| f.local).collect();
+    assert_eq!(
+        names,
+        ["decisor.int8.onnx", "tokenizer.json", "config.json"]
+    );
+    assert_eq!(
+        TEMIS.url("config.json").unwrap(),
+        "https://huggingface.co/imontes/temis/resolve/23fd289bc372ca24d676257194d1924013a2809a/config.json"
+    );
+    assert_eq!(TEMIS.files.iter().map(|f| f.size).sum::<u64>(), 175535908);
 }

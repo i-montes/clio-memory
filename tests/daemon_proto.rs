@@ -671,3 +671,85 @@ fn a_request_that_panics_gets_an_error_and_the_daemon_goes_on() {
     let (s, _) = ask(&d, t.path(), &op("status"));
     assert_eq!(s["ok"], true, "{s}");
 }
+
+fn decide(body: Value) -> Value {
+    let mut req = op("decide");
+    req["body"] = body;
+    req
+}
+
+fn a_body() -> Value {
+    json!({"state": "una memoria", "questions": {"q": {"type": "noul", "instructions": "¿Se guarda?"}}})
+}
+
+#[test]
+fn decide_without_the_judge_says_no_judge() {
+    let t = tempfile::tempdir().unwrap();
+    let d = daemon(t.path());
+    let (a, after) = ask(&d, t.path(), &decide(a_body()));
+    assert_eq!(a["ok"], false, "{a}");
+    assert_eq!(a["error"], "no-judge", "{a}");
+    assert!(a["text"].is_string(), "{a}");
+    assert!(matches!(after, After::Continue));
+}
+
+#[test]
+fn decide_needs_a_body() {
+    let t = tempfile::tempdir().unwrap();
+    let d = daemon(t.path());
+    let (a, _) = ask(&d, t.path(), &decide(json!(3)));
+    assert_eq!(a["error"], "bad-request", "{a}");
+}
+
+/// Gated past its first part: `$CLIO_MEMORY_TEMIS_DIR` with the three files (else "skipped"). One
+/// test, in this order: `temis_local::shared` keeps the first load that worked, for the process.
+#[cfg(feature = "granite")]
+#[test]
+fn decide_answers_as_local_temis() {
+    use clio_memory::temis_local::LocalTemis;
+    // A config or tokenizer that is not Temis' (corrupt, swapped): no judge, as without the files.
+    let t = tempfile::tempdir().unwrap();
+    let d = daemon(t.path());
+    let dir = t.path().join("home/.cache/clio-models/temis-0.2.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut onnx = vec![0x08u8];
+    onnx.resize(1 << 20, 0);
+    std::fs::write(dir.join("decisor.int8.onnx"), onnx).unwrap();
+    for f in ["config.json", "tokenizer.json"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    let (a, _) = ask(&d, t.path(), &decide(a_body()));
+    assert_eq!(a["error"], "no-judge", "{a}");
+    assert!(a["text"].as_str().unwrap().contains("sha256"), "{a}");
+
+    let m = std::env::var_os("CLIO_MEMORY_TEMIS_DIR").map(std::path::PathBuf::from);
+    let Some(m) = m.filter(|m| {
+        ["config.json", "tokenizer.json", "decisor.int8.onnx"]
+            .iter()
+            .all(|f| m.join(f).is_file())
+    }) else {
+        eprintln!("skipped: CLIO_MEMORY_TEMIS_DIR does not hold the model");
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    let d = daemon(t.path());
+    let models = t.path().join("home/.cache/clio-models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::os::unix::fs::symlink(&m, models.join("temis-0.2.0")).unwrap();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/temis_goldens.json"
+    );
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let case = f["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c.get("response").is_some())
+        .unwrap();
+    let body = &case["body"];
+    let (a, _) = ask(&d, t.path(), &decide(body.clone()));
+    assert_eq!(a["ok"], true, "{a}");
+    let want = LocalTemis::load(&m).unwrap().decide(body).unwrap();
+    assert_eq!(a["answer"], want);
+}

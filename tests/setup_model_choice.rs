@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clio_memory::setup::model_choice::{
     ModelChoice, default_choice, granite_available, installed_best, to_remove, up_to_date,
 };
-use clio_memory::setup::{GRANITE, POTION, RUNTIME_DIR, curl_get_watching};
+use clio_memory::setup::{GRANITE, POTION, RUNTIME_DIR, TEMIS, curl_get_watching};
 
 /// Fake files for `dir` under `home`: each one `bytes` long.
 fn put(home: &Path, dir: &str, files: &[&str], bytes: usize) {
@@ -85,15 +85,21 @@ fn choosing_potion_over_granite_lists_granite_and_runtime() {
     let t = tempfile::tempdir().unwrap();
     put_granite(t.path());
     put(t.path(), RUNTIME_DIR, &["lib.so"], 100);
+    put(t.path(), TEMIS.dir, &["decisor.int8.onnx"], 30);
     put_potion(t.path());
     let got = to_remove(t.path(), ModelChoice::Potion);
     let paths: Vec<&PathBuf> = got.iter().map(|(p, _)| p).collect();
     assert_eq!(
         paths,
-        [&t.path().join(GRANITE.dir), &t.path().join(RUNTIME_DIR)]
+        [
+            &t.path().join(GRANITE.dir),
+            &t.path().join(RUNTIME_DIR),
+            &t.path().join(TEMIS.dir)
+        ]
     );
     assert_eq!(got[0].1, 20);
     assert_eq!(got[1].1, 100);
+    assert_eq!(got[2].1, 30);
 }
 
 #[test]
@@ -101,8 +107,10 @@ fn choosing_none_also_lists_potion() {
     let t = tempfile::tempdir().unwrap();
     put_granite(t.path());
     put_potion(t.path());
+    put(t.path(), TEMIS.dir, &["decisor.int8.onnx"], 30);
     let got = to_remove(t.path(), ModelChoice::None);
     assert!(got.contains(&(t.path().join(POTION.dir), 21)));
+    assert!(got.contains(&(t.path().join(TEMIS.dir), 30)));
     assert!(got.contains(&(t.path().join(GRANITE.dir), 20)));
 }
 

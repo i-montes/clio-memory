@@ -1609,6 +1609,12 @@ fn setup_default_model_downloads_nothing_when_a_good_one_is_installed() {
     for f in clio_memory::setup::GRANITE.files {
         std::fs::write(granite.join(f.local), "pesos").unwrap();
     }
+    // Granite brings the judge too: with it there as well, nothing is downloaded.
+    let temis = m.home.join(clio_memory::setup::TEMIS.dir);
+    std::fs::create_dir_all(&temis).unwrap();
+    for f in clio_memory::setup::TEMIS.files {
+        std::fs::write(temis.join(f.local), "pesos").unwrap();
+    }
     let o = setup_on(&m, None, &["setup", "--yes"]);
     let text = out(&o);
     assert_eq!(code(&o), 0, "{text}{}", err(&o));
@@ -2610,6 +2616,59 @@ fn doctor_says_whether_temis_is_set_without_calling_it() {
         err(&o)
     );
     assert!(!out(&o).contains(&token) && !err(&o).contains(&token));
+    assert!(!log.exists(), "doctor called Temis");
+}
+
+#[test]
+fn doctor_says_the_local_judge() {
+    let m = machine();
+    let log = fake_temis_curl(&m.bin);
+    let dir = m.home.join(".cache/clio-models/temis-0.2.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    // Without the runtime's library on disk, Temis cannot run here: it is not local.
+    let o = m.temis(&["doctor"], "");
+    assert!(
+        out(&o).contains("info temis: no configurado"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    let lib = setup::runtime_library(&m.home);
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::write(&lib, "lib").unwrap();
+    let o = m.temis(&["doctor"], "");
+    // Present is enough: `doctor` never loads the model.
+    assert!(
+        out(&o).contains("info temis: local (Temis 0.2.0)"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    // A server of the person's own is what the sleep asks, so it is what `doctor` says.
+    temis_file(&m, &temis_token());
+    let o = m.temis(&["doctor"], "");
+    assert!(
+        out(&o).contains("info temis: configurado (https://h/temis)"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    // The key's server is not: the local one wins.
+    std::fs::write(
+        m.data.join("temis.json"),
+        serde_json::json!({"url": "https://api.imontes.dev/temis", "token": temis_token()})
+            .to_string(),
+    )
+    .unwrap();
+    let o = m.temis(&["doctor"], "");
+    assert!(
+        out(&o).contains("info temis: local (Temis 0.2.0)"),
+        "{}",
+        out(&o)
+    );
     assert!(!log.exists(), "doctor called Temis");
 }
 

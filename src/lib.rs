@@ -26,6 +26,8 @@ mod model;
 #[cfg(feature = "model2vec")]
 mod model2vec;
 mod normalize;
+#[cfg(feature = "granite")]
+mod onnx;
 mod platform;
 mod privacy;
 mod recall;
@@ -45,6 +47,8 @@ pub mod mcp;
 pub mod setup;
 pub mod sleep;
 pub mod temis;
+#[cfg(feature = "granite")]
+pub mod temis_local;
 pub mod tools;
 
 pub use clock::{Clock, FixedClock, SystemClock};

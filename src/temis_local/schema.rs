@@ -113,6 +113,8 @@ fn py_repr_str(s: &str) -> String {
 }
 
 fn py_number(n: &serde_json::Number) -> String {
+    // shortcut: serde_json reads the JSON literal `-0` as the float -0.0, same as `-0.0`, so it prints
+    // `-0.0` where Python prints `0` (an int). Upgrade if a caller ever sends a bare `-0`.
     if n.is_i64() || n.is_u64() {
         n.to_string()
     } else {
@@ -388,6 +390,14 @@ mod tests {
         assert_eq!(render_state(&json!("{no json")), "{no json");
         assert_eq!(render_state(&json!("")), "");
         assert_eq!(render_state(&json!([{"k": 1}])), " [1] · k: 1");
+    }
+
+    #[test]
+    fn full_precision_floats_read_as_python() {
+        assert_eq!(
+            render_state(&json!("[0.9452706955539223]")),
+            ": 0.9452706955539223"
+        );
     }
 
     #[test]

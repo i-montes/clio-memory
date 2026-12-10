@@ -911,8 +911,8 @@ fn sleep(
 
 fn setup_model(potion: bool) -> Result<Vec<String>, String> {
     use clio_memory::setup::{
-        GRANITE, POTION, RUNTIME_DIR, TEMIS, TEMIS_LABEL, curl_fetch, curl_get, install_model,
-        install_runtime, remove_obsolete, runtime_here, tar_unpack,
+        GRANITE, POTION, RUNTIME_DIR, TEMIS, curl_fetch, curl_get, install_model, install_runtime,
+        remove_obsolete, runtime_here, tar_unpack,
     };
     let spec = if potion { &POTION } else { &GRANITE };
     let home = home()?;
@@ -934,15 +934,45 @@ fn setup_model(potion: bool) -> Result<Vec<String>, String> {
                 &tar_unpack,
             )?);
             said.push(format!("runtime listo en {} (procesador)", root.display()));
-            let judge = home.join(TEMIS.dir);
-            said.extend(install_model(
-                &judge,
-                &TEMIS.pairs(),
-                &curl_fetch(&curl, &TEMIS),
-            )?);
-            said.push(format!("{TEMIS_LABEL} listo en {}", judge.display()));
             said.extend(remove_obsolete(&home));
+            said.push(bring_judge(&home, &curl_fetch(&curl, &TEMIS)));
         }
     }
     Ok(said)
+}
+
+/// Brings Temis, the judge, next to Granite. Granite is already there, so a failure is a warning,
+/// not the command's: the next `setup model` tries again.
+fn bring_judge(
+    home: &std::path::Path,
+    fetch: &dyn Fn(&str, &std::path::Path) -> Result<(), String>,
+) -> String {
+    use clio_memory::setup::{TEMIS, TEMIS_LABEL, install_model};
+    let dir = home.join(TEMIS.dir);
+    match install_model(&dir, &TEMIS.pairs(), fetch) {
+        Ok(_) => format!("{TEMIS_LABEL} listo en {}", dir.display()),
+        Err(e) => format!(
+            "Ojo: no se pudo bajar el juez ({e}); el próximo `clio-memory setup model` lo intenta otra vez."
+        ),
+    }
+}
+
+#[cfg(test)]
+mod judge_tests {
+    use super::*;
+
+    // `setup model` with Granite in place: the judge's failed download is a line, not an error.
+    #[test]
+    fn a_failed_judge_download_is_a_warning_line() {
+        let t = tempfile::tempdir().expect("temp dir");
+        let line = bring_judge(t.path(), &|_, _| Err("no se pudo descargar decisor".into()));
+        assert!(
+            line.starts_with("Ojo: no se pudo bajar el juez (no se pudo descargar decisor);"),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("`clio-memory setup model` lo intenta otra vez."),
+            "{line}"
+        );
+    }
 }

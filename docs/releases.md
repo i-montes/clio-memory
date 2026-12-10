@@ -17,6 +17,18 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.17.0
+
+El sueño decide con Temis en esta máquina, sin servidor.
+
+- **El juez local.** `setup` y `setup model` con Granite instalan también Temis 0.2.0 (176 MB, `imontes/temis` en Hugging Face, fijado por revisión y sha256) en `~/.cache/clio-models/temis-0.2.0`; `setup model potion` o `none` lo quitan. Si falla la descarga, `setup model` lo avisa y sigue; el próximo lo intenta otra vez.
+- **El sueño lo usa solo.** Con el juez instalado, el sueño pregunta en su propio proceso (con ONNX Runtime, en el procesador; unos 90 ms por pregunta, unos 315 MB cargado, sale de la memoria a los 5 minutos sin uso) y nada sale de la máquina. Sin él, usa el servidor configurado con `setup temis`, como antes. El tope de 10 s y el `curl` con el token valen solo para un Temis remoto.
+- **El demonio.** Nueva operación `decide`: una sola copia de Temis para todos sus clientes (Clio la usa); sale de la memoria a los 5 minutos sin uso. Sin el juez instalado responde `no-judge`.
+- **`doctor`** dice `info temis: local (Temis 0.2.0)` cuando el juez está instalado, sin cargarlo.
+- **Programas anfitriones (Clio):** `clio_memory::temis::from_data(&datos, &home)` toma ahora también la carpeta `home` (donde busca el juez); `sleep::run_judged` sigue igual.
+
+Después de etiquetar: `clio-memory update` y `clio-memory doctor` debe decir `info temis: local (Temis 0.2.0)`. Si ya había un servidor configurado, el sueño deja de usarlo mientras el juez local esté instalado.
+
 ### v0.16.0
 
 Lo que el setup todavía tiene que preguntar, para que una actualización no lo deje por defecto.

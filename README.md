@@ -26,7 +26,7 @@ clio-memory es la **memoria propia de un agente**. Guarda lo que vale la pena re
 
 ## Qué sale de esta máquina
 
-- Nada sale, salvo las descargas de `setup` y `update` y lo que **tú configuraste**: con `clio-memory setup temis`, el contenido de los recuerdos parecidos que el sueño le pregunta a Temis (ver «El sueño con Temis»), únicamente al servidor que pusiste; con un sí a la nube, la memoria entera, a tu propia cuenta de Cloudflare (ver «La memoria en la nube»).
+- Nada sale, salvo las descargas de `setup` y `update` y lo que **tú configuraste**: con `clio-memory setup temis`, el contenido de los recuerdos parecidos que el sueño le pregunta a Temis, únicamente al servidor que pusiste, y solo si el juez Temis no está instalado en esta máquina (con Granite lo está, y entonces el sueño pregunta aquí mismo y nada sale; ver «El sueño con Temis»); con un sí a la nube, la memoria entera, a tu propia cuenta de Cloudflare (ver «La memoria en la nube»).
 - ONNX Runtime trae telemetría de Microsoft: clio-memory la apaga con `ORT_DISABLE_TELEMETRY=1` (el binario se vuelve a ejecutar con la variable puesta) y no carga el runtime sin ella.
 - Un programa que use la biblioteca debe llamar a `clio_memory::private_runtime()` al empezar.
 
@@ -41,7 +41,7 @@ Cada sueño:
 4. limpia el título y la categoría que purgas anteriores dejaron en los registros;
 5. manda a cuarentena lo que tiene un secreto o parece un ataque (caracteres ocultos, o dos señales juntas: frases de inyección, órdenes de exfiltración, origen externo);
 6. de dos recuerdos casi idénticos (similitud ≥ 0,97, mismo sitio y misma confianza) deja uno: el tuyo, si no el fijado, si no el más usado, si no el más nuevo;
-7. con Temis configurado, dobla un recuerdo que otro conserva entero (ver «El sueño con Temis»);
+7. con Temis (el juez local, o el servidor que configuraste), dobla un recuerdo que otro conserva entero (ver «El sueño con Temis»);
 8. anota «para revisar» las contradicciones;
 9. purga lo que se descartó (olvidado, marcado o mandado por el sueño) hace 30 días o más (7 si era un secreto), solo si la copia salió bien.
 
@@ -51,13 +51,18 @@ Después, `memory_context` empieza con una línea como `Anoche (sueño): 1 a cua
 
 ### El sueño con Temis
 
-Si configuraste [Temis](docs/motor.md#the-sleep) (`clio-memory setup temis --url URL`, el token por la entrada estándar), el sueño le pregunta por los pares de recuerdos parecidos, sin modelo de lenguaje y sin gastar tokens. Hace dos preguntas por par: si todo lo que dice uno está también en el otro (`se_conserva`, de 0 a 1, en los dos sentidos) y cómo se relacionan (`relacion`). Con la respuesta:
+[Temis](docs/motor.md#the-sleep) es el juez del sueño. Puede correr **en esta máquina** o en un servidor que tú configuras:
+
+- **Local.** `clio-memory setup` y `clio-memory setup model` con Granite instalan también Temis 0.2.0 (176 MB, fijado por revisión y sha256, de `imontes/temis` en Hugging Face) en `~/.cache/clio-models/temis-0.2.0`, y corre en el procesador con el mismo ONNX Runtime que Granite. Si está instalado, el sueño lo usa y **nada sale de la máquina**; no hace falta `setup temis`. Si la descarga falla, `setup model` lo avisa y sigue (el próximo `setup model` lo intenta otra vez); sin él, el sueño usa el servidor configurado, como antes. Cargado ocupa unos 315 MB y sale de la memoria a los 5 minutos sin uso; una pregunta tarda unos 90 ms. El demonio tiene una operación `decide` con una sola copia para todos sus clientes (Clio, por ejemplo), que también sale de la memoria a los 5 minutos sin uso. `clio-memory doctor` dice `info temis: local (Temis 0.2.0)`. `setup model potion` o `setup model none` lo quitan junto con Granite.
+- **Servidor.** Si configuraste uno (`clio-memory setup temis --url URL`, el token por la entrada estándar) y no hay juez local, el sueño le pregunta ahí, como se describe más abajo.
+
+El sueño le pregunta por los pares de recuerdos parecidos, sin modelo de lenguaje y sin gastar tokens. Hace dos preguntas por par: si todo lo que dice uno está también en el otro (`se_conserva`, de 0 a 1, en los dos sentidos) y cómo se relacionan (`relacion`). Con la respuesta:
 
 - si uno contiene al otro (≥ 0,80; sus cifras, palabras de código y nombres están en el que queda, y los dos dicen las mismas negaciones) y Temis no ve una contradicción (ningún `conflicts_with` con confianza ≥ 0,50), el contenido va a cuarentena con «sueño: contenido en mN» (se deshace con `revert`; se purga a los 30 días); el otro recuerdo queda con sus relaciones;
 - si lo contiene pero Temis dice `conflicts_with` (confianza ≥ 0,50), no se dobla: el par sale en «para revisar»;
 - en cualquier otro caso no pasa nada. El sueño nunca escribe relaciones de Temis.
 
-**Sin Temis, nada cambia.** Lo que se envía es el contenido de los pares parecidos (cortado a 4000 caracteres, y nunca un texto que parezca un secreto), solo al servidor que configuraste, con `curl` y el token por la entrada estándar (nunca en la línea de órdenes). Un `--dry-run` nunca pregunta. Topes: 40 pares por sueño, 10 s por llamada; si falla 3 veces seguidas (o no respondió ni una vez), los parecidos quedan para el próximo sueño con una sola alarma; mientras no responde, esos pares esperan al próximo sueño que corra de todos modos (al menos uno al día) en vez de despertarlo.
+**Sin Temis, nada cambia.** Lo que sigue vale solo para un servidor remoto (con el juez local no hay nada que enviar): lo que se envía es el contenido de los pares parecidos (cortado a 4000 caracteres, y nunca un texto que parezca un secreto), solo al servidor que configuraste, con `curl` y el token por la entrada estándar (nunca en la línea de órdenes). Un `--dry-run` nunca pregunta. Topes: 40 pares por sueño y, solo con el servidor, 10 s por llamada; si falla 3 veces seguidas (o no respondió ni una vez), los parecidos quedan para el próximo sueño con una sola alarma; mientras no responde, esos pares esperan al próximo sueño que corra de todos modos (al menos uno al día) en vez de despertarlo.
 
 `setup temis` verifica el servidor antes de guardar (`<datos>/temis.json`, 0600): `--check` lo vuelve a preguntar, `--remove` lo quita, `--allow-http` admite `http` fuera de esta máquina (por defecto solo `https`). `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN` mandan sobre todo; después, si el baúl de Clio está abierto y guarda la llave (`temis`, destino `jev:api.imontes.dev`), el sueño la toma de ahí y no hace falta `temis.json`; si no, el archivo. Como guarda una credencial y manda texto de tu memoria a un servidor, **solo la persona puede correrlo**: un agente no.
 
@@ -83,7 +88,7 @@ curl -fsSL https://raw.githubusercontent.com/i-montes/clio-memory/main/install.s
 Hay binario para Linux (x86_64 y aarch64) y macOS (arm64 e Intel). El instalador hace cuatro cosas:
 - baja el binario de tu plataforma del último release, comprueba su sha256 contra `SHA256SUMS` (y su atestación de GitHub, si tienes `gh` 2.49 o más nuevo con sesión) y solo entonces lo deja en `~/.local/bin` (o `$CLIO_MEMORY_BIN_DIR`). No edita ningún archivo de tu shell: si esa carpeta no está en tu `PATH`, te dice la línea que la agrega;
 - busca los agentes que tienes (Claude Code, OpenCode, Codex, Gemini CLI y Antigravity), te deja elegir y conecta la memoria en cada uno, por skill (el agente corre `clio-memory m …`, sin proceso por sesión) o por servidor MCP, con la skill y, si quieres, una línea en su archivo de instrucciones;
-- instala el modelo de vectores: Granite (347 MB el modelo solo; encima, ONNX Runtime para el procesador) donde corre, potion (531 MB) donde no, o ninguno si lo prefieres (ver [el modelo](#el-modelo-de-vectores));
+- instala el modelo de vectores: Granite (347 MB el modelo solo; encima, ONNX Runtime para el procesador y el juez Temis, 176 MB) donde corre, potion (531 MB) donde no, o ninguno si lo prefieres (ver [el modelo](#el-modelo-de-vectores));
 - instala el timer del [sueño](#el-sueño), en cuanto hay al menos un agente conectado.
 
 No toca otros servidores MCP ni otras skills. Si un agente ya tiene algo llamado `clio-memory` que no es esto, te pregunta antes de reemplazarlo. Correrlo otra vez actualiza el binario y conserva lo elegido.
@@ -239,7 +244,7 @@ clio-memory purge 12          # borra su contenido para siempre (pregunta antes)
 clio-memory export copia.jsonl
 clio-memory sleep --dry-run --now   # qué haría el sueño ahora, sin cambiar nada
 clio-memory sleep --report    # el informe del último sueño
-clio-memory setup temis --url URL   # que el sueño pregunte a Temis (token por la entrada estándar)
+clio-memory setup temis --url URL   # que el sueño pregunte a un servidor Temis, si no hay juez local (token por la entrada estándar)
 clio-memory setup cloud       # guarda la memoria también en tu cuenta de Cloudflare
 clio-memory setup --pending   # las preguntas del setup que nunca respondiste (una por línea)
 clio-memory setup --ask       # las hace, una vez cada una y solo en una terminal (así actualiza `clio update`)

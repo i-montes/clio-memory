@@ -63,18 +63,22 @@ def run_case(name, body):
         case["state_text"] = render_state(body["state"])  # also for refusals
     try:
         req = NoCap(**body)
-        response = api.decide(req, Response())
+        if "context" in body:
+            case["context_text"] = api._context(req.context)  # what api.py hands to the encoder
         qs = parse_questions({k: q.model_dump(exclude_none=True) for k, q in req.questions.items()})
         st = render_state(req.state)
         ctx = api._context(req.context)
-        lgs = d.logits(qs, st, ctx)
         out = []
-        for q, lg in zip(qs, lgs):
-            e = d.encoder.encode(q, st, ctx, max_len=2048 if ctx else d.long_max_len)
-            out.append({"qid": q.qid, "ids": e.ids, "opt_pos": e.opt_pos,
-                        "logits": [float(x) for x in lg],
-                        "probs": [float(x) for x in d.probabilities(q, lg)]})
-        case["questions"] = out
+        if req.model in api.MODEL.aliases:
+            # encoded before the model runs, so a failure in the encoder or ORT still leaves the positions
+            for q in qs:
+                e = d.encoder.encode(q, st, ctx, max_len=2048 if ctx else d.long_max_len)
+                out.append({"qid": q.qid, "ids": e.ids, "opt_pos": e.opt_pos})
+            case["questions"] = out
+        response = api.decide(req, Response())
+        for o, q, lg in zip(out, qs, d.logits(qs, st, ctx)):
+            o["logits"] = [float(x) for x in lg]
+            o["probs"] = [float(x) for x in d.probabilities(q, lg)]
         case["response"] = response
     except Exception as e:  # noqa: BLE001 - the type is the golden
         case["error"] = type(e).__name__
@@ -144,6 +148,16 @@ cases += [
         "criteria": {"FALSE": "no lo es", "True": "sí lo es"}}}}),
     ("context_list", {"state": {"texto": "Ana vive en Bogotá."}, "context": ["uno", "dos"],
                       "questions": {"q": noul()}}),
+    ("context_string", {"state": {"texto": "Ana vive en Bogotá."}, "context": "Ana se mudó a Medellín en 2025.",
+                        "questions": {"q": noul()}}),
+    # 9000 chars: api._context cuts it at 8000
+    ("context_long", {"state": {"texto": "Ana vive en Bogotá."},
+                      "context": ("Ana se mudó a Medellín ñandú 漢字 🙂. " * 300)[:9000],
+                      "questions": {"q": noul()}}),
+    # long state and context together: the 2048-token budget is shared between them
+    ("context_long_state", {"state": ("ñandú é 漢字 🙂 " * 4000)[:45000],
+                            "context": ("Ana se mudó a Medellín en 2025. " * 60)[:1900],
+                            "questions": {"q": noul(), "r": choice(3)}}),
     ("many_questions", {"state": {"nota": "Ana es enfermera en el Hospital San Ignacio de Bogotá."},
                         "questions": {f"q{i}": noul(f"La nota {i} menciona un lugar de trabajo.")
                                       for i in range(25)}}),

@@ -36,12 +36,17 @@ fn rendering_matches_python() {
 fn refusals_match_python() {
     let f = fixture();
     let model = f["model"].as_str().unwrap();
-    let (mut refused, mut answered) = (0, 0);
+    let (mut refused, mut answered, mut contexts) = (0, 0, 0);
     for c in f["cases"].as_array().unwrap() {
         let r = request(&c["body"], model);
         if c.get("error").is_some() {
-            if c["name"] != "cut_markers" {
-                // refusals of the request; `cut_markers` only fails later, in the model
+            if c["name"] == "cut_markers" {
+                // the request is valid; the encoder's positions are there for the encoder's test
+                assert!(r.is_ok());
+                let q = &c["questions"][0];
+                let last = q["opt_pos"].as_array().unwrap().last().unwrap().as_u64();
+                assert!(last >= Some(q["ids"].as_array().unwrap().len() as u64));
+            } else {
                 assert!(r.is_err(), "{}", c["name"]);
                 refused += 1;
             }
@@ -54,10 +59,15 @@ fn refusals_match_python() {
                 c["name"]
             );
             assert_eq!(r.questions.len(), c["questions"].as_array().unwrap().len());
+            if let Some(want) = c.get("context_text") {
+                let got = r.context.map_or(Value::Null, Value::String);
+                assert_eq!(got, *want, "{}", c["name"]);
+                contexts += 1;
+            }
             answered += 1;
         }
     }
-    assert_eq!((refused, answered), (7, 33));
+    assert_eq!((refused, answered, contexts), (7, 36, 4));
 }
 
 #[test]

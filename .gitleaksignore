@@ -2,3 +2,7 @@
 96724024f0daacedb97c55f27132c45a811f7931:src/secrets.rs:jwt:54
 96724024f0daacedb97c55f27132c45a811f7931:src/secrets.rs:aws-access-token:51
 96724024f0daacedb97c55f27132c45a811f7931:tests/context.rs:generic-api-key:107
+# The pinned sha256 of a public Temis file (a hash, not a key).
+40ec8ded3584d2ecbd14ad92be4bafd0ad03f77b:bench/temis/goldens.py:generic-api-key:21
+# A made-up token for a test of which judge wins.
+91ece95f4f7be44afde841c9e603858c24a0b376:tests/temis_judge.rs:generic-api-key:106

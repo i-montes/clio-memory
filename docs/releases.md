@@ -17,6 +17,10 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.17.2
+
+- **La nube con varias cuentas de Cloudflare.** Si la sesión de Wrangler ve más de una cuenta, `setup cloud` (y la pregunta de `setup`) fallaba en `wrangler d1 list`: sin terminal, Wrangler no elige cuenta y pide `CLOUDFLARE_ACCOUNT_ID`. Ahora lista las cuentas, pregunta en cuál va la nube y corre todo en esa. Con `CLOUDFLARE_ACCOUNT_ID` ya puesto no pregunta.
+
 ### v0.17.1
 
 Lo que tenía en rojo las pruebas en macOS desde v0.15.0; los binarios de macOS de esas versiones se publicaron igual.

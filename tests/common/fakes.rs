@@ -231,6 +231,9 @@ pub struct WranglerOpts {
     pub deploy_fails: bool,
     /// The device D1's `devices` names as the writer.
     pub writer: Option<&'static str>,
+    /// The session sees two accounts (`id-a`, `id-b`): like Wrangler, every call but `whoami`
+    /// then fails without `CLOUDFLARE_ACCOUNT_ID`, and the one it got goes to `<dir>/account`.
+    pub accounts: bool,
 }
 
 /// The id of the database the fake `wrangler` lists.
@@ -251,6 +254,7 @@ pub fn fake_wrangler(dir: &Path, opts: WranglerOpts) -> PathBuf {
     mark("session", opts.session);
     mark("database", opts.database);
     mark("deploy-fails", opts.deploy_fails);
+    mark("accounts", opts.accounts);
     if let Some(w) = opts.writer {
         std::fs::write(dir.join("writer"), w).unwrap();
     }
@@ -260,6 +264,14 @@ pub fn fake_wrangler(dir: &Path, opts: WranglerOpts) -> PathBuf {
         &format!(
             r#"PATH=/usr/bin:/bin
 d='{dir}'
+if [ -f "$d/accounts" ]; then
+  case "$1 $2" in
+    "whoami --json") [ -f "$d/session" ] && {{ echo '{{"loggedIn":true,"accounts":[{{"id":"id-a","name":"Cuenta A"}},{{"id":"id-b","name":"Cuenta B"}}]}}'; exit 0; }};;
+    "login "*) ;;
+    *) [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || {{ echo "More than one account available but unable to select one in non-interactive mode." >&2; exit 1; }}
+      echo "$CLOUDFLARE_ACCOUNT_ID" >> "$d/account";;
+  esac
+fi
 case "$1 $2" in
   "whoami --json") [ -f "$d/session" ] || {{ echo "You are not authenticated. Please run wrangler login." >&2; exit 1; }}
     echo '{{"loggedIn":true}}';;

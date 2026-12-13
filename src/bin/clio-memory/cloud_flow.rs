@@ -192,7 +192,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     }
 
     let path = std::env::join_paths(&env.path).unwrap_or_default();
-    let Some(w) = wrangler::find_wrangler(&path) else {
+    let Some(mut w) = wrangler::find_wrangler(&path) else {
         return fail(
             screen,
             "Wrangler",
@@ -206,6 +206,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     };
     step(screen, "Wrangler", Ok(how))?;
     session(screen, &w)?;
+    w.account = account(screen, &w)?;
     let device = match &saved {
         Some(cfg) => cfg.device.clone(),
         None => ask_device(screen, &cloud::device_name(&hostname()))?,
@@ -533,6 +534,47 @@ fn session(screen: &mut dyn Screen, w: &Wrangler) -> Result<(), String> {
         return fail(screen, "sesión", "wrangler login terminó sin sesión");
     }
     step(screen, "sesión", Ok("abierta".into())).map(drop)
+}
+
+/// Step 2b: the account the cloud goes in, when the session sees several (Wrangler cannot choose
+/// one without a terminal). `CLOUDFLARE_ACCOUNT_ID` already set chooses it; a list that cannot be
+/// read leaves it to Wrangler, which then says why.
+fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, String> {
+    if std::env::var_os("CLOUDFLARE_ACCOUNT_ID").is_some_and(|v| !v.is_empty()) {
+        return Ok(None);
+    }
+    let accounts = wrangler::accounts(w).unwrap_or_default();
+    if accounts.len() < 2 {
+        return Ok(None);
+    }
+    let listed: Vec<String> = accounts
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| format!("  {}. {}", i + 1, crate::output::from_cloud(name)))
+        .collect();
+    screen.note(&format!(
+        "Tu sesión de Wrangler ve {} cuentas de Cloudflare:\n{}",
+        accounts.len(),
+        listed.join("\n")
+    ));
+    let chosen = screen
+        .input("¿En cuál va la nube? (su número)", "")
+        .and_then(|a| a.trim().parse::<usize>().ok())
+        .and_then(|n| accounts.get(n.checked_sub(1)?));
+    match chosen {
+        Some((name, id)) => {
+            step(screen, "cuenta", Ok(crate::output::from_cloud(name)))?;
+            Ok(Some(id.clone()))
+        }
+        None => fail(
+            screen,
+            "cuenta",
+            format!(
+                "no se eligió una de las {} cuentas: no se creó nada. Vuelve a correr `clio-memory setup cloud` y escribe su número, o pon CLOUDFLARE_ACCOUNT_ID",
+                accounts.len()
+            ),
+        ),
+    }
 }
 
 /// Step 3: this machine's name in the cloud, cleaned like an agent's signature.

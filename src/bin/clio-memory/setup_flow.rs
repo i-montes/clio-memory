@@ -788,6 +788,8 @@ mod tests {
         done: Option<Vec<AgentId>>,
         /// Runs at each `confirm`, with its question, before it is answered.
         on_confirm: Option<Hook>,
+        /// The answers to `input`, in order; past them, its default.
+        inputs: Vec<String>,
     }
 
     impl Screen for Script {
@@ -816,7 +818,10 @@ mod tests {
             Some(self.answers[self.asked.len() - 1])
         }
         fn input(&mut self, _: &str, default: &str) -> Option<String> {
-            Some(default.to_owned())
+            if self.inputs.is_empty() {
+                return Some(default.to_owned());
+            }
+            Some(self.inputs.remove(0))
         }
         fn step(&mut self, step: &Step) {
             self.steps.push(step.clone());
@@ -1284,6 +1289,86 @@ mod tests {
             again.notes.iter().all(|n| !n.contains("Worker")),
             "{:?}",
             again.notes
+        );
+    }
+
+    /// A session that sees two Cloudflare accounts, and a Worker that answers.
+    fn two_accounts() -> (tempfile::TempDir, Env<'static>, PathBuf) {
+        let (t, env) = unasked();
+        let bin = t.path().join("bin");
+        fakes::fake_wrangler(
+            &bin,
+            fakes::WranglerOpts {
+                session: true,
+                accounts: true,
+                ..fakes::WranglerOpts::default()
+            },
+        );
+        fakes::fake_cloud_curl(&bin, "");
+        (t, env, bin)
+    }
+
+    // Wrangler cannot choose an account without a terminal: the person chooses, and every call
+    // after `whoami` runs in that one.
+    #[test]
+    fn with_two_accounts_the_chosen_one_gets_the_cloud() {
+        let (_t, env, bin) = two_accounts();
+        let mut s = Script {
+            answers: vec![true],
+            inputs: vec!["2".into()],
+            ..Script::default()
+        };
+        cloud_run(&mut s, &env, false, true);
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| n.contains("1. Cuenta A") && n.contains("2. Cuenta B")),
+            "{:?}",
+            s.notes
+        );
+        let cuenta = s
+            .steps
+            .iter()
+            .find(|st| st.what == "cuenta")
+            .expect("cuenta");
+        assert_eq!(cuenta.outcome, Ok("Cuenta B".into()));
+        assert!(
+            matches!(cloud::load(&env.data), Ok(Answer::Yes(_))),
+            "{:?}",
+            s.steps
+        );
+        let used = std::fs::read_to_string(bin.join("account")).expect("account");
+        assert!(
+            !used.is_empty() && used.lines().all(|l| l == "id-b"),
+            "{used}"
+        );
+    }
+
+    #[test]
+    fn with_two_accounts_and_no_choice_nothing_is_created() {
+        let (_t, env, bin) = two_accounts();
+        let mut s = Script {
+            answers: vec![true],
+            ..Script::default()
+        };
+        cloud_run(&mut s, &env, false, true);
+        let cuenta = s
+            .steps
+            .iter()
+            .find(|st| st.what == "cuenta")
+            .expect("cuenta");
+        assert!(
+            cuenta
+                .outcome
+                .as_ref()
+                .is_err_and(|e| e.contains("CLOUDFLARE_ACCOUNT_ID")),
+            "{cuenta:?}"
+        );
+        assert!(!bin.join("account").exists());
+        assert!(
+            fakes::calls(&bin, "wrangler")
+                .iter()
+                .all(|c| c[0] == "whoami")
         );
     }
 

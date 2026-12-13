@@ -20,6 +20,9 @@ pub const NAME: &str = "clio-memory";
 pub struct Wrangler {
     pub program: PathBuf,
     pub prefix: Vec<String>,
+    /// The account every call runs in (`CLOUDFLARE_ACCOUNT_ID`): without a terminal, Wrangler
+    /// refuses to choose one when the session sees several.
+    pub account: Option<String>,
 }
 
 /// `wrangler` on the `PATH`, else `npx --yes wrangler@4`; `None` with neither.
@@ -33,11 +36,13 @@ pub fn find_wrangler(path_env: &OsStr) -> Option<Wrangler> {
         return Some(Wrangler {
             program,
             prefix: Vec::new(),
+            account: None,
         });
     }
     find("npx").map(|program| Wrangler {
         program,
         prefix: vec!["--yes".into(), "wrangler@4".into()],
+        account: None,
     })
 }
 
@@ -85,6 +90,9 @@ impl Wrangler {
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.prefix).args(args).current_dir(dir);
+        if let Some(id) = &self.account {
+            cmd.env("CLOUDFLARE_ACCOUNT_ID", id);
+        }
         cmd
     }
 
@@ -162,11 +170,22 @@ pub fn login(w: &Wrangler) -> Result<(), String> {
     }
 }
 
-/// The JSON a `--json` command printed: from the first line that starts with `[` (some print a
-/// line before it, which may hold a `[` of its own).
+/// The accounts the session sees, as (name, id), from `whoami --json`.
+pub fn accounts(w: &Wrangler) -> Result<Vec<(String, String)>, String> {
+    let me = json_of(&w.bare(&["whoami", "--json"])?)?;
+    Ok(me["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| Some((a["name"].as_str()?.to_owned(), a["id"].as_str()?.to_owned())))
+        .collect())
+}
+
+/// The JSON a `--json` command printed: from the first line that starts with `[` or `{` (some
+/// print a line before it, which may hold a `[` of its own).
 fn json_of(out: &str) -> Result<Value, String> {
     let from = out
-        .match_indices('[')
+        .match_indices(['[', '{'])
         .map(|(i, _)| i)
         .find(|&i| i == 0 || out[..i].ends_with('\n'))
         .unwrap_or(0);
@@ -297,6 +316,8 @@ mod tests {
             "▲ [WARNING] a newer wrangler is out\n[{\"uuid\":\"u\",\"name\":\"clio-memory\"}]\n";
         assert_eq!(json_of(out).expect("json")[0]["uuid"], "u");
         assert!(json_of("[WARNING] only words").is_err());
+        let me = "▲ [WARNING] old\n{\"loggedIn\":true,\"accounts\":[]}\n";
+        assert_eq!(json_of(me).expect("json")["loggedIn"], true);
     }
 
     #[test]

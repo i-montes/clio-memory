@@ -95,12 +95,12 @@ fn restore_cli(data: &Path, code: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
+    // one that refuses before reading has closed its end: its output says so, not this write
+    let _ = child
         .stdin
         .take()
         .unwrap()
-        .write_all(format!("{code}\n").as_bytes())
-        .unwrap();
+        .write_all(format!("{code}\n").as_bytes());
     child.wait_with_output().unwrap()
 }
 

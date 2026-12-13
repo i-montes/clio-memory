@@ -838,7 +838,7 @@ fn a_write_during_a_pass_goes_up_after_it() {
     let (f, bin) = linked(TWO_SECONDS_A_CALL, "2000");
     save(&f, "usa cargo test");
     std::thread::sleep(Duration::from_secs(5));
-    // its pass, at 7 s, finds the first one running and tries again at 9 s
+    // its pass, at 7 s, finds the first one running and tries again every 2 s until it is over
     save(&f, "usa cargo build");
     assert!(
         eventually(|| common::fakes::posted_ops(&bin)

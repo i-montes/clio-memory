@@ -795,7 +795,15 @@ pub fn restore(
         );
     }
     // the purges go up now, so the cloud does not keep those texts until the next write
-    let pass = cloud::sync(data, &*call);
+    // a pass that is ending (the daemon's) lets the lock go in a moment: waited for, up to 2 s
+    let mut pass = cloud::sync(data, &*call);
+    for _ in 0..20 {
+        if pass != Pass::Busy {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        pass = cloud::sync(data, &*call);
+    }
     let mut line = format!("ahora escribe «{}»", cfg.device);
     match said(&pass) {
         Ok(said) => line.push_str(&format!(" ({said})")),

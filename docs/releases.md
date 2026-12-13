@@ -17,6 +17,13 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.17.1
+
+Lo que tenía en rojo las pruebas en macOS desde v0.15.0; los binarios de macOS de esas versiones se publicaron igual.
+
+- **Una escritura hecha durante una subida larga ya no se queda sin subir.** La pasada que el demonio programa tras cada escritura, si encontraba otra en curso, probaba una sola vez más y lo dejaba hasta la próxima escritura. Ahora vuelve a probar hasta 12 veces (un minuto, a 5 s cada una). En macOS, donde lanzar `curl` tarda más, la primera pasada de la prueba duraba lo justo para que eso pasara.
+- **`setup cloud --restore`, al tomar el relevo, espera hasta 2 s a una pasada que está terminando** antes de decir «otra pasada está subiendo ahora», de modo que las purgas de lo que parecía un secreto suben en ese momento.
+
 ### v0.17.0
 
 El sueño decide con Temis en esta máquina, sin servidor.

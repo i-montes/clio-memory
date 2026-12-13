@@ -134,17 +134,23 @@ pub(crate) fn sync_each(data: &Path, max_time: u32) -> Pass {
 
 /// A pass with the real `curl` on a thread of its own, `delay` from now (`CLIO_MEMORY_CLOUD_DELAY_MS`
 /// instead, when set). While one waits for its turn, another is not scheduled; once it starts,
-/// the next write schedules a new one. One that finds another pass running (`Busy`) waits once
-/// more, so a write made during that pass is not left behind. The waiting thread holds nothing.
+/// the next write schedules a new one. One that finds another pass running (`Busy`) waits again,
+/// up to [`BUSY_TRIES`] times, so a write made during that pass is not left behind however long
+/// the pass is. The waiting thread holds nothing.
 pub fn schedule(data: &Path, delay: Duration) {
     let delay = std::env::var("CLIO_MEMORY_CLOUD_DELAY_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map_or(delay, Duration::from_millis);
-    schedule_pass(data.to_path_buf(), delay, true);
+    schedule_pass(data.to_path_buf(), delay, BUSY_TRIES);
 }
 
-fn schedule_pass(data: PathBuf, delay: Duration, again: bool) {
+/// How many more times a scheduled pass that found another one running tries (a minute at the
+/// daemon's 5 s): a long first upload is over by then, and a lock nobody lets go is not polled
+/// for ever.
+const BUSY_TRIES: u8 = 12;
+
+fn schedule_pass(data: PathBuf, delay: Duration, tries: u8) {
     static WAITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     let waiting = || WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     if !waiting().insert(data.clone()) {
@@ -154,8 +160,8 @@ fn schedule_pass(data: PathBuf, delay: Duration, again: bool) {
     let spawned = std::thread::Builder::new().spawn(move || {
         std::thread::sleep(delay);
         waiting().remove(&data);
-        if sync_each(&data, 10) == Pass::Busy && again {
-            schedule_pass(data, delay, false);
+        if sync_each(&data, 10) == Pass::Busy && tries > 0 {
+            schedule_pass(data, delay, tries - 1);
         }
     });
     // no thread: the next write tries again

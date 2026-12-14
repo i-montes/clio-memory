@@ -181,6 +181,23 @@ Si el motor no cabe en los 10 ms o en los 3 MB, hay dos salidas: el plan pago de
 
 Nada lleva datos de una cuenta concreta.
 
+## Qué necesita credenciales de Cloudflare, y cuándo
+
+Iván pidió el 2026-12-14 que nada, y menos el sueño, tenga que volver a pedir una sesión o una variable de entorno. Así queda:
+
+| Qué | Qué usa | Se pide |
+|---|---|---|
+| Las llamadas de los agentes, la copia local, las pendientes | El token de la memoria, en `cloud.json` | Nunca: lo crea el `setup` |
+| **El sueño** (el soñador llama al motor de la nube) | El mismo token | **Nunca**: no toca Wrangler ni la cuenta |
+| Unir otro equipo | El código de enlace (`cloud link`) | Una vez, al unirse |
+| Desplegar o actualizar el Worker y el Durable Object | La sesión de Wrangler y la cuenta guardada en `cloud.json` (`account`, desde v0.17.3) | Solo la primera vez (`wrangler login` en el navegador); la sesión de Wrangler queda en el equipo y se renueva sola |
+
+**Actualizar el Worker** lo hace, como hoy, el `update` de un equipo con sesión de Wrangler cuando trae un Worker más nuevo. Los equipos sin sesión (un servidor sin navegador) no la necesitan: siguen hablando con el Worker que hay. Por eso el protocolo 2 tiene que aceptar binarios un poco más viejos o más nuevos que el Worker (lo que queda a quien construya), y `doctor` dice desde qué equipo actualizarlo cuando haga falta.
+
+No se guarda un token de la API de Cloudflare en ningún equipo: daría poder sobre toda la cuenta, no solo sobre la memoria.
+
+**El prototipo de la entrega 1 tampoco pide nada.** El tamaño se mide sin cuenta (`wrangler deploy --dry-run`, que compila y dice el tamaño comprimido), y la CPU por llamada con el mismo Worker corriendo localmente (`wrangler dev`, que usa workerd, el motor de Cloudflare). La comprobación en Cloudflare de verdad la hace el `update` de Iván en su Mac, con su sesión, cuando salga la versión.
+
 ## Seguridad
 
 - El token da acceso a toda la memoria. Solo lo maneja la persona: `setup cloud`, `cloud link` y `cloud dreamer` se niegan desde un agente, y el token nunca entra a la conversación.
@@ -189,7 +206,7 @@ Nada lleva datos de una cuenta concreta.
 
 ## Entregas
 
-1. **Prototipo medido.** Compilar el motor a WASM con un `DurableStore`, desplegarlo en una cuenta gratis y medir tamaño, CPU por llamada (buscar, guardar, `memory_context`) y tiempo de respuesta desde el Mac y el servidor, con una memoria del tamaño de la de Iván. Si no cabe en el plan gratis, se vuelve a este documento antes de seguir.
+1. **Prototipo medido.** Compilar el motor a WASM con un `DurableStore` y medir, sin cuenta de Cloudflare, el tamaño (`wrangler deploy --dry-run`) y la CPU por llamada (buscar, guardar, `memory_context`) en `wrangler dev`, con una memoria del tamaño de la de Iván. Si no cabe en el plan gratis, se vuelve a este documento antes de seguir.
 2. **La colmena.** El Durable Object con el motor, `POST /v1/call`, el motor remoto en la librería, `device` en lo que se ve, la copia en D1, unirse con memoria propia.
 3. **El respaldo sin internet.** La copia local que se alimenta de la nube, el paso a ella cuando no hay conexión y las llamadas pendientes.
 4. **El soñador.** Latido, turno, elección, `cloud dreamer`, el sueño que cuenta a todos.
@@ -216,4 +233,5 @@ El arreglo del uso para quien no conecta la nube (archivo local) va aparte, cuan
 - Que la cuota y las fechas de una pendiente usen su momento original: hoy `bump_quota` y el motor usan la hora del reloj al aplicar.
 - Dónde guarda la nube los ids de pendientes ya aplicadas (30 días) y qué contesta al repetir una.
 - Cómo aplica la copia local las operaciones que baja (el motor de hoy ya sabe importar el export, pero en un archivo vacío) y cómo se reconstruye si se daña o se queda muy atrás.
+- **Clio depende de** `setup::install_sleep`/`sleep_present` (la misma etiqueta y el mismo archivo del sueño: `com.clio-memory.sleep.plist`, `clio-memory-sleep.service`), `sleep::run_judged` y el motor. Antes de cambiar cualquiera, avisar a quien lleva Clio (acordado con su sesión el 2026-12-14).
 - La prueba de dos equipos llamando a la vez contra el Worker servido localmente (`wrangler dev` o miniflare), en Ubuntu y macOS.

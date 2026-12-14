@@ -9,81 +9,78 @@ Si un plan y este documento chocan, manda este documento.
 Iván, el 2026-12-14:
 
 - **Un solo cerebro, no una copia de seguridad.** «Debe verse como un solo cerebro o memoria que Clio utiliza como colmena: muchos Clio conectados, o Claude, o lo que sea, utilizan la memoria al mismo tiempo.»
-- **Si la nube está conectada, se usa la base de Cloudflare**, no la local: «la base del local la tenemos que quitar». Así nadie ve una memoria vieja de otro equipo.
+- **Con la nube conectada, la base local se deja de usar.** «No quiero que se pregunte si hay algo nuevo, sino que la base de datos local se deja de utilizar.» Nada de réplicas ni sincronización.
 - **Se sabe qué equipo escribió cada memoria.**
 - **La memoria de la nube necesita su sueño**, y quién lo hace se decide con reglas flexibles: por ejemplo, el equipo que pasa más tiempo encendido (un servidor) presta su máquina para dormir.
-- **Limpiar**: hay muchas memorias que ya se podrían olvidar o purgar, sobre todo las que son bitácora («hoy hice este PR y pasó tal cosa»). Cómo se hace, lo deja a este diseño.
+- **Limpiar**: hay muchas memorias que ya se podrían olvidar o purgar, sobre todo la bitácora («hoy hice este PR y pasó tal cosa»). Cómo, lo deja a este diseño.
 - **Para todos, no solo para él**, y **compatible con macOS**.
 
-Y del 2026-12-09, que sigue en pie: «En el caso en el que no tenga datos o no tenga internet debe ser posible que funcione de forma local».
+**Lo que se deja.** El 2026-12-09 Iván pidió que sin internet la memoria funcionara local. Con la nube conectada eso ya no se cumple: sin conexión, las herramientas de memoria contestan rápido que no hay conexión con la memoria, y el agente sigue sin ella. Sin la nube conectada, todo sigue como hoy (un archivo local).
 
-## La decisión de fondo: la nube es la memoria; lo local es su réplica
+## Por qué el motor tiene que ir a la nube
 
-Las dos frases de Iván se cumplen a la vez así:
+Hoy el motor (`Engine`) hace muchas consultas pequeñas y síncronas por cada llamada, y se apoya en transacciones de SQLite: guardar una memoria mira la cuota, busca duplicados por hash y por vector, cuenta cuarentenas y escribe la operación con sus decisiones en una transacción. Todo pasa por un solo rasgo, `Store` (81 métodos, `src/store.rs`); `rusqlite` solo aparece en `src/sqlite/`.
 
-- **La memoria es una sola y vive en D1.** Su registro de operaciones (`operations`, con `seq`) es la verdad, con un orden único para todos. Ningún equipo tiene una memoria propia que pueda separarse de la de los demás.
-- **Cada equipo guarda una réplica**: el mismo `memory.db` de hoy, pero que solo se llena con lo que viene de la nube. Se puede borrar en cualquier momento y se reconstruye sola. No es «la base local» de la entrega 1: no se mezcla con la nube ni compite con ella.
+Si el motor se quedara en cada equipo y solo la base viajara a Cloudflare, cada una de esas consultas sería una petición: un `memory_save` tardaría segundos, y dos equipos podrían intercalarse entre la lectura y la escritura, porque las transacciones no cruzan peticiones. Por eso el motor se muda **entero**.
 
-Por qué la réplica y no leer directo de D1:
+## La arquitectura
 
-| | Solo D1 (cada búsqueda va a Cloudflare) | Réplica (elegida) |
-|---|---|---|
-| Sin internet | La memoria no responde | Responde con lo último que bajó; lo que se escribe espera y sube al volver |
-| Búsqueda por significado | Habría que llevar los vectores a Vectorize, con otro modelo (Granite y Temis no caben en un Worker) | Los vectores siguen locales, con Granite, como hoy |
-| Lo que tarda una búsqueda | 100–300 ms de red cada vez | Lo de hoy (milisegundos), más una consulta corta de «¿hay algo nuevo?» |
-| Plan gratis de Cloudflare | Cada búsqueda gasta peticiones y lecturas de filas | Solo se pide lo nuevo |
+```
+equipo (Mac, servidor…)                     Cloudflare (cuenta de la persona)
+───────────────────────                     ─────────────────────────────────
+agente ─► clio-memory m / mcp / Clio        Worker clio-memory
+          │                                   │
+          ├─ Granite: vector de la consulta    ▼
+          │  o de la memoria nueva           Durable Object «memoria»
+          └─ una petición HTTPS por llamada ─► motor de clio-memory (Rust → WASM)
+                                              Store sobre su SQLite (síncrono)
+                                              │
+                                              └─ copia legible en D1 (como hoy)
+```
 
-Si Iván prefiere de verdad «solo D1, sin nada local», se puede, pero se pierde el modo sin internet que pidió el 2026-12-09: es la primera decisión a confirmar.
+- **Un Durable Object** guarda la memoria en su SQLite propio. Su API de SQL es síncrona (`ctx.storage.sql.exec`), igual que el `Store` de hoy, y soporta FTS5, que es la búsqueda por texto del motor.
+- **El motor se compila a WebAssembly** y corre dentro del Durable Object, con un `Store` nuevo (`DurableStore`) sobre ese SQLite. Es el mismo código Rust: las reglas (cuota, detector de secretos, cuarentena, casi-duplicados, `fold`, purga) no se escriben dos veces.
+- **Un solo escritor, gratis.** Un Durable Object atiende una petición a la vez, así que la regla «un archivo, un escritor» de hoy se cumple sola, para todos los equipos.
+- **Cada equipo solo calcula vectores.** Granite y Temis no caben en un Worker (128 MB). El equipo calcula el vector de la consulta o de la memoria nueva y lo manda con la llamada. La búsqueda por vector la hace el motor en la nube, como hoy: recorre los vectores guardados (unos cientos de 384 dimensiones), sin Vectorize.
+- **Una petición por llamada.** `memory_search`, `memory_save`, `memory_context`… se vuelven `POST /v1/call {tool, args, vector?, device, session}`. La respuesta es la misma que da hoy la herramienta.
+- **D1 sigue siendo la copia legible** (lo que Iván pidió el 2026-12-09, y lo que leerá su aplicación). El Durable Object le pasa cada operación al código de D1 que ya existe en `cloud/worker.js`. Si D1 falla, la memoria no se detiene: lo pendiente se reintenta.
+- **El archivo local**, al unirse, se sube una vez (abajo) y luego se aparta como `memory.db.antes-de-la-colmena`. No se vuelve a abrir mientras la nube esté conectada.
 
-## Cómo funciona
+### Lo que gana además
 
-### Escribir
-
-1. El agente llama `memory_save` (o cualquier escritura) en su equipo, como hoy.
-2. El demonio de ese equipo baja lo nuevo de la nube, si lo hay, y corre el motor sobre la réplica al día: cuota, detector de secretos, cuarentena, casi-duplicados. **Las reglas siguen en el motor**; el Worker no las repite.
-3. Sube la operación con **compare-and-swap**: «agrega esto después de `seq` N». Si nadie escribió entretanto, la nube la acepta y le da su `seq`. Los ids son los siguientes del registro, así que no chocan (no hacen falta los bloques de ids que esbozaba la entrega 1).
-4. Si otro equipo escribió en ese instante, la nube contesta 409: se baja lo nuevo y se vuelve a decidir sobre la réplica al día (hasta 3 veces). Pasa poco: hace falta que dos escrituras caigan en el mismo segundo.
-5. La respuesta al agente sale cuando la nube aceptó. Tiene un tope de 3 s: pasado ese tiempo, o sin internet, la escritura queda **pendiente** (abajo) y el agente recibe `guardada en este equipo; sube al volver la conexión`.
-
-**Sin internet.** Lo que se escribe se guarda en `<datos>/pending/` como la llamada misma (herramienta y argumentos, con su momento y su sesión), no como una operación ya numerada. Al volver la conexión se repite cada llamada, en orden, contra la memoria al día: así nunca hay ids que reconciliar. Mientras tanto, `memory_context` y `memory_search` las muestran aparte, como «pendientes de subir». Una que al repetirse se niega (por ejemplo, porque otro equipo ya guardó lo mismo) se anota en el próximo `memory_context`.
-
-### Leer
-
-Antes de contestar `memory_context` o `memory_search`, el demonio pregunta `GET state` (unos cientos de bytes, 500 ms de tope). Si la nube va adelante, baja lo que falta (`GET ops?after=seq`) y lo aplica a la réplica; si no contesta a tiempo, responde con la réplica tal como está. Además baja cada 60 s mientras el demonio está vivo, para que la primera lectura casi nunca espere.
-
-Lo que guardas en el Mac aparece en el servidor en la siguiente lectura que haga cualquier agente allí: segundos, no media hora.
+- **Las reglas valen para todos.** En la entrega 1, quien tenía el token podía escribir en D1 saltándose cuota, detector y cuarentena; ahora toda escritura pasa por el motor, en la nube.
+- **El uso se cuenta.** Hoy la tabla de usos está vacía (0 usos en 184 memorias activas del servidor), porque las búsquedas de los agentes abren la base solo para leer (`src/agent/memory.rs:505`) y en ese modo el motor no anota usos (`src/engine.rs:2783`). En el Durable Object toda llamada abre el motor para escribir, así que el uso se anota siempre.
+- **No hay nada que sincronizar.** No hay réplica, ni conflictos, ni ids que reconciliar, ni relevo de escritor.
 
 ### De quién es cada memoria
 
-Ya viaja en cada operación: `device` (el equipo), `actor` y `session` (el agente y su sesión). Se agrega a lo que se ve:
+Cada llamada trae `device` y `session`, y el motor ya guarda `actor` y `session` en cada operación. Se agrega `device` a las operaciones y a las memorias del Durable Object, y se muestra:
 
 - `memory_get` dice `desde mac · claude-code · 2026-12-14`;
-- `memory_search` muestra el equipo cuando no es este;
-- la réplica guarda `device` en `memories` y en `history` (esquema local 3).
-
-Las memorias del sueño dicen `desde <equipo> · sueño`.
+- `memory_search` muestra el equipo cuando no es el que pregunta;
+- las del sueño dicen `desde <equipo> · sueño`.
 
 ### Unirse
 
-`setup cloud` en un equipo nuevo, o en uno que ya tiene memoria propia:
+`setup cloud`, en un equipo nuevo o en uno con memoria propia:
 
-1. Conecta con el código de enlace (`cloud link` en otro equipo) o con Wrangler, como hoy.
-2. La memoria que ya tenía ese equipo **se sube como escrituras nuevas** (se repite cada memoria activa por el motor, conservando su fecha, su origen y su agente), no se mezcla tabla a tabla. Lo que el detector de secretos ve se queda fuera, como en la restauración. Lo repetido lo junta el siguiente sueño.
-3. El archivo local de antes se guarda como `memory.db.antes-de-la-colmena` (no se borra: es lo único que salva un error en el paso 2) y la réplica se construye desde la nube. `doctor` recuerda borrarlo pasados 30 días.
+1. Conecta con Wrangler (el primero, que despliega) o con el código de enlace de `cloud link` (los demás), como hoy.
+2. Si este equipo tiene memoria propia, **se sube como escrituras nuevas**: cada memoria activa pasa por el motor de la nube, con su fecha, su origen y su agente. Lo que el detector de secretos ve se queda fuera, como en la restauración de hoy. Lo repetido lo junta el siguiente sueño.
+3. El archivo local se aparta (no se borra: es lo único que salva un error en el paso 2). `doctor` recuerda borrarlo pasados 30 días.
 
-Desaparece el «relevo» de la entrega 1: ya no hay un equipo que escribe y otros que miran. `setup cloud --restore` queda como «unirse con una memoria vacía».
+Desaparecen el relevo y `--restore` de la entrega 1.
 
 ### Clio
 
-Clio usa la librería: la réplica, la subida con compare-and-swap y lo pendiente van en la librería (`clio_memory::cloud`), así que Clio entra en la colmena al subir su versión fijada. Su sueño propio deja de correr cuando la nube está conectada (ver «El sueño»).
+Clio enlaza la librería. Con la nube conectada, `clio_memory` le da un motor remoto: las mismas llamadas, por la misma petición. Clio entra a la colmena al subir su versión fijada, y su sueño propio se apaga (ver «El sueño»).
 
 ## El sueño de la colmena
 
-No puede correr dentro de Cloudflare: Granite (347 MB) y Temis (176 MB, hasta 900 MB cargado) no caben en un Worker. Lo hace **un equipo a la vez**, el **soñador**, con un turno que le presta la nube.
+El motor está en la nube, pero lo pesado del sueño no cabe ahí: los vectores (Granite) y el juez (Temis). Lo hace **un equipo a la vez**, el **soñador**, que llama al motor de la nube como cualquier otro: le pide lo que cambió, calcula vectores y preguntas, y le manda las decisiones (fusionar, cuarentena, purgar) como operaciones normales, con su `device`.
 
 ### Quién sueña
 
-Cada equipo, al hablar con la nube, deja un latido: `POST heartbeat {device, can_dream}`, a lo sumo uno cada 10 minutos. `can_dream` es verdadero si tiene Granite y Temis instalados y el timer del sueño activo. El Worker guarda las horas en línea de los últimos 7 días de cada equipo.
+Cada equipo, al llamar, deja un latido (a lo sumo uno cada 10 minutos) con `can_dream`: verdadero si tiene Granite y Temis instalados y el timer del sueño activo. El Durable Object guarda las horas en línea de cada equipo en los últimos 7 días.
 
 El turno lo toma, por este orden:
 
@@ -91,25 +88,17 @@ El turno lo toma, por este orden:
 2. **El que más horas estuvo en línea en la última semana**, entre los que pueden soñar. Un servidor encendido gana solo a un portátil que se duerme.
 3. **Cualquiera que pueda soñar**, si el turno lleva vencido más de 2 horas.
 
-El turno dura 2 horas y el soñador lo renueva en cada latido (`POST dream/lease`, con compare-and-swap, como las escrituras). Los demás equipos no corren el paso compartido del sueño; sí calculan sus propios vectores.
+El turno dura 2 horas y el soñador lo renueva en cada latido. Como el Durable Object atiende de a una petición, dos equipos no pueden tomarlo a la vez.
 
 ### Cuándo duerme
 
-Igual que hoy, pero contando a todos: duerme si **ningún equipo** usó la memoria en 30 minutos (`GET state` trae el momento de la última lectura o escritura de cualquiera) y además cambió algo desde el último sueño o pasó un día. Si alguien escribe mientras duerme, su siguiente operación del sueño recibe 409: se detiene y sigue en el próximo turno, como hoy.
-
-Lo que hace el sueño (fusionar, poner en cuarentena, purgar) son operaciones normales, con `device` del soñador, que bajan a todos. Una purga llega a cada réplica en su siguiente bajada.
-
-### El uso, que hoy no se cuenta
-
-Hoy el contador de uso está vacío: en la memoria del servidor, 0 usos en 184 memorias activas. Las búsquedas de los agentes abren la base solo para leer (`src/agent/memory.rs:505`) y el motor no anota usos en ese modo (`src/engine.rs:2783`). El sueño, que entre dos casi iguales deja «el más usado», decide a ciegas, y no hay base para olvidar lo que nadie usa.
-
-En la colmena, el uso se suma en la nube: cada demonio junta los usos de sus lecturas y manda `POST usage {memoria: +n, último_uso}` con la subida. Son sumas, así que el orden no importa y nunca hay conflicto. No entra al registro de operaciones (cambia en cada búsqueda). El arreglo se puede adelantar a la colmena: es la primera entrega del plan.
+Igual que hoy, pero contando a todos: si **ningún equipo** usó la memoria en 30 minutos (el Durable Object sabe cuándo fue la última llamada de cualquiera) y además cambió algo desde el último sueño o pasó un día. Si alguien la usa mientras duerme, el soñador se entera en su siguiente llamada, se detiene y sigue en el próximo turno, como hoy.
 
 ## Olvidar la bitácora
 
 Lo que vi en la memoria del servidor (184 activas, solo lectura, el 2026-12-14):
 
-- 21 títulos tienen forma de bitácora: versiones publicadas, PRs, «estado al…». Por ejemplo m118 «clio-memory instalado: v0.10.1…», m188 «Clio: estado al 2026-11-19…», m247 «clio-memory v0.17.1: CI de macOS verde otra vez» (esta la guardé yo ayer).
+- 21 títulos tienen forma de bitácora: versiones publicadas, PRs, «estado al…». Por ejemplo m118 «clio-memory instalado: v0.10.1…», m188 «Clio: estado al 2026-11-19…», m247 «clio-memory v0.17.1: CI de macOS verde otra vez» (esta la guardé yo).
 - 24 son episódicas (resúmenes de sesión).
 - 33 no tienen categoría.
 
@@ -117,53 +106,64 @@ Muchas mezclan bitácora con algo que sí vale (m248 dice qué se arregló, que 
 
 ### Un paso nuevo del sueño: «se puede olvidar»
 
-Para cada memoria que no es de la persona, no está fijada, tiene más de 14 días y lleva 30 sin usarse, el sueño le pregunta a Temis con una pregunta nueva (`choice`):
+Para cada memoria que no es de la persona, no está fijada, tiene más de 14 días y lleva 30 sin usarse, el sueño le pregunta a Temis (pregunta `choice` nueva):
 
 - `durable`: un hecho, una decisión con su porqué, una causa raíz, una preferencia, una configuración, un procedimiento;
-- `bitácora`: qué se hizo y cuándo, qué versión salió, qué PR se fusionó; lo que ya está en git o en el changelog;
+- `bitácora`: qué se hizo y cuándo, qué versión salió, qué PR se fusionó; lo que ya está en git;
 - `mezcla`: bitácora con algo durable dentro.
 
-Con `bitácora` (≥ 0,80) va a cuarentena con «sueño: bitácora» (se deshace con `revert`, se purga a los 30 días, como las demás). Con `mezcla`, queda «para revisar», y el agente que la vea puede reescribirla con solo lo durable. Las episódicas (resúmenes de sesión) de más de 30 días van por el mismo camino, salvo el último resumen de cada proyecto.
+Con `bitácora` (≥ 0,80) va a cuarentena con «sueño: bitácora» (se deshace con `revert`, se purga a los 30 días). Con `mezcla`, queda «para revisar», y el agente que la vea puede reescribirla con solo lo durable. Las episódicas de más de 30 días van por el mismo camino, salvo el último resumen de cada proyecto.
 
-**Antes de que el sueño lo use, se mide.** Temis aprendió a contestar sus preguntas afinándolo, no solo describiéndolas (memoria m193), así que esta pregunta nueva puede salir mal. Se etiquetan a mano las 184 memorias de hoy (durable, bitácora, mezcla) y se mide la pregunta contra esas etiquetas, como en `bench/temis`. Se activa solo si no manda a cuarentena ninguna `durable` en ese conjunto; si no lo logra, se afina Temis o se queda en «para revisar» (sin cuarentena).
+**Antes de que el sueño lo use, se mide.** Temis aprendió sus preguntas afinándolo, no solo describiéndolas (memoria m193), así que esta pregunta nueva puede salir mal. Se etiquetan a mano las 184 memorias de hoy y se mide contra esas etiquetas, como en `bench/temis`. Se activa solo si no manda a cuarentena ninguna `durable` del conjunto; si no lo logra, se afina Temis o se queda en «para revisar».
 
-**Y en la entrada.** La skill ya dice que no se guarde progreso de rutina. Se le agrega el ejemplo concreto («no guardes "publiqué vX" ni "fusioné el PR N": eso está en git») y `memory_save` avisa, sin negarse, cuando el título tiene forma de bitácora.
+**Y en la entrada.** La skill ya dice que no se guarde progreso de rutina. Se le agrega el ejemplo («no guardes "publiqué vX" ni "fusioné el PR N": eso está en git») y `memory_save` avisa, sin negarse, cuando el título tiene forma de bitácora.
 
 ## Para todos, y en macOS
 
-- Nada lleva datos de una cuenta concreta: el Worker, el soñador y la elección salen de lo que cada persona tiene.
-- **Plan gratis de Cloudflare** (a comprobar al construir): 100 000 peticiones al Worker por día; en D1, 5 millones de filas leídas y 100 000 escritas por día. Con la réplica, una lectura cuesta una petición pequeña (`GET state`) y una escritura dos o tres. Unos 10 agentes con 300 búsquedas diarias cada uno usan ~3 % de las peticiones. `doctor` avisa si se acerca al límite.
-- **macOS**: todo va por el demonio y `curl`, que ya corren en macOS; el latido y el turno no dependen del sistema; un Mac puede ser soñador (launchd ya instala el sueño). Un Mac Intel no puede soñar (no hay ONNX Runtime publicado): entra a la colmena igual, con `can_dream` falso. El CI corre todas las pruebas de la colmena en Ubuntu y en macOS.
-- **Sin nube** no cambia nada: la memoria sigue siendo un archivo local, como hoy.
+**El plan gratis de Cloudflare** (comprobado el 2026-12-14 en la documentación de Cloudflare):
+
+| Límite | Plan gratis | Lo que pesa aquí |
+|---|---|---|
+| Peticiones al Worker | 100 000 por día | Una por llamada de herramienta. 10 agentes × 300 llamadas ≈ 3 % |
+| CPU por petición | **10 ms** | El motor en WASM tiene que buscar y decidir en ese tiempo: **es el riesgo principal** |
+| Tamaño del Worker | **3 MB** (comprimido) | El motor en WASM, sin `rusqlite`, `ort` ni `tokenizers`: hay que medirlo |
+| Memoria | 128 MB | Unos cientos de memorias con sus vectores caben de sobra |
+| SQLite del Durable Object | 5 M filas leídas y 100 000 escritas por día; FTS5 cuenta filas de más | Unas cuantas filas por escritura |
+
+Si el motor no cabe en los 10 ms o en los 3 MB, hay dos salidas: el plan pago de Workers (5 USD al mes, 30 s de CPU, 10 MB) o quitar trabajo del motor en la nube. Para algo que debe servir a cualquiera, la meta es el plan gratis, y por eso la primera entrega es medirlo.
+
+**macOS**: el equipo solo necesita `curl` y Granite para los vectores, que ya corren en macOS. Un Mac puede ser soñador (launchd ya instala el sueño). Un Mac Intel no tiene Granite (no hay ONNX Runtime publicado): sin un modelo de vectores, sus búsquedas son solo por texto y no puede soñar. Cuando se mida el prototipo se decide si la nube calcula vectores para esos equipos (Workers AI, otro modelo) o si se publica ONNX Runtime para Intel. El CI corre todo en Ubuntu y macOS.
+
+Nada lleva datos de una cuenta concreta.
 
 ## Seguridad
 
-Lo de la entrega 1 sigue: el token da lectura y escritura de toda la memoria, solo lo maneja la persona (`setup cloud`, `cloud link` y `cloud dreamer` se niegan desde un agente), y nunca entra a la conversación. Lo nuevo:
-
-- Cada equipo con el token puede escribir. El Worker solo comprueba forma, orden y `seq`; las reglas las pone el motor de cada equipo. Un equipo comprometido puede escribir lo que quiera: es el mismo límite de la entrega 1, ahora en todos los equipos.
-- El soñador puede purgar. Una purga se deshace hasta que pasa su plazo, como hoy, y la persona puede fijar como soñador al equipo en el que más confía.
+- El token da acceso a toda la memoria. Solo lo maneja la persona: `setup cloud`, `cloud link` y `cloud dreamer` se niegan desde un agente, y el token nunca entra a la conversación.
+- **Mejora sobre la entrega 1:** toda escritura pasa por el motor en la nube, así que un equipo comprometido ya no puede saltarse la cuota, el detector de secretos ni la cuarentena.
+- El soñador puede purgar. Una purga se deshace hasta que pasa su plazo, y la persona puede fijar como soñador al equipo en el que más confía.
 
 ## Entregas
 
-1. **El uso se cuenta** (independiente, sirve ya): las lecturas de los agentes anotan su uso sin hacer esperar a la respuesta (cómo, sin el candado de escritura en cada lectura, es de quien construya), y `doctor` dice cuántas memorias se usaron en 30 días.
-2. **La bitácora**: etiquetar las 184, medir la pregunta de Temis y, si pasa, el paso nuevo del sueño. El cambio de la skill y el aviso de `memory_save` van aquí.
-3. **La colmena**: la nube como verdad (compare-and-swap, `GET ops`, réplica, pendientes, unirse con memoria propia, `device` en lo que se ve). Worker con protocolo 2. Esquema local 3.
-4. **El soñador**: latido, turno, elección, `cloud dreamer`, el sueño que cuenta a todos.
-5. **Clio** sube su versión fijada y deja su sueño propio cuando hay nube.
+1. **Prototipo medido.** Compilar el motor a WASM con un `DurableStore`, desplegarlo en una cuenta gratis y medir tamaño, CPU por llamada (buscar, guardar, `memory_context`) y tiempo de respuesta desde el Mac y el servidor, con una memoria del tamaño de la de Iván. Si no cabe en el plan gratis, se vuelve a este documento antes de seguir.
+2. **La colmena.** El Durable Object con el motor, `POST /v1/call`, el motor remoto en la librería, `device` en lo que se ve, la copia en D1, unirse con memoria propia, el mensaje sin conexión.
+3. **El soñador.** Latido, turno, elección, `cloud dreamer`, el sueño que cuenta a todos.
+4. **La bitácora.** Etiquetar las 184, medir la pregunta de Temis y, si pasa, el paso nuevo del sueño, más el cambio de la skill y el aviso de `memory_save`. Se puede hacer en paralelo a la 2.
+5. **Clio** sube su versión fijada y apaga su sueño propio cuando hay nube.
 
-Las entregas 1 y 2 no dependen de la nube y se pueden publicar antes.
+El arreglo del uso para quien no conecta la nube (archivo local) va aparte, cuando convenga: con la nube conectada se arregla solo.
 
 ## Lo que hay que confirmar
 
-1. **Réplica local, o solo D1.** Recomiendo la réplica: es la única forma de que funcione sin internet y de seguir usando Granite.
-2. **Escrituras: esperar hasta 3 s a la nube** antes de dejarlas pendientes. Más espera da menos pendientes; menos espera, respuestas más rápidas.
+1. **Sin conexión, sin memoria**, cuando la nube está conectada. Es la consecuencia de dejar la base local.
+2. **El motor en un Durable Object**, compilado a WASM, con D1 como copia legible. La alternativa (motor en cada equipo con D1 como única base) hace lentas las escrituras y pierde la atomicidad, así que no la recomiendo.
 3. **El soñador por defecto: el que más horas estuvo en línea.** Alternativa: siempre el primero que se conectó.
 4. **La bitácora a cuarentena** (reversible) solo si la medida pasa; si no, solo «para revisar».
 5. **La memoria local de un equipo que se une se sube entera** como escrituras nuevas, y el sueño junta lo repetido.
 
 ## Lo que queda a quien construya
 
-- El formato exacto de `GET ops`, `POST heartbeat`, `POST dream/lease` y `POST usage`, y el protocolo 2 del Worker con su prueba de que un Worker 2 sigue sirviendo a binarios de la entrega 1 hasta que se actualicen (o el corte, con su mensaje).
-- Cómo se repite una llamada pendiente cuando su sesión ya terminó.
-- Los textos de `doctor`, `cloud status` (quién sueña, cuántos equipos, pendientes) y de las respuestas con `pendiente`.
-- La prueba de dos equipos escribiendo a la vez contra `cloud/dev-server.mjs`, con un 409 de por medio, en Ubuntu y macOS.
+- El `DurableStore`: cómo se pasan los 81 métodos de `Store` a `ctx.storage.sql.exec` (las transacciones del motor, `backup_to` y `vacuum` no aplican igual), y qué partes del crate se apagan en WASM (`sqlite`, `granite`, `model2vec`, el demonio, `setup`).
+- Cómo migrar la memoria que la entrega 1 ya subió a D1 hacia el Durable Object (el export de D1 es el del motor: `Engine::import`).
+- El protocolo 2 del Worker y qué pasa con un binario de la entrega 1 que llama a un Worker 2.
+- Los textos de `doctor`, `cloud status` (quién sueña, cuántos equipos) y del mensaje sin conexión.
+- La prueba de dos equipos llamando a la vez contra el Worker servido localmente (`wrangler dev` o miniflare), en Ubuntu y macOS.

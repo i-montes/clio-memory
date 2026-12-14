@@ -63,7 +63,37 @@ agente ─► clio-memory m / mcp / Clio        Worker clio-memory
 
 **Cuándo se usa.** Si la nube no contesta (sin conexión, o más de 3 s), la llamada la contesta la copia local, y la respuesta lo dice en una línea: `sin conexión: memoria hasta el 2026-12-14 09:12`. Durante el minuto siguiente las llamadas van directo a la copia, sin esperar los 3 s de nuevo; después se vuelve a probar la nube.
 
-**Lo que se escribe sin internet.** La copia local no escribe por su cuenta: si lo hiciera, tendría memorias que la nube no conoce, con ids propios. Lo que se guarda se anota en `<datos>/pending/` como la llamada misma (herramienta, argumentos, vector, momento, sesión). `memory_context` y `memory_search` lo muestran aparte, como «pendiente de subir». Al volver la conexión, el demonio manda cada llamada pendiente a la nube, en orden; el motor de la nube decide con todo lo que ya tiene (si otro equipo guardó lo mismo, la marca como duplicada, como siempre). Luego la copia local baja el resultado. Una pendiente que la nube niega se anota en el siguiente `memory_context`.
+**Lo que se escribe sin internet.** La copia local no escribe por su cuenta: si lo hiciera, tendría memorias que la nube no conoce, con ids propios. Cada escritura se anota en `<datos>/pending/` como la llamada misma: herramienta, argumentos, vector, momento, sesión y un id propio (`p1`, `p2`…). Si cambia una memoria que ya existe (`memory_update`, `memory_forget`, `memory_consolidate`, `memory_pin`), se anota también la huella (`content_hash`) de esa memoria tal como el agente la vio en la copia. El agente recibe `pendiente p3: sube al volver la conexión`. `memory_context` y `memory_search` muestran las pendientes aparte. Una pendiente no se puede revertir hasta que sube (no tiene número de cambio todavía); sí se puede descartar con `clio-memory pending drop p3` (orden de la persona).
+
+#### Cuando vuelve la conexión
+
+**Cómo se nota.** Mientras no hay conexión, el demonio prueba la nube cada minuto con `GET state` (2 s de tope), aunque nadie la use. También la prueba la primera llamada pasado el minuto. La primera respuesta buena dispara, en este orden:
+
+1. **Suben las pendientes**, una a una, en el orden en que se escribieron, cada una como una llamada normal al motor de la nube, con su equipo, su sesión y su momento original. El motor no se salta ninguna regla por venir atrasada.
+2. **La copia local baja lo nuevo**, incluido el resultado de las pendientes, y vuelve a estar al día.
+3. **Las llamadas vuelven a ir a la nube.** Mientras suben las pendientes, las llamadas nuevas ya van a la nube; una escritura nueva espera a que terminen de subir las pendientes, para que el orden se respete.
+
+**Qué recibe cada pendiente.** El motor de la nube decide con todo lo que tiene en ese momento, que puede ser más de lo que el equipo vio sin conexión:
+
+| Caso | Qué pasa |
+|---|---|
+| Nadie tocó lo mismo | Se aplica. Su memoria recibe un número de la nube (`p3 → m260`) |
+| Otro equipo guardó lo mismo mientras tanto | El motor la trata como duplicada, como a cualquier escritura repetida |
+| Cambia una memoria que otro equipo cambió mientras tanto (la huella no coincide) | **No pisa el cambio del otro.** Se guarda como memoria nueva y el par queda «para revisar», como una contradicción |
+| Cambia una memoria que ya no está activa (otro la olvidó, la reemplazó, o el sueño la fusionó o la purgó) | No se aplica. Se dice en qué terminó: `m12 ya no existe: el sueño la juntó en m70` |
+| La niega una regla (secreto, cuota, cuarentena) | No se aplica, con el mismo motivo que daría con conexión |
+
+La cuota cuenta cada pendiente en el momento en que se escribió, no al subir: horas sin conexión no se convierten en un golpe que la agota.
+
+**Lo que se le dice al agente.** El siguiente `memory_context` empieza con una línea, como la del sueño: `Al volver la conexión: 5 subidas (p1→m260 … p5→m264), 1 para revisar (p3 con m41, que cambió en servidor), 1 negada (p4: parecía un secreto)`. Las negadas quedan 30 días en `<datos>/pending/rejected/` para que la persona las vea; no suben nunca solas.
+
+**Si se corta otra vez a mitad de camino.** Cada pendiente sube con su id, y la nube recuerda 30 días los ids que ya aplicó: si la respuesta se perdió y el equipo la manda de nuevo, la nube contesta lo mismo de la primera vez, sin aplicarla dos veces. Las que no alcanzaron a subir siguen pendientes, en su orden, para la próxima vez.
+
+**Dos equipos sin conexión a la vez.** Cada uno guarda sus pendientes. El que vuelve primero sube primero; el segundo se encuentra lo del primero y cae en la tabla de arriba (duplicada, o «para revisar» si los dos cambiaron la misma memoria).
+
+**Mucho tiempo sin conexión.** Si la copia local quedó muy atrás (más de 5000 operaciones, o la nube purgó cosas que la copia todavía tiene), no aplica operación por operación: se reconstruye entera desde el export de la nube, y la vieja se borra al terminar bien. Lo purgado en la nube nunca sobrevive en una copia local.
+
+**El soñador sin conexión.** Pierde el turno cuando vence (2 horas) y otro equipo lo toma. Al volver, entra a la elección como cualquiera.
 
 **Lo que no hace sin internet**: el sueño (lo hace el soñador, con la nube), ni las órdenes de la persona que cambian la nube (`purge`, `promote`…): esas dicen que no hay conexión.
 
@@ -174,7 +204,8 @@ El arreglo del uso para quien no conecta la nube (archivo local) va aparte, cuan
 2. **El motor en un Durable Object**, compilado a WASM, con D1 como copia legible. La alternativa (motor en cada equipo con D1 como única base) hace lentas las escrituras y pierde la atomicidad, así que no la recomiendo.
 3. **El soñador por defecto: el que más horas estuvo en línea.** Alternativa: siempre el primero que se conectó.
 4. **La bitácora a cuarentena** (reversible) solo si la medida pasa; si no, solo «para revisar».
-5. **La memoria local de un equipo que se une se sube entera** como escrituras nuevas, y el sueño junta lo repetido.
+5. **Una pendiente que cambia una memoria que otro equipo cambió mientras tanto no pisa ese cambio**: queda como memoria nueva y «para revisar». La alternativa, que gane la última en llegar, es más simple pero pierde el cambio del otro sin avisar.
+6. **La memoria local de un equipo que se une se sube entera** como escrituras nuevas, y el sueño junta lo repetido.
 
 ## Lo que queda a quien construya
 
@@ -182,5 +213,7 @@ El arreglo del uso para quien no conecta la nube (archivo local) va aparte, cuan
 - Cómo migrar la memoria que la entrega 1 ya subió a D1 hacia el Durable Object (el export de D1 es el del motor: `Engine::import`).
 - El protocolo 2 del Worker y qué pasa con un binario de la entrega 1 que llama a un Worker 2.
 - Los textos de `doctor`, `cloud status` (quién sueña, cuántos equipos) y del mensaje sin conexión.
+- Que la cuota y las fechas de una pendiente usen su momento original: hoy `bump_quota` y el motor usan la hora del reloj al aplicar.
+- Dónde guarda la nube los ids de pendientes ya aplicadas (30 días) y qué contesta al repetir una.
 - Cómo aplica la copia local las operaciones que baja (el motor de hoy ya sabe importar el export, pero en un archivo vacío) y cómo se reconstruye si se daña o se queda muy atrás.
 - La prueba de dos equipos llamando a la vez contra el Worker servido localmente (`wrangler dev` o miniflare), en Ubuntu y macOS.

@@ -9,13 +9,14 @@ Si un plan y este documento chocan, manda este documento.
 Iván, el 2026-12-14:
 
 - **Un solo cerebro, no una copia de seguridad.** «Debe verse como un solo cerebro o memoria que Clio utiliza como colmena: muchos Clio conectados, o Claude, o lo que sea, utilizan la memoria al mismo tiempo.»
-- **Con la nube conectada, la base local se deja de usar.** «No quiero que se pregunte si hay algo nuevo, sino que la base de datos local se deja de utilizar.» Nada de réplicas ni sincronización.
+- **Con internet, todo va a la nube.** «No quiero que se pregunte si hay algo nuevo, sino que la base de datos local se deja de utilizar.» Cada llamada la contesta la nube.
+- **Sin internet, la base local es el respaldo.** «Cuando no hay conexión a internet entonces se utiliza la local que se alimenta de Cloudflare.» La copia local no es una memoria propia: solo se llena con lo que viene de la nube.
 - **Se sabe qué equipo escribió cada memoria.**
 - **La memoria de la nube necesita su sueño**, y quién lo hace se decide con reglas flexibles: por ejemplo, el equipo que pasa más tiempo encendido (un servidor) presta su máquina para dormir.
 - **Limpiar**: hay muchas memorias que ya se podrían olvidar o purgar, sobre todo la bitácora («hoy hice este PR y pasó tal cosa»). Cómo, lo deja a este diseño.
 - **Para todos, no solo para él**, y **compatible con macOS**.
 
-**Lo que se deja.** El 2026-12-09 Iván pidió que sin internet la memoria funcionara local. Con la nube conectada eso ya no se cumple: sin conexión, las herramientas de memoria contestan rápido que no hay conexión con la memoria, y el agente sigue sin ella. Sin la nube conectada, todo sigue como hoy (un archivo local).
+Así se cumple también lo del 2026-12-09 («sin internet debe ser posible que funcione de forma local»). Sin la nube conectada, todo sigue como hoy: un archivo local, que es la memoria.
 
 ## Por qué el motor tiene que ir a la nube
 
@@ -32,10 +33,14 @@ agente ─► clio-memory m / mcp / Clio        Worker clio-memory
           │                                   │
           ├─ Granite: vector de la consulta    ▼
           │  o de la memoria nueva           Durable Object «memoria»
-          └─ una petición HTTPS por llamada ─► motor de clio-memory (Rust → WASM)
-                                              Store sobre su SQLite (síncrono)
-                                              │
-                                              └─ copia legible en D1 (como hoy)
+          ├─ con internet: una petición ─────► motor de clio-memory (Rust → WASM)
+          │  HTTPS por llamada                 Store sobre su SQLite (síncrono)
+          │                                    │
+          │                                    └─ copia legible en D1 (como hoy)
+          │
+          └─ sin internet: copia local ◄──── se alimenta de la nube en segundo plano
+             (memory.db, solo lectura           (las operaciones nuevas, por seq)
+              + llamadas pendientes)
 ```
 
 - **Un Durable Object** guarda la memoria en su SQLite propio. Su API de SQL es síncrona (`ctx.storage.sql.exec`), igual que el `Store` de hoy, y soporta FTS5, que es la búsqueda por texto del motor.
@@ -44,13 +49,23 @@ agente ─► clio-memory m / mcp / Clio        Worker clio-memory
 - **Cada equipo solo calcula vectores.** Granite y Temis no caben en un Worker (128 MB). El equipo calcula el vector de la consulta o de la memoria nueva y lo manda con la llamada. La búsqueda por vector la hace el motor en la nube, como hoy: recorre los vectores guardados (unos cientos de 384 dimensiones), sin Vectorize.
 - **Una petición por llamada.** `memory_search`, `memory_save`, `memory_context`… se vuelven `POST /v1/call {tool, args, vector?, device, session}`. La respuesta es la misma que da hoy la herramienta.
 - **D1 sigue siendo la copia legible** (lo que Iván pidió el 2026-12-09, y lo que leerá su aplicación). El Durable Object le pasa cada operación al código de D1 que ya existe en `cloud/worker.js`. Si D1 falla, la memoria no se detiene: lo pendiente se reintenta.
-- **El archivo local**, al unirse, se sube una vez (abajo) y luego se aparta como `memory.db.antes-de-la-colmena`. No se vuelve a abrir mientras la nube esté conectada.
+- **La copia local** es el respaldo sin internet (abajo). La memoria propia que el equipo tenía antes, al unirse, se sube una vez y se aparta como `memory.db.antes-de-la-colmena`; la copia nueva se llena desde la nube.
 
 ### Lo que gana además
 
 - **Las reglas valen para todos.** En la entrega 1, quien tenía el token podía escribir en D1 saltándose cuota, detector y cuarentena; ahora toda escritura pasa por el motor, en la nube.
 - **El uso se cuenta.** Hoy la tabla de usos está vacía (0 usos en 184 memorias activas del servidor), porque las búsquedas de los agentes abren la base solo para leer (`src/agent/memory.rs:505`) y en ese modo el motor no anota usos (`src/engine.rs:2783`). En el Durable Object toda llamada abre el motor para escribir, así que el uso se anota siempre.
-- **No hay nada que sincronizar.** No hay réplica, ni conflictos, ni ids que reconciliar, ni relevo de escritor.
+- **No hay conflictos.** Con internet todos escriben en el mismo motor; la copia local nunca escribe por su cuenta, así que no hay ids que reconciliar ni relevo de escritor.
+
+### Sin internet: la copia local
+
+**Cómo se alimenta.** El demonio de cada equipo baja en segundo plano lo nuevo de la nube (`GET /v1/ops?after=seq`) y lo aplica a su copia local con el motor (las operaciones del export, tal cual). Lo hace después de cada llamada que contestó la nube (la respuesta trae el `seq` de la nube, así que sabe si va atrás sin preguntar), cada 10 minutos mientras el demonio está vivo y en cada vuelta del timer del sueño (cada 30 minutos), aunque nadie use ese equipo. **Nunca retrasa una respuesta**: ninguna llamada espera a esa bajada.
+
+**Cuándo se usa.** Si la nube no contesta (sin conexión, o más de 3 s), la llamada la contesta la copia local, y la respuesta lo dice en una línea: `sin conexión: memoria hasta el 2026-12-14 09:12`. Durante el minuto siguiente las llamadas van directo a la copia, sin esperar los 3 s de nuevo; después se vuelve a probar la nube.
+
+**Lo que se escribe sin internet.** La copia local no escribe por su cuenta: si lo hiciera, tendría memorias que la nube no conoce, con ids propios. Lo que se guarda se anota en `<datos>/pending/` como la llamada misma (herramienta, argumentos, vector, momento, sesión). `memory_context` y `memory_search` lo muestran aparte, como «pendiente de subir». Al volver la conexión, el demonio manda cada llamada pendiente a la nube, en orden; el motor de la nube decide con todo lo que ya tiene (si otro equipo guardó lo mismo, la marca como duplicada, como siempre). Luego la copia local baja el resultado. Una pendiente que la nube niega se anota en el siguiente `memory_context`.
+
+**Lo que no hace sin internet**: el sueño (lo hace el soñador, con la nube), ni las órdenes de la persona que cambian la nube (`purge`, `promote`…): esas dicen que no hay conexión.
 
 ### De quién es cada memoria
 
@@ -66,7 +81,7 @@ Cada llamada trae `device` y `session`, y el motor ya guarda `actor` y `session`
 
 1. Conecta con Wrangler (el primero, que despliega) o con el código de enlace de `cloud link` (los demás), como hoy.
 2. Si este equipo tiene memoria propia, **se sube como escrituras nuevas**: cada memoria activa pasa por el motor de la nube, con su fecha, su origen y su agente. Lo que el detector de secretos ve se queda fuera, como en la restauración de hoy. Lo repetido lo junta el siguiente sueño.
-3. El archivo local se aparta (no se borra: es lo único que salva un error en el paso 2). `doctor` recuerda borrarlo pasados 30 días.
+3. El archivo local de antes se aparta como `memory.db.antes-de-la-colmena` (no se borra: es lo único que salva un error en el paso 2; `doctor` recuerda borrarlo pasados 30 días) y la copia local nueva se llena desde la nube, con todo lo de la colmena.
 
 Desaparecen el relevo y `--restore` de la entrega 1.
 
@@ -145,16 +160,17 @@ Nada lleva datos de una cuenta concreta.
 ## Entregas
 
 1. **Prototipo medido.** Compilar el motor a WASM con un `DurableStore`, desplegarlo en una cuenta gratis y medir tamaño, CPU por llamada (buscar, guardar, `memory_context`) y tiempo de respuesta desde el Mac y el servidor, con una memoria del tamaño de la de Iván. Si no cabe en el plan gratis, se vuelve a este documento antes de seguir.
-2. **La colmena.** El Durable Object con el motor, `POST /v1/call`, el motor remoto en la librería, `device` en lo que se ve, la copia en D1, unirse con memoria propia, el mensaje sin conexión.
-3. **El soñador.** Latido, turno, elección, `cloud dreamer`, el sueño que cuenta a todos.
-4. **La bitácora.** Etiquetar las 184, medir la pregunta de Temis y, si pasa, el paso nuevo del sueño, más el cambio de la skill y el aviso de `memory_save`. Se puede hacer en paralelo a la 2.
-5. **Clio** sube su versión fijada y apaga su sueño propio cuando hay nube.
+2. **La colmena.** El Durable Object con el motor, `POST /v1/call`, el motor remoto en la librería, `device` en lo que se ve, la copia en D1, unirse con memoria propia.
+3. **El respaldo sin internet.** La copia local que se alimenta de la nube, el paso a ella cuando no hay conexión y las llamadas pendientes.
+4. **El soñador.** Latido, turno, elección, `cloud dreamer`, el sueño que cuenta a todos.
+5. **La bitácora.** Etiquetar las 184, medir la pregunta de Temis y, si pasa, el paso nuevo del sueño, más el cambio de la skill y el aviso de `memory_save`. Se puede hacer en paralelo a la 2.
+6. **Clio** sube su versión fijada y apaga su sueño propio cuando hay nube.
 
 El arreglo del uso para quien no conecta la nube (archivo local) va aparte, cuando convenga: con la nube conectada se arregla solo.
 
 ## Lo que hay que confirmar
 
-1. **Sin conexión, sin memoria**, cuando la nube está conectada. Es la consecuencia de dejar la base local.
+1. **Sin internet, la copia local contesta y lo escrito queda pendiente** hasta volver la conexión. Los 3 s de espera antes de pasar a la copia (y el minuto sin volver a probar) se pueden ajustar.
 2. **El motor en un Durable Object**, compilado a WASM, con D1 como copia legible. La alternativa (motor en cada equipo con D1 como única base) hace lentas las escrituras y pierde la atomicidad, así que no la recomiendo.
 3. **El soñador por defecto: el que más horas estuvo en línea.** Alternativa: siempre el primero que se conectó.
 4. **La bitácora a cuarentena** (reversible) solo si la medida pasa; si no, solo «para revisar».
@@ -166,4 +182,5 @@ El arreglo del uso para quien no conecta la nube (archivo local) va aparte, cuan
 - Cómo migrar la memoria que la entrega 1 ya subió a D1 hacia el Durable Object (el export de D1 es el del motor: `Engine::import`).
 - El protocolo 2 del Worker y qué pasa con un binario de la entrega 1 que llama a un Worker 2.
 - Los textos de `doctor`, `cloud status` (quién sueña, cuántos equipos) y del mensaje sin conexión.
+- Cómo aplica la copia local las operaciones que baja (el motor de hoy ya sabe importar el export, pero en un archivo vacío) y cómo se reconstruye si se daña o se queda muy atrás.
 - La prueba de dos equipos llamando a la vez contra el Worker servido localmente (`wrangler dev` o miniflare), en Ubuntu y macOS.

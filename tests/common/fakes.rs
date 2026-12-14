@@ -213,6 +213,7 @@ pub fn link_fake_cloud(data: &Path) {
             url: "https://nube.test".into(),
             token: "ab".repeat(32),
             device: "portatil".into(),
+            account: None,
         },
     )
     .unwrap();

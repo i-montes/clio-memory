@@ -10,6 +10,7 @@ fn cfg() -> Config {
         url: "https://clio.example.workers.dev".into(),
         token: "ab".repeat(32),
         device: "portatil".into(),
+        account: None,
     }
 }
 

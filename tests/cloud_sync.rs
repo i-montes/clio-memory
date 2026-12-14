@@ -18,6 +18,7 @@ fn cfg(device: &str) -> Config {
         url: "https://clio.example.workers.dev".into(),
         token: "cd".repeat(32),
         device: device.into(),
+        account: None,
     }
 }
 

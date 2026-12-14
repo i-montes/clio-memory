@@ -1252,6 +1252,7 @@ mod tests {
             url: fakes::FAKE_WORKER_URL.into(),
             token: "ab".repeat(32),
             device: "portatil".into(),
+            account: None,
         };
         cloud::save(&env.data, &cfg).expect("cloud.json");
         let deploys = || {
@@ -1304,7 +1305,12 @@ mod tests {
                 ..fakes::WranglerOpts::default()
             },
         );
-        fakes::fake_cloud_curl(&bin, "");
+        // older until the fake wrangler deployed
+        let b = bin.display();
+        fakes::fake_cloud_curl(
+            &bin,
+            &format!("[ -f '{b}/deployed.jsonc' ] || worker_version=0"),
+        );
         (t, env, bin)
     }
 
@@ -1336,6 +1342,45 @@ mod tests {
             matches!(cloud::load(&env.data), Ok(Answer::Yes(_))),
             "{:?}",
             s.steps
+        );
+        let used = std::fs::read_to_string(bin.join("account")).expect("account");
+        assert!(
+            !used.is_empty() && used.lines().all(|l| l == "id-b"),
+            "{used}"
+        );
+    }
+
+    // The account chosen once is kept: a deploy again (a newer Worker) runs there and asks nothing.
+    #[test]
+    fn the_chosen_account_is_kept_for_the_next_deploy() {
+        let (_t, env, bin) = two_accounts();
+        let mut s = Script {
+            answers: vec![true],
+            inputs: vec!["2".into()],
+            ..Script::default()
+        };
+        cloud_run(&mut s, &env, false, true);
+        let Ok(Answer::Yes(cfg)) = cloud::load(&env.data) else {
+            panic!("{:?}", s.steps)
+        };
+        assert_eq!(cfg.account.as_deref(), Some("id-b"));
+        // a newer Worker to deploy, and a clean record of the account each call ran in
+        for f in ["account", "deployed.jsonc"] {
+            std::fs::remove_file(bin.join(f)).expect(f);
+        }
+        // a connected device always is its cloud's writer
+        std::fs::write(bin.join("writer"), &cfg.device).expect("writer");
+
+        let mut again = Script::default();
+        assert!(
+            crate::cloud_flow::connect(&mut again, &env).is_ok(),
+            "{:?}",
+            again.steps
+        );
+        assert!(
+            again.notes.iter().all(|n| !n.contains("cuentas")),
+            "{:?}",
+            again.notes
         );
         let used = std::fs::read_to_string(bin.join("account")).expect("account");
         assert!(
@@ -1404,6 +1449,7 @@ mod tests {
                 url: dev.url.clone(),
                 token: dev.token.clone(),
                 device: writer.into(),
+                account: None,
             };
             cloud::save(dir, &cfg).expect("cloud.json");
             DeviceA {

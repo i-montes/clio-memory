@@ -530,6 +530,7 @@ mod tests {
             url: url.into(),
             token: "ab".repeat(32),
             device: "ark".into(),
+            account: None,
         }
     }
 

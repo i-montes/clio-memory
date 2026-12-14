@@ -17,6 +17,10 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.17.3
+
+- **La cuenta de Cloudflare se recuerda.** La que se elige en `setup cloud` (cuando la sesión de Wrangler ve varias) queda en `cloud.json` como `account`, y cada despliegue siguiente del Worker (por ejemplo, cuando `update` trae uno más nuevo) corre en ella sin preguntar y sin `CLOUDFLARE_ACCOUNT_ID`. Un `cloud.json` anterior, sin ese campo, se lee igual: pregunta una vez y desde ahí la recuerda.
+
 ### v0.17.2
 
 - **La nube con varias cuentas de Cloudflare.** Si la sesión de Wrangler ve más de una cuenta, `setup cloud` (y la pregunta de `setup`) fallaba en `wrangler d1 list`: sin terminal, Wrangler no elige cuenta y pide `CLOUDFLARE_ACCOUNT_ID`. Ahora lista las cuentas, pregunta en cuál va la nube y corre todo en esa. Con `CLOUDFLARE_ACCOUNT_ID` ya puesto no pregunta.

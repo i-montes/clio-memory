@@ -22,6 +22,7 @@ fn link_a(f: &Fixture, cloud: &DevCloud) -> Config {
         url: cloud.url.clone(),
         token: cloud.token.clone(),
         device: "portatil".into(),
+        account: None,
     };
     save(f._dir.path(), &cfg).unwrap();
     cfg
@@ -118,6 +119,7 @@ fn restore_lib(data: &Path, cloud: &DevCloud, device: &str) -> Config {
         url: cloud.url.clone(),
         token: cloud.token.clone(),
         device: device.into(),
+        account: None,
     };
     let fetched = fetch(&cfg, &*curl_call(PathBuf::from("curl"), 30)).unwrap();
     let last = fetched.last_op;
@@ -536,6 +538,7 @@ fn an_export_that_never_ends_is_refused() {
         url: "https://nube.test".into(),
         token: "ab".repeat(32),
         device: String::new(),
+        account: None,
     };
     const HEADER: &str = r#"{"type":"header","format":"clio-memory-export","format_version":"1.1.0","schema_version":2,"exported_at":1}"#;
     fn op(id: i64) -> String {

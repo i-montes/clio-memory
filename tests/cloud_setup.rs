@@ -283,6 +283,7 @@ fn link_at(data: &std::path::Path, url: &str) -> Vec<u8> {
             url: url.into(),
             token: "ab".repeat(32),
             device: "portatil".into(),
+            account: None,
         },
     )
     .unwrap();

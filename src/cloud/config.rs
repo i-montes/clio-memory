@@ -16,6 +16,10 @@ pub struct Config {
     pub url: String,
     pub token: String,
     pub device: String,
+    /// The Cloudflare account the Worker was deployed to (chosen in `setup` when the session sees
+    /// several): a deploy again runs there without asking. `None` with one account, or for a
+    /// device that joined with the link code.
+    pub account: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -24,6 +28,7 @@ impl std::fmt::Debug for Config {
             .field("url", &self.url)
             .field("token", &"…")
             .field("device", &self.device)
+            .field("account", &self.account)
             .finish()
     }
 }
@@ -74,6 +79,7 @@ fn parse(text: &str) -> Result<Answer, String> {
             url: field("url").ok_or_else(|| fail(&"falta url"))?,
             token: field("token").ok_or_else(|| fail(&"falta token"))?,
             device: field("device").ok_or_else(|| fail(&"falta device"))?,
+            account: field("account"),
         })),
         _ => Err(fail(&"answer no es \"yes\" ni \"no\"")),
     }
@@ -89,7 +95,12 @@ pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
     } else {
         None
     };
-    let value = json!({"url": cfg.url, "token": cfg.token, "device": cfg.device, "answer": "yes"});
+    let mut value =
+        json!({"url": cfg.url, "token": cfg.token, "device": cfg.device, "answer": "yes"});
+    // absent rather than null: a file without an account reads, and hashes, as before
+    if let Some(account) = &cfg.account {
+        value["account"] = json!(account);
+    }
     write_private(data, &config_path(data), &value)?;
     if another {
         remove_file(&super::state_path(data))?;

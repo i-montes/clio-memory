@@ -206,7 +206,11 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     };
     step(screen, "Wrangler", Ok(how))?;
     session(screen, &w)?;
-    w.account = account(screen, &w)?;
+    // the account chosen the first time: a deploy again goes there without asking
+    w.account = match saved.as_ref().and_then(|c| c.account.clone()) {
+        Some(id) => Some(id),
+        None => account(screen, &w)?,
+    };
     let device = match &saved {
         Some(cfg) => cfg.device.clone(),
         None => ask_device(screen, &cloud::device_name(&hostname()))?,
@@ -307,7 +311,12 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     // A cloud already connected keeps its address: the database is its own (its writer is this
     // device), and the person may reach the Worker by a domain of their own.
     let url = saved.as_ref().map_or(printed, |c| c.url.clone());
-    let cfg = Config { url, token, device };
+    let cfg = Config {
+        url,
+        token,
+        device,
+        account: w.account.clone(),
+    };
     match ask_state(&curl, &cfg, 30) {
         Ok(state) => finish(screen, data, &curl, cfg, &state),
         Err(e) => {
@@ -351,7 +360,13 @@ pub fn join(
             ask_device(screen, &cloud::device_name(&hostname()))?
         }
     };
-    let cfg = Config { url, token, device };
+    // joined with the link code: this device never deploys
+    let cfg = Config {
+        url,
+        token,
+        device,
+        account: None,
+    };
     let curl = curl_of(env);
     match ask_state(&curl, &cfg, 30) {
         Ok(state) => finish(screen, &env.data, &curl, cfg, &state),
@@ -688,6 +703,7 @@ pub fn restore(
         url,
         token,
         device: String::new(),
+        account: None,
     };
     let call = curl_call(curl_of(env), 60);
     let fetched = match r::fetch(&cfg, &*call) {

@@ -17,13 +17,14 @@ use crate::model::{
     Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, SearchOpts, Signal, State,
     Stats, Tombstone,
 };
+use crate::restore::{RestoreTx, restore_record};
 use crate::sql::{
-    Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, dec, enc, prefixed,
-    visibility,
+    Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, VERSION, dec, enc,
+    prefixed, visibility,
 };
 use crate::stem::{fts_query, stem_text};
 use crate::store::{NewDecision, NewJob, Store};
-use crate::transfer::ExportRecord;
+use crate::transfer::{ExportRecord, check_header};
 use crate::vector::{VectorIndex, dot_f32, to_blob};
 
 /// A value going into or coming out of SQL.
@@ -199,6 +200,39 @@ fn block_from(r: &[SqlValue]) -> Result<Block> {
 
 /// A `Store` method the prototype does not need yet (docs/superpowers/plans/2026-12-15-colmena-1-prototipo.md).
 // shortcut: prototype, only what save, search and context reach; delivery 2 fills in the rest.
+/// A restore over the host's open transaction.
+struct HostTx<'a>(&'a dyn SqlHost);
+
+impl RestoreTx for HostTx<'_> {
+    fn execute(&mut self, sql: &str, params: &[SqlValue]) -> Result<()> {
+        self.0.execute(sql, params).map(drop)
+    }
+
+    fn actor_kind(&mut self, id: i64) -> Result<Option<String>> {
+        match self
+            .0
+            .query("SELECT kind FROM actors WHERE id = ?1", p![id])?
+            .first()
+            .and_then(|r| r.first())
+        {
+            Some(SqlValue::Text(k)) => Ok(Some(k.clone())),
+            _ => Ok(None),
+        }
+    }
+
+    fn all_changes(&mut self) -> Result<Vec<String>> {
+        Ok(self
+            .0
+            .query("SELECT changes FROM operations", &[])?
+            .into_iter()
+            .filter_map(|r| match r.into_iter().next() {
+                Some(SqlValue::Text(c)) => Some(c),
+                _ => None,
+            })
+            .collect())
+    }
+}
+
 fn todo(method: &'static str) -> Error {
     Error::Unsupported(method)
 }
@@ -303,6 +337,102 @@ impl SqlHostStore {
             .collect::<Result<Vec<_>>>()?;
         cache.insert(key, ids.clone());
         Ok(ids)
+    }
+
+    /// `restore` inside its transaction, as `sqlite`'s: the same checks (`restore_record`), then
+    /// the log folded into the projection.
+    fn restore_in(
+        &self,
+        next: &mut dyn FnMut() -> Result<Option<(u64, ExportRecord)>>,
+    ) -> Result<ExportSummary> {
+        let occupied = self.scalar(
+            "SELECT (SELECT COUNT(*) FROM scopes) + (SELECT COUNT(*) FROM operations)
+                  + (SELECT COUNT(*) FROM actors WHERE NOT (kind = 'System' AND name = ?1))",
+            p![SYSTEM_ACTOR],
+        )?;
+        if occupied > 0 {
+            return Err(Error::InvalidState);
+        }
+        // the internal actor is replaced by the exported one (it may not even be in the file)
+        self.host.execute(
+            "DELETE FROM quota_counter WHERE actor IN (SELECT id FROM actors WHERE name = ?1)",
+            p![SYSTEM_ACTOR],
+        )?;
+        self.host
+            .execute("DELETE FROM actors WHERE name = ?1", p![SYSTEM_ACTOR])?;
+        let mut summary = ExportSummary::default();
+        let mut seen_header = false;
+        let mut purged = HashSet::new();
+        while let Some((line, record)) = next()? {
+            let at_line = |e: Error| match e {
+                Error::BadImport(m) => Error::BadImport(format!("line {line}: {m}")),
+                Error::SqlHost(e) => Error::BadImport(format!("line {line}: {e}")),
+                other => other,
+            };
+            match &record {
+                ExportRecord::Header {
+                    format,
+                    format_version,
+                    schema_version,
+                    ..
+                } => {
+                    if seen_header {
+                        return Err(at_line(Error::BadImport("a second header".into())));
+                    }
+                    check_header(format, format_version, *schema_version, VERSION)
+                        .map_err(at_line)?;
+                    seen_header = true;
+                }
+                _ if !seen_header => {
+                    return Err(at_line(Error::BadImport(
+                        "the first line must be the header".into(),
+                    )));
+                }
+                _ => restore_record(&mut HostTx(&*self.host), &record, &mut purged)
+                    .map_err(at_line)?,
+            }
+            record.tally(&mut summary);
+        }
+        if !seen_header {
+            return Err(Error::BadImport("the file is empty".into()));
+        }
+        self.fold_all().map_err(|e| match e {
+            Error::SqlHost(e) => Error::BadImport(format!("the file is inconsistent: {e}")),
+            other => other,
+        })?;
+        Ok(summary)
+    }
+
+    /// The whole log folded into `memories` (as `sqlite::fold::rebuild_in`).
+    fn fold_all(&self) -> Result<()> {
+        self.host.batch(
+            "DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM operation_memories;",
+        )?;
+        for op in self.ops(
+            &format!("SELECT {OP_COLS} FROM operations ORDER BY id"),
+            &[],
+        )? {
+            for m in op
+                .memory
+                .into_iter()
+                .chain(op.changes.iter().map(|c| c.memory))
+            {
+                self.host.execute(
+                    "INSERT OR IGNORE INTO operation_memories(memory, op) VALUES (?1, ?2)",
+                    p![m.0, op.id.0],
+                )?;
+            }
+            for change in &op.changes {
+                self.apply_change(&change.after)?;
+            }
+            if let (OpKind::Purge, Some(m)) = (op.kind, op.memory) {
+                self.host
+                    .execute("DELETE FROM memories WHERE id = ?1", p![m.0])?;
+                self.host
+                    .execute("DELETE FROM memories_fts WHERE rowid = ?1", p![m.0])?;
+            }
+        }
+        Ok(())
     }
 
     /// Every operation it writes says it came from `device`.
@@ -1226,12 +1356,15 @@ impl Store for SqlHostStore {
         })
     }
 
+    // No embed job: the hive asks the machines for the vectors it lacks (`waiting_for_vectors`).
     fn restore(
         &self,
-        _next: &mut dyn FnMut() -> Result<Option<(u64, ExportRecord)>>,
+        next: &mut dyn FnMut() -> Result<Option<(u64, ExportRecord)>>,
         _embed_job: Option<NewJob>,
     ) -> Result<ExportSummary> {
-        Err(todo("restore"))
+        let out = self.tx(|| self.restore_in(&mut *next));
+        self.cache.clear();
+        out
     }
 
     fn scopes(&self) -> Result<Vec<ScopeInfo>> {

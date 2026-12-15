@@ -476,6 +476,59 @@ impl Hive {
         Ok(json!({ "last_op": last, "ops": ops, "tables": tables, "more": more }).to_string())
     }
 
+    /// `POST /v1/import`: `{piece, last, text}`, a machine's whole export in pieces (each under
+    /// the 1 MB a request may carry, numbered from 0). The last one restores them all into the
+    /// empty hive, ids and all, in one transaction: the first machine to join brings its memory,
+    /// and the copy in D1 goes on from where that machine's left it. `{pieces}`, then
+    /// `{operations, seq}`; a hive that holds anything refuses.
+    pub fn import(&self, request: &str) -> std::result::Result<String, JsError> {
+        let req: Value = serde_json::from_str(request).map_err(fail)?;
+        let piece = req["piece"]
+            .as_i64()
+            .filter(|p| *p >= 0)
+            .ok_or_else(|| fail("piece is required"))?;
+        let text = req["text"]
+            .as_str()
+            .ok_or_else(|| fail("text is required"))?;
+        DoHost
+            .batch("CREATE TABLE IF NOT EXISTS import_pieces(piece INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+            .map_err(fail)?;
+        if piece == 0 {
+            DoHost
+                .execute("DELETE FROM import_pieces", &[])
+                .map_err(fail)?;
+        }
+        DoHost
+            .execute(
+                "INSERT OR REPLACE INTO import_pieces(piece, text) VALUES (?1, ?2)",
+                &[SqlValue::Int(piece), SqlValue::Text(text.to_owned())],
+            )
+            .map_err(fail)?;
+        if req["last"].as_bool() != Some(true) {
+            return Ok(json!({ "pieces": piece + 1 }).to_string());
+        }
+        let mut whole = String::new();
+        for row in DoHost
+            .query("SELECT text FROM import_pieces ORDER BY piece", &[])
+            .map_err(fail)?
+        {
+            if let Some(SqlValue::Text(t)) = row.into_iter().next() {
+                whole.push_str(&t);
+            }
+        }
+        DoHost
+            .execute("DELETE FROM import_pieces", &[])
+            .map_err(fail)?;
+        let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)
+            .map_err(fail)?;
+        let summary = engine.import(&mut whole.as_bytes()).map_err(fail)?;
+        Ok(json!({
+            "operations": summary.operations,
+            "seq": engine.last_op().map_err(fail)?,
+        })
+        .to_string())
+    }
+
     /// `GET /v1/state`: the protocol, where the log is, and the hive's model.
     pub fn state(&self) -> std::result::Result<String, JsError> {
         let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)

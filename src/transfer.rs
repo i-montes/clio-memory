@@ -5,9 +5,7 @@ use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(target_family = "wasm"))]
-use crate::error::Error;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 use crate::model::{
     ActorId, ActorKind, Block, BlockId, DecisionRecord, ExportSummary, MemoryId, MemoryType,
@@ -179,7 +177,6 @@ pub(crate) struct LooseMemory {
     pub source: Option<String>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 /// Accepts the same major version and not a newer minor (the patch never matters), and the schema
 /// this build writes or an older one (schema 2 only added fields and records an older export does
 /// not have); never a newer one.

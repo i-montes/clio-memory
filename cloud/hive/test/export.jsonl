@@ -1,0 +1,15 @@
+{"type":"header","format":"clio-memory-export","format_version":"1.1.0","schema_version":2,"exported_at":1797368239}
+{"type":"scope","id":1,"name":"clio","language":"es","retention_days":null}
+{"type":"scope","id":2,"name":"lecciones","language":"es","retention_days":null}
+{"type":"scope","id":3,"name":"proyecto:join-fixture","language":"es","retention_days":null}
+{"type":"actor","id":1,"name":"agente","kind":"Agent","quota_max":500,"quota_window":3600}
+{"type":"actor","id":2,"name":"mcp:claude-code","kind":"Agent","quota_max":500,"quota_window":3600}
+{"type":"actor","id":3,"name":"persona","kind":"Person","quota_max":200,"quota_window":3600}
+{"type":"actor","id":4,"name":"sesion","kind":"Session","quota_max":30,"quota_window":3600}
+{"type":"actor","id":5,"name":"importador","kind":"Importer","quota_max":100,"quota_window":3600}
+{"type":"operation","id":1,"scope":3,"kind":"Add","memory":1,"changes":[{"memory":1,"before":null,"after":{"id":1,"scope":3,"kind":"Semantic","content":"Elegimos Postgres 16 para pedidos porque ya lo operamos","content_hash":"04358329f7c469acb4a9c695fa9f0c4a8895af16a325b0517fc06fc97cd46c10","topic_key":null,"origin":"Agent","actor":2,"session":"mcp:claude-code","episode":"mcp:claude-code","source":"proyecto:join-fixture","state":"Active","valid_from":1797368235,"valid_to":null,"known_since":1797368235,"replaced_by":null,"supersedes":null,"title":"Postgres 16 para pedidos","category":"Decision"}}],"actor":2,"reason":"new","at":1797368235,"reverts":null,"trace_id":null}
+{"type":"operation","id":2,"scope":3,"kind":"Add","memory":2,"changes":[{"memory":2,"before":null,"after":{"id":2,"scope":3,"kind":"Procedural","content":"Los tests de integración necesitan Docker encendido","content_hash":"ad9a396059fe58de4f8bcec21aeaf7e7d6429bdcbc730fc381fb86820661d7df","topic_key":null,"origin":"Agent","actor":2,"session":"mcp:claude-code","episode":"mcp:claude-code","source":"proyecto:join-fixture","state":"Active","valid_from":1797368235,"valid_to":null,"known_since":1797368235,"replaced_by":null,"supersedes":null}}],"actor":2,"reason":"new","at":1797368235,"reverts":null,"trace_id":null}
+{"type":"block","id":1,"scope":1,"name":"identidad","budget_tokens":150}
+{"type":"block","id":2,"scope":1,"name":"reglas","budget_tokens":200}
+{"type":"block","id":3,"scope":1,"name":"preferencias","budget_tokens":150}
+{"type":"pin","memory":1,"at":1797368235}

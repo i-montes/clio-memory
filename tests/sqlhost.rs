@@ -484,6 +484,34 @@ fn same_script(project: Option<&str>) {
     )
     .unwrap();
     assert_eq!(export(&on_file), export(hive.memory().unwrap().engine()));
+
+    // And the file's whole log restores into an empty hive, ids and all (joining, Task 8).
+    let mut whole = Vec::new();
+    on_file.export(&mut whole).unwrap();
+    let joined = Engine::over_sql(Box::new(MemHost::new()), Arc::new(SystemClock)).unwrap();
+    joined.import(&mut whole.as_slice()).unwrap();
+    let lines = |e: &Engine| {
+        let mut out = Vec::new();
+        e.export(&mut out).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.contains(r#""type":"header""#))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&on_file), lines(&joined));
+    assert_eq!(
+        hits(&joined, joined.scopes().unwrap()[0].id, "postgres pedidos").len(),
+        hits(
+            &on_file,
+            on_file.scopes().unwrap()[0].id,
+            "postgres pedidos"
+        )
+        .len()
+    );
+    // a hive that already holds something takes no second restore
+    assert!(joined.import(&mut whole.as_slice()).is_err());
 }
 
 /// Every run of ten digits (a time in seconds) as `T`.
@@ -782,5 +810,44 @@ fn tools_search_time() {
     });
     println!(
         "engine recall_many {engine_ms:.2} ms · tools memory_search {tools_ms:.2} ms · memory_context {context_ms:.2} ms"
+    );
+}
+
+/// How long joining's restore takes for a memory of 400 (`--ignored --nocapture`): the Durable
+/// Object runs it in one request.
+#[test]
+#[ignore = "timing"]
+fn restore_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = agent::Memory::open_write(
+        dir.path(),
+        &agent::EmbedModel::none(),
+        Some("demo"),
+        "mcp:claude",
+    )
+    .unwrap();
+    for i in 0..400 {
+        let text = format!(
+            "Memoria número {i} sobre el servidor de pruebas, la base de pedidos y el equipo {}",
+            i * 7919 % 1000
+        );
+        m.save(
+            &agent::Draft::plain(&text, clio_memory::MemoryType::Semantic),
+            "mcp:claude",
+            agent::Place::Project,
+            false,
+        )
+        .unwrap();
+    }
+    let mut whole = Vec::new();
+    m.engine().export(&mut whole).unwrap();
+    drop(m);
+    let t = std::time::Instant::now();
+    let joined = Engine::over_sql(Box::new(MemHost::new()), Arc::new(SystemClock)).unwrap();
+    joined.import(&mut whole.as_slice()).unwrap();
+    println!(
+        "restore of 400 memories ({} KB): {:.1} ms",
+        whole.len() / 1024,
+        t.elapsed().as_secs_f64() * 1000.0
     );
 }

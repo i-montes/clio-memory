@@ -172,7 +172,6 @@ pub(crate) fn random_trace_id() -> String {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 /// A trace id (a provider's answer, or one read from an import) is kept only if it is a plain identifier: it ends up in the log and in
 /// exports, so no spaces, control characters or long text.
 pub(crate) fn acceptable(id: &str) -> bool {

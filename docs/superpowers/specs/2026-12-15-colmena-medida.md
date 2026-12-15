@@ -2,7 +2,39 @@
 
 Fecha: 2026-12-15 · Plan: [2026-12-15-colmena-1-prototipo.md](../plans/2026-12-15-colmena-1-prototipo.md) · Diseño: [2026-12-14-colmena-design.md](2026-12-14-colmena-design.md)
 
-## Después: la búsqueda, más barata (2026-12-15, PR siguiente)
+## Entrega 2: medida otra vez, a través de las herramientas (2026-12-15)
+
+**Corrección.** El generador de números de `bench/measure.mjs` era un LCG en números de coma flotante: pasado 2⁵³ pierde precisión y cae en ciclos cortos. Por eso los textos sintéticos de abajo eran menos variados de lo que parecían. Ahora usa mulberry32, con enteros de 32 bits. **Con textos variados de verdad, la búsqueda cuesta más de lo que dice la entrega 1.**
+
+Ahora en el Durable Object corre la capa de herramientas entera (`tools::Session`), como contestará la colmena. Medido con `wrangler dev` en el mismo servidor, tiempo dentro del Durable Object:
+
+| Llamada | 200 activas (p50/p95) | 400 activas (p50/p95) | Filas leídas (400) |
+|---|---|---|---|
+| `memory_search`, cuatro palabras seguidas de una memoria | 16/16 ms | 17/18 ms | 3308 |
+| `memory_search`, dos palabras raras y una común | 14/15 ms | 16/17 ms | 2438 |
+| `memory_context` | 4/5 ms | 5/6 ms | 2333 |
+| `memory_save` (más 8 ms de `/v1/vectors`) | 4/4 ms | | 822 |
+
+En nativo, sobre los mismos datos (`tests/sqlhost.rs`, `tools_search_time`):
+- el motor solo (`recall_many`) tarda 6,8 ms;
+- `memory_search` entero, 8,3 ms: la capa de herramientas agrega un 20 %;
+- `memory_context`, 2,2 ms.
+
+Dentro del Durable Object, el SQL cuesta unas 3 veces lo nativo: cada búsqueda pasa por JavaScript unas 150 filas completas de 800 caracteres. El resto cuesta unas 1,6 veces.
+
+**Ya arreglado en esta medida:**
+- cada petición abre un motor nuevo, pero la copia de los vectores y los ids visibles viven en un `SqlCache` del Durable Object, que se vacía en cada escritura y cuando una transacción falla;
+- la lista de memorias que esperan vector solo se busca después de una escritura (costaba 2–3,5 ms en cada lectura);
+- la cuota del agente solo se escribe si cambió;
+- el uso se anota al buscar en vez de encolarse como `Touch`, porque nadie corre la cola en la nube.
+
+**Lo que todavía no se sabe:** si el límite de 10 ms de CPU del plan gratis vale dentro de un Durable Object.
+- La [página de límites de los Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/) dice 30 s por petición, sin distinguir planes, y que tienen el mismo límite que cualquier Worker.
+- La [página de límites de Workers](https://developers.cloudflare.com/workers/platform/limits/) dice 10 ms en el plan gratis.
+
+Con 10 ms, la búsqueda no cabe hoy.
+
+## Después: la búsqueda, más barata (2026-12-15, PR #28, con el generador defectuoso)
 
 En nativo, la búsqueda se iba así (ms por búsqueda, sobre SQLite en memoria):
 
@@ -16,7 +48,7 @@ En nativo, la búsqueda se iba así (ms por búsqueda, sobre SQLite en memoria):
 
 La cobertura ahora raiza cada palabra distinta una sola vez por búsqueda, solo busca las palabras de la consulta y deja de leer un candidato apenas alcanza la cobertura pedida. El resultado es el mismo: lo prueba `coverage_answers_as_counting_the_query_in_the_text_tokens`. Dentro del Durable Object, la búsqueda pasó de 9–10 ms a **7 ms** con 200 memorias, y de 11–12 a **8 ms** con 400. Cabe bajo los 10 ms con un 20 % de margen. Lo siguiente que más pesa es la búsqueda por texto en SQL, que trae 50 candidatos completos por lugar.
 
-## Veredicto (antes del arreglo)
+## Veredicto (entrega 1, con el generador defectuoso)
 
 | Medida | Meta (plan gratis) | Resultado | ¿Cabe? |
 |---|---|---|---|

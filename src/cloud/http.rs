@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::{Config, PROTOCOL};
+use super::{Config, HIVE_PROTOCOL, PROTOCOL};
 use crate::temis::{esc, run_curl};
 
 /// (method, path, body) → (status, body), or a short reason when there was no answer.
@@ -37,7 +37,8 @@ fn curl_config(
     // The state says its protocol and every caller checks it: a Worker of another protocol still
     // answers it, so setup can tell it is there and deploy over it.
     if (method, path) != ("GET", "/v1/state") {
-        lines.push(format!(r#"header = "X-Clio-Protocol: {PROTOCOL}""#));
+        let protocol = if cfg.hive { HIVE_PROTOCOL } else { PROTOCOL };
+        lines.push(format!(r#"header = "X-Clio-Protocol: {protocol}""#));
     }
     if let Some(b) = body {
         lines.push(r#"header = "Content-Type: application/json""#.into());

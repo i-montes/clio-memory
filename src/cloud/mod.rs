@@ -3,6 +3,7 @@
 
 mod config;
 pub mod http;
+pub mod remote;
 pub mod restore;
 mod sync;
 

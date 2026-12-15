@@ -177,6 +177,10 @@ pub fn sync(data: &Path, call: &Call) -> Pass {
         Ok(_) => return Pass::Off,
         Err(e) => return Pass::Refused(e),
     };
+    // The hive is the memory: the calls write to it, and the local file has nothing to upload.
+    if cfg.hive {
+        return Pass::Nothing;
+    }
     let seen = state(data);
     if seen.stopped_with.is_some() && seen.stopped_with == config {
         return match seen.displaced_by {
@@ -531,6 +535,7 @@ mod tests {
             token: "ab".repeat(32),
             device: "ark".into(),
             account: None,
+            hive: false,
         }
     }
 

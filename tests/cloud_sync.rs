@@ -19,6 +19,7 @@ fn cfg(device: &str) -> Config {
         token: "cd".repeat(32),
         device: device.into(),
         account: None,
+        hive: false,
     }
 }
 

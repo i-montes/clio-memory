@@ -214,6 +214,7 @@ pub fn link_fake_cloud(data: &Path) {
             token: "ab".repeat(32),
             device: "portatil".into(),
             account: None,
+            hive: false,
         },
     )
     .unwrap();

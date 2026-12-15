@@ -65,8 +65,15 @@ pub enum Error {
     /// Temis on this machine: the request, the model or the run failed (Clio takes it as no answer).
     #[error("judge failed: {0}")]
     Judge(String),
+    /// The store under this engine cannot do it (a file backup in a Durable Object, say).
+    #[error("not supported by this store: {0}")]
+    Unsupported(&'static str),
+    /// The SQL host (a Durable Object's storage) failed, or gave a value of the wrong type.
+    #[error("sql host: {0}")]
+    SqlHost(String),
     #[error("import rejected: {0}")]
     BadImport(String),
+    #[cfg(not(target_family = "wasm"))]
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]

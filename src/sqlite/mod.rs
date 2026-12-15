@@ -9,7 +9,6 @@ use rusqlite::types::Type;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, named_params, params,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::{Error, Result};
@@ -23,6 +22,8 @@ use crate::model::{
 use crate::normalize::{content_hash, normalize};
 use crate::platform::{self, WriterLock};
 use crate::secrets::find_secret;
+use crate::sql::{Candidate, MEM_COLS, OP_COLS, dec, enc, nearest_sql, prefixed, visibility};
+pub(crate) use crate::sql::{SYSTEM_ACTOR, scrub};
 use crate::stem::fts_query;
 use crate::store::{NewDecision, NewJob, Store};
 use crate::telemetry::acceptable;
@@ -34,21 +35,6 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-const MEM_COLS: &str = "id, scope, kind, content, content_hash, topic_key, origin, actor, session, \
-    episode, source, state, valid_from, valid_to, known_since, replaced_by, supersedes, title, category";
-const OP_COLS: &str = "id, scope, kind, memory, changes, actor, reason, at, reverts, trace_id";
-
-/// Enums are stored as their bare variant name.
-fn enc<T: Serialize>(v: &T) -> String {
-    serde_json::to_string(v)
-        .map(|s| s.trim_matches('"').to_owned())
-        .unwrap_or_default()
-}
-
-fn dec<T: DeserializeOwned>(s: &str) -> std::result::Result<T, serde_json::Error> {
-    serde_json::from_str(&format!("\"{s}\""))
-}
-
 fn conv_err(i: usize, e: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(i, Type::Text, Box::new(e))
 }
@@ -56,49 +42,6 @@ fn conv_err(i: usize, e: serde_json::Error) -> rusqlite::Error {
 fn dec_at<T: DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
     let s: String = r.get(i)?;
     dec(&s).map_err(|e| conv_err(i, e))
-}
-
-/// `cols` with every column name prefixed by `alias.`, for queries that join tables.
-fn prefixed(cols: &str, alias: &str) -> String {
-    cols.split(", ")
-        .map(|c| format!("{alias}.{c}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// SQL conditions (over alias `m`, named params `:as_of`, `:known_at`, `:kind`) deciding which
-/// memories a read may see. Text and vector search share it so they can never disagree.
-/// Without `as_of`/`known_at` only active memories match; with either, replaced ones count too
-/// (they were true once). Quarantine only with `include_quarantine`.
-fn visibility(opts: &SearchOpts) -> String {
-    let mut states = vec!["'Active'"];
-    if opts.as_of.is_some() || opts.known_at.is_some() {
-        states.push("'Replaced'");
-    }
-    if opts.include_quarantine {
-        states.push("'Quarantine'");
-    }
-    format!(
-        "m.state IN ({})
-         AND (:as_of IS NULL OR (m.valid_from <= :as_of AND (m.valid_to IS NULL OR m.valid_to > :as_of
-              OR (:known_at IS NOT NULL AND m.replaced_by IS NOT NULL
-                  AND (SELECT r.known_since FROM memories r WHERE r.id = m.replaced_by) > :known_at))))
-         AND (:known_at IS NULL OR m.known_since <= :known_at)
-         AND (:kind IS NULL OR m.kind = :kind)",
-        states.join(", ")
-    )
-}
-
-/// The vector scan. It must be driven from `vectors` (CROSS JOIN fixes the order): walking
-/// `memories` by its scope index and jumping to `vectors` row by row is ~8x slower at 50 000
-/// memories (578 ms vs 71 ms for a whole `recall`), because every row becomes a random read.
-fn nearest_sql(opts: &SearchOpts) -> String {
-    format!(
-        "SELECT v.memory, v.vec FROM vectors v
-         CROSS JOIN memories m ON m.id = v.memory
-         WHERE v.model = :model AND v.dim = :dim AND m.scope = :scope AND {}",
-        visibility(opts)
-    )
 }
 
 fn history_sql() -> String {
@@ -177,9 +120,6 @@ fn requeue(conn: &Connection, id: i64, at: i64, now: i64, error: &str) -> Result
     }
     Ok(())
 }
-
-/// The internal actor that signs background operations; the name prefix is reserved.
-pub(crate) const SYSTEM_ACTOR: &str = "clio-memory:system";
 
 const DECISION_COLS: &str =
     "id, scope, op, provider, mode, status, choice, confidence, reason, acted, at";
@@ -735,37 +675,6 @@ fn op_from(r: &Row<'_>) -> rusqlite::Result<Operation> {
     })
 }
 
-/// A scan result ordered by quality: higher score is greater, and between equal scores the
-/// lower id is greater (so ties come out in id order).
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Candidate {
-    key: u32,
-    tie: Reverse<i64>,
-    id: MemoryId,
-    score_bits: u32,
-}
-
-impl Candidate {
-    fn new(id: MemoryId, score: f32) -> Self {
-        let bits = score.to_bits();
-        // maps f32 to an unsigned integer with the same order as the float
-        let key = if bits & 0x8000_0000 != 0 {
-            !bits
-        } else {
-            bits | 0x8000_0000
-        };
-        Self {
-            key,
-            tie: Reverse(id.0),
-            id,
-            score_bits: bits,
-        }
-    }
-    fn score(&self) -> f32 {
-        f32::from_bits(self.score_bits)
-    }
-}
-
 /// Above this many bytes of vectors a search scans the file instead of keeping a copy in memory
 /// (about 250 000 memories of 256 dimensions).
 const MAX_VECTOR_CACHE_BYTES: usize = 256 << 20;
@@ -1135,19 +1044,6 @@ fn append_in(
         insert_job(tx, job)?;
     }
     Ok(id)
-}
-
-/// Empties what identifies a memory's content in a snapshot; ids, state, validity and the
-/// `replaced_by` / `supersedes` links stay, so the chain around it is not broken.
-pub(crate) fn scrub(row: &mut MemoryRow) {
-    row.content.clear();
-    row.content_hash.clear();
-    row.topic_key = None;
-    row.session = None;
-    row.episode = None;
-    row.source = None;
-    row.title = None;
-    row.category = None;
 }
 
 /// One memory's purge, in its own transaction (see `Store::purge`); the caller rewrites the file.

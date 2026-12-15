@@ -26,7 +26,6 @@ model2vec-rs = { version = "0.3.0", default-features = false, features = ["fancy
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"], optional = true }
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
 regex = "1.13.1"
-rusqlite = { version = "0.41.1", features = ["bundled", "backup"] }
 rust-stemmers = "1.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
@@ -39,6 +38,10 @@ unicode-normalization = "0.1.26"
 # draws with, so the theme's styles are its type.
 cliclack = { version = "0.5.7", optional = true }
 console = { version = "0.16.6", optional = true }
+
+# Native only: on wasm32 (the engine in a Durable Object) the SQLite is the host's, through `SqlHost`.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rusqlite = { version = "0.41.1", features = ["bundled", "backup"] }
 
 [lints.rust]
 unsafe_code = "forbid"

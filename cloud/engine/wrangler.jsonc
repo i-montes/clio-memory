@@ -1,0 +1,11 @@
+// The hive prototype (delivery 1). Measured with `wrangler deploy --dry-run` and `wrangler dev`;
+// never deployed. No account here.
+{
+  "name": "clio-memory-prototipo",
+  "main": "js/worker.js",
+  "compatibility_date": "2026-11-01",
+  "build": { "command": "./build.sh" },
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false }],
+  "durable_objects": { "bindings": [{ "name": "MEMORY", "class_name": "Memory" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Memory"] }]
+}

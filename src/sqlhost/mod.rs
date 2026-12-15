@@ -7,7 +7,7 @@
 //! export, restore, stats and `doctor` (the local copy and the dreamer, deliveries 3 and 4).
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{Error, Result};
@@ -17,12 +17,14 @@ use crate::model::{
     Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, SearchOpts, Signal, State,
     Stats, Tombstone,
 };
+use crate::restore::{RestoreTx, restore_record};
 use crate::sql::{
-    Candidate, DDL, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, dec, enc, prefixed, visibility,
+    Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, VERSION, dec, enc,
+    prefixed, visibility,
 };
 use crate::stem::{fts_query, stem_text};
 use crate::store::{NewDecision, NewJob, Store};
-use crate::transfer::ExportRecord;
+use crate::transfer::{ExportRecord, check_header};
 use crate::vector::{VectorIndex, dot_f32, to_blob};
 
 /// A value going into or coming out of SQL.
@@ -198,6 +200,39 @@ fn block_from(r: &[SqlValue]) -> Result<Block> {
 
 /// A `Store` method the prototype does not need yet (docs/superpowers/plans/2026-12-15-colmena-1-prototipo.md).
 // shortcut: prototype, only what save, search and context reach; delivery 2 fills in the rest.
+/// A restore over the host's open transaction.
+struct HostTx<'a>(&'a dyn SqlHost);
+
+impl RestoreTx for HostTx<'_> {
+    fn execute(&mut self, sql: &str, params: &[SqlValue]) -> Result<()> {
+        self.0.execute(sql, params).map(drop)
+    }
+
+    fn actor_kind(&mut self, id: i64) -> Result<Option<String>> {
+        match self
+            .0
+            .query("SELECT kind FROM actors WHERE id = ?1", p![id])?
+            .first()
+            .and_then(|r| r.first())
+        {
+            Some(SqlValue::Text(k)) => Ok(Some(k.clone())),
+            _ => Ok(None),
+        }
+    }
+
+    fn all_changes(&mut self) -> Result<Vec<String>> {
+        Ok(self
+            .0
+            .query("SELECT changes FROM operations", &[])?
+            .into_iter()
+            .filter_map(|r| match r.into_iter().next() {
+                Some(SqlValue::Text(c)) => Some(c),
+                _ => None,
+            })
+            .collect())
+    }
+}
+
 fn todo(method: &'static str) -> Error {
     Error::Unsupported(method)
 }
@@ -205,6 +240,8 @@ fn todo(method: &'static str) -> Error {
 pub struct SqlHostStore {
     host: Box<dyn SqlHost>,
     cache: SqlCache,
+    /// The machine that called (the hive's `device`), written in every operation.
+    device: Option<String>,
 }
 
 /// What a SQL host store keeps decoded between requests, for the next store over the same
@@ -221,6 +258,8 @@ struct Caches {
     /// The ids `nearest` may return, per scope and visibility, until a memory changes: a search
     /// asks for the neighbors of each hit, and each would read the whole scope again.
     visible: Mutex<HashMap<String, Vec<i64>>>,
+    /// Each scope's language: set when the scope is made, never changed.
+    languages: Mutex<HashMap<i64, String>>,
 }
 
 impl SqlCache {
@@ -235,6 +274,11 @@ impl SqlCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.0
+            .languages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -246,9 +290,14 @@ struct VecCopy {
 
 impl SqlHostStore {
     /// Creates the schema when the database has none.
-    // shortcut: no schema version (a Durable Object has no PRAGMA user_version); delivery 2 stores one.
+    // shortcut: no schema version (a Durable Object has no PRAGMA user_version); the first change to a
+    // hive that already has data needs one.
     pub fn new(host: Box<dyn SqlHost>, cache: SqlCache) -> Result<Self> {
-        let store = Self { host, cache };
+        let store = Self {
+            host,
+            cache,
+            device: None,
+        };
         let found = store.scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
             &[],
@@ -256,10 +305,140 @@ impl SqlHostStore {
         if found == 0 {
             store.tx(|| {
                 store.host.batch(DDL)?;
-                store.host.batch(V2_TABLES)
+                store.host.batch(V2_TABLES)?;
+                store.host.batch(HIVE_TABLES)
             })?;
         }
         Ok(store)
+    }
+
+    /// The ids `nearest` and `search_covering` may return in `scope`, kept until a memory changes.
+    fn visible_ids(&self, scope: ScopeId, opts: &SearchOpts) -> Result<Vec<i64>> {
+        let sql = format!(
+            "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
+            visibility(opts)
+        );
+        let mut params: Vec<SqlValue> = vec![scope.0.into()];
+        params.extend(visibility_params(opts));
+        let key = format!("{sql}|{params:?}");
+        let mut cache = self
+            .cache
+            .0
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(ids) = cache.get(&key) {
+            return Ok(ids.clone());
+        }
+        let ids = self
+            .rows(&sql, &params)?
+            .iter()
+            .map(|r| Cols(r).i64(0))
+            .collect::<Result<Vec<_>>>()?;
+        cache.insert(key, ids.clone());
+        Ok(ids)
+    }
+
+    /// `restore` inside its transaction, as `sqlite`'s: the same checks (`restore_record`), then
+    /// the log folded into the projection.
+    fn restore_in(
+        &self,
+        next: &mut dyn FnMut() -> Result<Option<(u64, ExportRecord)>>,
+    ) -> Result<ExportSummary> {
+        let occupied = self.scalar(
+            "SELECT (SELECT COUNT(*) FROM scopes) + (SELECT COUNT(*) FROM operations)
+                  + (SELECT COUNT(*) FROM actors WHERE NOT (kind = 'System' AND name = ?1))",
+            p![SYSTEM_ACTOR],
+        )?;
+        if occupied > 0 {
+            return Err(Error::InvalidState);
+        }
+        // the internal actor is replaced by the exported one (it may not even be in the file)
+        self.host.execute(
+            "DELETE FROM quota_counter WHERE actor IN (SELECT id FROM actors WHERE name = ?1)",
+            p![SYSTEM_ACTOR],
+        )?;
+        self.host
+            .execute("DELETE FROM actors WHERE name = ?1", p![SYSTEM_ACTOR])?;
+        let mut summary = ExportSummary::default();
+        let mut seen_header = false;
+        let mut purged = HashSet::new();
+        while let Some((line, record)) = next()? {
+            let at_line = |e: Error| match e {
+                Error::BadImport(m) => Error::BadImport(format!("line {line}: {m}")),
+                Error::SqlHost(e) => Error::BadImport(format!("line {line}: {e}")),
+                other => other,
+            };
+            match &record {
+                ExportRecord::Header {
+                    format,
+                    format_version,
+                    schema_version,
+                    ..
+                } => {
+                    if seen_header {
+                        return Err(at_line(Error::BadImport("a second header".into())));
+                    }
+                    check_header(format, format_version, *schema_version, VERSION)
+                        .map_err(at_line)?;
+                    seen_header = true;
+                }
+                _ if !seen_header => {
+                    return Err(at_line(Error::BadImport(
+                        "the first line must be the header".into(),
+                    )));
+                }
+                _ => restore_record(&mut HostTx(&*self.host), &record, &mut purged)
+                    .map_err(at_line)?,
+            }
+            record.tally(&mut summary);
+        }
+        if !seen_header {
+            return Err(Error::BadImport("the file is empty".into()));
+        }
+        self.fold_all().map_err(|e| match e {
+            Error::SqlHost(e) => Error::BadImport(format!("the file is inconsistent: {e}")),
+            other => other,
+        })?;
+        Ok(summary)
+    }
+
+    /// The whole log folded into `memories` (as `sqlite::fold::rebuild_in`).
+    fn fold_all(&self) -> Result<()> {
+        self.host.batch(
+            "DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM operation_memories;",
+        )?;
+        for op in self.ops(
+            &format!("SELECT {OP_COLS} FROM operations ORDER BY id"),
+            &[],
+        )? {
+            for m in op
+                .memory
+                .into_iter()
+                .chain(op.changes.iter().map(|c| c.memory))
+            {
+                self.host.execute(
+                    "INSERT OR IGNORE INTO operation_memories(memory, op) VALUES (?1, ?2)",
+                    p![m.0, op.id.0],
+                )?;
+            }
+            for change in &op.changes {
+                self.apply_change(&change.after)?;
+            }
+            if let (OpKind::Purge, Some(m)) = (op.kind, op.memory) {
+                self.host
+                    .execute("DELETE FROM memories WHERE id = ?1", p![m.0])?;
+                self.host
+                    .execute("DELETE FROM memories_fts WHERE rowid = ?1", p![m.0])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every operation it writes says it came from `device`.
+    pub(crate) fn for_device(mut self, device: Option<String>) -> Self {
+        self.device = device;
+        self
     }
 
     fn tx<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
@@ -385,8 +564,8 @@ impl SqlHostStore {
         jobs: &[NewJob],
     ) -> Result<OpId> {
         let id = OpId(self.insert(
-            "INSERT INTO operations(scope, kind, memory, changes, actor, reason, at, reverts, trace_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO operations(scope, kind, memory, changes, actor, reason, at, reverts, trace_id, device)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             p![
                 op.scope.0,
                 enc(&op.kind),
@@ -397,6 +576,7 @@ impl SqlHostStore {
                 op.at,
                 op.reverts.map(|o| o.0),
                 op.trace_id.clone(),
+                self.device.clone(),
             ],
         )?);
         for m in op
@@ -521,32 +701,9 @@ impl VectorIndex for SqlHostStore {
         let Some(copy) = copy.as_ref() else {
             return Ok(Vec::new());
         };
-        let sql = format!(
-            "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
-            visibility(opts)
-        );
-        let mut params: Vec<SqlValue> = vec![scope.0.into()];
-        params.extend(visibility_params(opts));
-        let key = format!("{sql}|{params:?}");
-        let mut cache = self
-            .cache
-            .0
-            .visible
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let visible = match cache.get(&key) {
-            Some(ids) => ids,
-            None => {
-                let ids = self
-                    .rows(&sql, &params)?
-                    .iter()
-                    .map(|r| Cols(r).i64(0))
-                    .collect::<Result<Vec<_>>>()?;
-                cache.entry(key).or_insert(ids)
-            }
-        };
+        let visible = self.visible_ids(scope, opts)?;
         let mut best: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
-        for &id in visible {
+        for &id in &visible {
             let Some(v) = copy.by_id.get(&id) else {
                 continue;
             };
@@ -575,10 +732,24 @@ impl Store for SqlHostStore {
     }
 
     fn scope_language(&self, scope: ScopeId) -> Result<String> {
-        self.first("SELECT language FROM scopes WHERE id = ?1", p![scope.0])?
+        let languages = &self.cache.0.languages;
+        if let Some(l) = languages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&scope.0)
+        {
+            return Ok(l.clone());
+        }
+        let language = self
+            .first("SELECT language FROM scopes WHERE id = ?1", p![scope.0])?
             .map(|r| Cols(&r).text(0))
             .transpose()?
-            .ok_or(Error::UnknownScope)
+            .ok_or(Error::UnknownScope)?;
+        languages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(scope.0, language.clone());
+        Ok(language)
     }
 
     fn register_actor(&self, name: &str, kind: ActorKind, quota: Quota) -> Result<ActorId> {
@@ -1002,15 +1173,18 @@ impl Store for SqlHostStore {
     }
 
     fn record_usages(&self, uses: &[(MemoryId, i64)]) -> Result<()> {
+        // One statement for all of them: [[id, at]…], each counted once per time it is named.
+        let pairs: Vec<[i64; 2]> = uses.iter().map(|(id, at)| [id.0, *at]).collect();
+        let pairs = serde_json::to_string(&pairs).unwrap_or_default();
         self.tx(|| {
-            for (id, at) in uses {
-                self.host.execute(
-                    "INSERT INTO usage(memory, uses, last_used)
-                     SELECT ?1, 1, ?2 WHERE EXISTS(SELECT 1 FROM memories WHERE id = ?1)
-                     ON CONFLICT(memory) DO UPDATE SET uses = uses + 1, last_used = MAX(last_used, ?2)",
-                    p![id.0, *at],
-                )?;
-            }
+            self.host.execute(
+                "INSERT INTO usage(memory, uses, last_used)
+                 SELECT json_extract(value, '$[0]'), 1, json_extract(value, '$[1]') FROM json_each(?1)
+                 WHERE EXISTS(SELECT 1 FROM memories WHERE id = json_extract(value, '$[0]'))
+                 ON CONFLICT(memory) DO UPDATE SET uses = uses + 1,
+                     last_used = MAX(last_used, excluded.last_used)",
+                p![pairs.as_str()],
+            )?;
             Ok(())
         })
     }
@@ -1044,22 +1218,153 @@ impl Store for SqlHostStore {
         Err(todo("doctor"))
     }
 
+    // The file's `export_all`, read in one transaction. No decisions: the hive registers no
+    // deciders, so it never writes one.
     fn export_snapshot(
         &self,
-        _now: i64,
-        _after_op: i64,
+        now: i64,
+        after_op: i64,
         _after_decision: i64,
-        _f: &mut dyn FnMut(ExportRecord) -> Result<()>,
+        f: &mut dyn FnMut(ExportRecord) -> Result<()>,
     ) -> Result<()> {
-        Err(todo("export_snapshot"))
+        self.tx(|| {
+            f(ExportRecord::Header {
+                format: crate::transfer::EXPORT_FORMAT.into(),
+                format_version: crate::transfer::EXPORT_FORMAT_VERSION.into(),
+                schema_version: crate::sql::VERSION,
+                exported_at: now,
+            })?;
+            let each = |sql: &str,
+                        params: &[SqlValue],
+                        make: &dyn Fn(Cols) -> Result<ExportRecord>,
+                        f: &mut dyn FnMut(ExportRecord) -> Result<()>|
+             -> Result<()> {
+                for r in self.rows(sql, params)? {
+                    f(make(Cols(&r))?)?;
+                }
+                Ok(())
+            };
+            each(
+                "SELECT id, name, language, retention_days FROM scopes ORDER BY id",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Scope {
+                        id: ScopeId(c.i64(0)?),
+                        name: c.text(1)?,
+                        language: c.text(2)?,
+                        retention_days: c.opt_i64(3)?.and_then(|d| u32::try_from(d).ok()),
+                    })
+                },
+                f,
+            )?;
+            each(
+                "SELECT id, name, kind, quota_max, quota_window FROM actors ORDER BY id",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Actor {
+                        id: ActorId(c.i64(0)?),
+                        name: c.text(1)?,
+                        kind: c.dec(2)?,
+                        quota_max: c.u32(3)?,
+                        quota_window: c.i64(4)?,
+                    })
+                },
+                f,
+            )?;
+            for r in self.rows(
+                &format!("SELECT {OP_COLS} FROM operations WHERE id > ?1 ORDER BY id"),
+                p![after_op],
+            )? {
+                f(ExportRecord::Operation(op_from(&r)?))?;
+            }
+            for r in self.rows(
+                "SELECT id, scope, name, budget_tokens FROM blocks ORDER BY id",
+                &[],
+            )? {
+                f(ExportRecord::Block(block_from(&r)?))?;
+            }
+            each(
+                "SELECT block, position, memory FROM block_memories ORDER BY block, position",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::BlockMemory {
+                        block: BlockId(c.i64(0)?),
+                        position: c.i64(1)?,
+                        memory: MemoryId(c.i64(2)?),
+                    })
+                },
+                f,
+            )?;
+            each(
+                "SELECT memory, uses, last_used FROM usage ORDER BY memory",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Usage {
+                        memory: MemoryId(c.i64(0)?),
+                        uses: c.u32(1)?,
+                        last_used: c.i64(2)?,
+                    })
+                },
+                f,
+            )?;
+            each(
+                "SELECT id, memory, actor, signal, at, spent FROM feedback ORDER BY id",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Feedback {
+                        id: c.i64(0)?,
+                        memory: MemoryId(c.i64(1)?),
+                        actor: ActorId(c.i64(2)?),
+                        signal: c.dec(3)?,
+                        at: c.i64(4)?,
+                        spent: c.i64(5)? != 0,
+                    })
+                },
+                f,
+            )?;
+            for (table, pin) in [("pins", true), ("reviews", false)] {
+                each(
+                    &format!("SELECT memory, at FROM {table} ORDER BY memory"),
+                    &[],
+                    &|c| {
+                        let (memory, at) = (MemoryId(c.i64(0)?), c.i64(1)?);
+                        Ok(if pin {
+                            ExportRecord::Pin { memory, at }
+                        } else {
+                            ExportRecord::Review { memory, at }
+                        })
+                    },
+                    f,
+                )?;
+            }
+            each(
+                "SELECT source, target, relation, by, confidence, at FROM relations ORDER BY source, target",
+                &[],
+                &|c| {
+                    #[allow(clippy::cast_possible_truncation)] // stored from an f32
+                    Ok(ExportRecord::Relation {
+                        source: MemoryId(c.i64(0)?),
+                        target: MemoryId(c.i64(1)?),
+                        relation: c.dec(2)?,
+                        by: c.text(3)?,
+                        confidence: c.f64(4)? as f32,
+                        at: c.i64(5)?,
+                    })
+                },
+                f,
+            )
+        })
     }
 
+    // No embed job: the hive asks the machines for the vectors it lacks (`waiting_for_vectors`).
     fn restore(
         &self,
-        _next: &mut dyn FnMut() -> Result<Option<(u64, ExportRecord)>>,
+        next: &mut dyn FnMut() -> Result<Option<(u64, ExportRecord)>>,
         _embed_job: Option<NewJob>,
     ) -> Result<ExportSummary> {
-        Err(todo("restore"))
+        let out = self.tx(|| self.restore_in(&mut *next));
+        self.cache.clear();
+        out
     }
 
     fn scopes(&self) -> Result<Vec<ScopeInfo>> {
@@ -1120,6 +1425,40 @@ impl Store for SqlHostStore {
         .ok_or(Error::NotFound)
     }
 
+    fn device(&self) -> Option<&str> {
+        self.device.as_deref()
+    }
+
+    fn devices(&self, ids: &[MemoryId]) -> Result<HashMap<MemoryId, String>> {
+        // The first operation that touched each memory made it (SQLite takes the bare column
+        // from the row of the MIN).
+        self.rows(
+            "SELECT om.memory, o.device, MIN(o.id) FROM operation_memories om
+             JOIN operations o ON o.id = om.op
+             WHERE om.memory IN (SELECT value FROM json_each(?1)) GROUP BY om.memory",
+            p![id_list(ids)],
+        )?
+        .iter()
+        .filter_map(|r| {
+            let c = Cols(r);
+            match (c.i64(0), c.opt_text(1)) {
+                (Ok(id), Ok(Some(d))) => Some(Ok((MemoryId(id), d))),
+                (Err(e), _) | (_, Err(e)) => Some(Err(e)),
+                _ => None,
+            }
+        })
+        .collect()
+    }
+
+    fn get_many(&self, ids: &[MemoryId]) -> Result<Vec<MemoryRow>> {
+        self.memories(
+            &format!(
+                "SELECT {MEM_COLS} FROM memories WHERE id IN (SELECT value FROM json_each(?1))"
+            ),
+            p![id_list(ids)],
+        )
+    }
+
     fn list(
         &self,
         scope: ScopeId,
@@ -1165,6 +1504,64 @@ impl Store for SqlHostStore {
 
     fn history(&self, id: MemoryId) -> Result<Vec<Operation>> {
         self.ops(&crate::sql::history_sql(), p![id.0])
+    }
+
+    // A scope with nothing visible answers without the full-text scan: `MATCH` reads the index of
+    // every scope before the join drops the others'.
+    // In SQL, on the indexed text (`stem_text` of title and content, the stems `Coverage` would
+    // find): nothing is stemmed again here, and only the hits that cover cross into the host.
+    // The coverage is counted on the `search` page itself, so the answer is the default's.
+    fn search_covering(
+        &self,
+        scope: ScopeId,
+        query: &str,
+        opts: &SearchOpts,
+        wanted: &HashSet<String>,
+        needed: f64,
+    ) -> Result<Vec<Hit>> {
+        let Some(q) = fts_query(&self.scope_language(scope)?, query) else {
+            return Ok(Vec::new());
+        };
+        if self.visible_ids(scope, opts)?.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cols = prefixed(MEM_COLS, "m");
+        let mut params: Vec<SqlValue> = vec![q.into(), scope.0.into()];
+        params.extend(visibility_params(opts));
+        params.push(opts.limit.into());
+        let mut found = Vec::new();
+        for (i, w) in wanted.iter().enumerate() {
+            found.push(format!(
+                "(instr(' ' || indexed || ' ', ' ' || :w{i} || ' ') > 0)"
+            ));
+            params.push(w.as_str().into());
+        }
+        let found = if found.is_empty() {
+            "0".to_owned()
+        } else {
+            found.join(" + ")
+        };
+        params.push(needed.into());
+        let rows = self.rows(
+            &format!(
+                "SELECT * FROM (
+                     SELECT {cols}, -bm25(memories_fts) AS score, memories_fts.text AS indexed
+                     FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid
+                     WHERE memories_fts MATCH :q AND m.scope = :scope AND {}
+                     ORDER BY score DESC, m.id LIMIT :limit)
+                 WHERE {found} >= :needed ORDER BY score DESC, id",
+                visibility(opts)
+            ),
+            &params,
+        )?;
+        rows.iter()
+            .map(|r| {
+                Ok(Hit {
+                    memory: memory_from(r)?,
+                    score: Cols(r).f64(19)?,
+                })
+            })
+            .collect()
     }
 
     fn operation(&self, id: OpId) -> Result<Operation> {

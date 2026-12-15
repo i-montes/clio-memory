@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{
     ActorId, ActorInfo, ActorKind, Block, BlockId, Check, Choice, DeciderMode, DecisionRecord,
     DecisionStatus, ExportSummary, Hit, JobKind, JobRecord, JobState, MemoryId, MemoryRow,
@@ -242,6 +242,27 @@ pub trait Store: VectorIndex + Send + Sync {
     fn decisions(&self, scope: ScopeId, from: i64, to: i64) -> Result<Vec<DecisionRecord>>;
 
     fn get(&self, id: MemoryId) -> Result<MemoryRow>;
+    /// The machine this store writes for (the hive's caller); `None` for the local file.
+    fn device(&self) -> Option<&str> {
+        None
+    }
+    /// The machine whose operation made each of `ids`, for those that have one (the hive's).
+    fn devices(&self, _ids: &[MemoryId]) -> Result<std::collections::HashMap<MemoryId, String>> {
+        Ok(Default::default())
+    }
+    /// The memories of `ids` that exist, in any order. One statement where a statement costs
+    /// (a Durable Object); the default reads them one by one.
+    fn get_many(&self, ids: &[MemoryId]) -> Result<Vec<MemoryRow>> {
+        let mut rows = Vec::with_capacity(ids.len());
+        for &id in ids {
+            match self.get(id) {
+                Ok(row) => rows.push(row),
+                Err(Error::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(rows)
+    }
     fn list(
         &self,
         scope: ScopeId,
@@ -252,6 +273,28 @@ pub trait Store: VectorIndex + Send + Sync {
     /// syntax. Without `as_of`/`known_at` only active memories match; with either, replaced
     /// ones count too (they were true once). Quarantine only with `include_quarantine`.
     fn search(&self, scope: ScopeId, query: &str, opts: &SearchOpts) -> Result<Vec<Hit>>;
+    /// `search`, keeping only the hits whose title and content hold at least `needed` of the
+    /// stems `wanted` (what `recall` calls covering the query). A store that keeps the indexed
+    /// text can ask it without stemming each hit again.
+    fn search_covering(
+        &self,
+        scope: ScopeId,
+        query: &str,
+        opts: &SearchOpts,
+        wanted: &std::collections::HashSet<String>,
+        needed: f64,
+    ) -> Result<Vec<Hit>> {
+        let lang = self.scope_language(scope)?;
+        let mut coverage = crate::stem::Coverage::new(&lang, wanted, needed);
+        Ok(self
+            .search(scope, query, opts)?
+            .into_iter()
+            .filter(|h| match &h.memory.title {
+                Some(t) => coverage.covers(&format!("{t}\n{}", h.memory.content)),
+                None => coverage.covers(&h.memory.content),
+            })
+            .collect())
+    }
     /// Operations touching the memory, oldest first.
     fn history(&self, id: MemoryId) -> Result<Vec<Operation>>;
     fn operation(&self, id: OpId) -> Result<Operation>;

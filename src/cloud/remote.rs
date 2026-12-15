@@ -15,6 +15,11 @@ const MAX_TIME: u32 = 3;
 pub const OFFLINE: &str = "sin conexión con la colmena";
 /// Rounds of vectors sent after one call (8 memories each): the rest waits for the next write.
 const MAX_ROUNDS: usize = 4;
+/// Joining waits longer than a tool call: a whole export, or every vector, goes up.
+const JOIN_TIME: u32 = 60;
+/// An export goes to `/v1/import` in pieces of at most this much text (the hive takes 1 MB a
+/// request, and JSON escaping grows it).
+const IMPORT_PIECE: usize = 400 * 1024;
 
 pub struct Remote {
     cfg: Config,
@@ -33,8 +38,70 @@ impl Remote {
         Self::with_call(cfg, curl_call(PathBuf::from("curl"), MAX_TIME))
     }
 
+    /// The real hive, for joining: each request may take `JOIN_TIME`.
+    pub fn joining(cfg: Config, curl: PathBuf) -> Self {
+        Self::with_call(cfg, curl_call(curl, JOIN_TIME))
+    }
+
     pub fn with_call(cfg: Config, call: Box<Call>) -> Self {
         Self { cfg, call }
+    }
+
+    /// `GET /v1/state`: `{protocol, seq, model}`.
+    pub fn state(&self) -> Result<Value, String> {
+        self.send("GET", "/v1/state", None)
+    }
+
+    /// A whole export into the empty hive (`POST /v1/import`), in pieces cut at line ends: how
+    /// many operations it restored. A hive that holds anything refuses.
+    pub fn import(&self, export: &str) -> Result<u64, String> {
+        let mut pieces = vec![String::new()];
+        for line in export.split_inclusive('\n') {
+            if let Some(last) = pieces.last_mut()
+                && !last.is_empty()
+                && last.len() + line.len() > IMPORT_PIECE
+            {
+                pieces.push(String::new());
+            }
+            if let Some(last) = pieces.last_mut() {
+                last.push_str(line);
+            }
+        }
+        let mut out = Value::Null;
+        for (i, text) in pieces.iter().enumerate() {
+            out = self.post(
+                "/v1/import",
+                &json!({ "piece": i, "text": text, "last": i + 1 == pieces.len() }),
+            )?;
+        }
+        out["operations"]
+            .as_u64()
+            .ok_or_else(|| "la colmena contestó algo que no se entiende".to_owned())
+    }
+
+    /// The vector of every memory the hive lacks one for, computed here 8 at a time: how many
+    /// went up. Stops when a round stores none (what is left waits for the next write).
+    pub fn fill_vectors(&self, who: &Caller, e: &dyn Embedder) -> Result<usize, String> {
+        let mut out = self.vectors(who, e, &[], None)?;
+        let mut sent = 0;
+        loop {
+            let waiting: Vec<(i64, &str)> = out["embed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p.get(0)?.as_i64()?, p.get(1)?.as_str()?)))
+                .collect();
+            if waiting.is_empty() {
+                return Ok(sent);
+            }
+            let next = self.vectors(who, e, &waiting, None)?;
+            let stored = next["stored"].as_u64().unwrap_or(0);
+            if stored == 0 {
+                return Ok(sent);
+            }
+            sent += usize::try_from(stored).unwrap_or(usize::MAX);
+            out = next;
+        }
     }
 
     /// `tool` with its checked `args`: the hive's answer, or its refusal. `embedder` is this
@@ -103,7 +170,11 @@ impl Remote {
         twin: Option<&Value>,
     ) -> Result<Value, String> {
         let texts: Vec<&str> = waiting.iter().map(|(_, t)| *t).collect();
-        let vectors = e.embed(&texts).map_err(|e| e.to_string())?;
+        let vectors = if texts.is_empty() {
+            Vec::new()
+        } else {
+            e.embed(&texts).map_err(|e| e.to_string())?
+        };
         let mut req = self.signed(who, Some(e));
         req["vectors"] = json!(
             waiting
@@ -119,7 +190,11 @@ impl Remote {
     }
 
     fn signed(&self, who: &Caller, embedder: Option<&dyn Embedder>) -> Value {
-        let mut req = json!({ "actor": who.actor, "project": who.project });
+        let mut req = json!({
+            "actor": who.actor,
+            "project": who.project,
+            "device": self.cfg.device,
+        });
         if let Some(e) = embedder {
             req["model"] = json!(e.model_id());
         }
@@ -127,8 +202,12 @@ impl Remote {
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let (status, text) = (self.call)(&self.cfg, "POST", path, Some(&body.to_string()))
-            .map_err(|_| OFFLINE.to_owned())?;
+        self.send("POST", path, Some(&body.to_string()))
+    }
+
+    fn send(&self, method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+        let (status, text) =
+            (self.call)(&self.cfg, method, path, body).map_err(|_| OFFLINE.to_owned())?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         match status {
             200 => Ok(v),

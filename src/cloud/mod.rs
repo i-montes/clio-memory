@@ -3,6 +3,7 @@
 
 mod config;
 pub mod http;
+pub mod join;
 pub mod remote;
 pub mod restore;
 mod sync;
@@ -22,6 +23,27 @@ pub const WORKER_FILES: [(&str, &str); 3] = [
     ("schema.sql", include_str!("../../cloud/schema.sql")),
     ("wrangler.jsonc", include_str!("../../cloud/wrangler.jsonc")),
 ];
+
+/// The hive (delivery 2) as `setup cloud` deploys it with CLIO_HIVE=1, by path in the folder
+/// Wrangler runs in; `None` in a binary built without it (see `hive-worker` in Cargo.toml).
+#[cfg(feature = "hive-worker")]
+pub const HIVE_FILES: Option<[(&str, &[u8]); 4]> = Some([
+    (
+        "wrangler.jsonc",
+        include_bytes!("../../cloud/hive/deploy.jsonc"),
+    ),
+    ("schema.sql", include_bytes!("../../cloud/schema.sql")),
+    (
+        "worker/worker.js",
+        include_bytes!("../../cloud/hive/dist/worker.js"),
+    ),
+    (
+        "worker/hive.wasm",
+        include_bytes!("../../cloud/hive/dist/hive.wasm"),
+    ),
+]);
+#[cfg(not(feature = "hive-worker"))]
+pub const HIVE_FILES: Option<[(&str, &[u8]); 4]> = None;
 
 /// What `wrangler.jsonc` says instead of the id of the person's database.
 pub const DATABASE_ID_PLACEHOLDER: &str = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create";

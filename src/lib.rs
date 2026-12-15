@@ -34,6 +34,7 @@ mod platform;
 #[cfg(not(target_family = "wasm"))]
 mod privacy;
 mod recall;
+mod restore;
 mod rules;
 mod secrets;
 mod sql;

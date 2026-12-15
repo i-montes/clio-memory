@@ -16,20 +16,20 @@ use crate::idle::{DEFAULT_IDLE, IdleCache};
 use crate::model::{
     ActorId, ActorInfo, ActorKind, Block, BlockId, Change, Check, DecisionRecord, ExportSummary,
     Hit, JobKind, JobRecord, JobState, MemoryId, MemoryRow, MemoryType, NewOperation, OpId, OpKind,
-    OpenMode, Operation, Origin, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, ScopeStats,
+    OpenMode, Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, ScopeStats,
     SearchOpts, Signal, State, Stats, Tombstone,
 };
-use crate::normalize::{content_hash, normalize};
+use crate::normalize::content_hash;
 use crate::platform::{self, WriterLock};
-use crate::secrets::find_secret;
+use crate::restore::{DECISION_COLS, RestoreTx, restore_record};
 use crate::sql::{
     Candidate, MEM_COLS, OP_COLS, by_actor_sql, dec, enc, history_sql, nearest_sql, prefixed,
     visibility,
 };
 pub(crate) use crate::sql::{SYSTEM_ACTOR, scrub};
+use crate::sqlhost::SqlValue;
 use crate::stem::fts_query;
 use crate::store::{NewDecision, NewJob, Store};
-use crate::telemetry::acceptable;
 use crate::transfer::{EXPORT_FORMAT, EXPORT_FORMAT_VERSION, ExportRecord, check_header};
 use crate::vector::{VectorIndex, dot, dot_f32, to_blob};
 
@@ -112,8 +112,36 @@ fn requeue(conn: &Connection, id: i64, at: i64, now: i64, error: &str) -> Result
     Ok(())
 }
 
-const DECISION_COLS: &str =
-    "id, scope, op, provider, mode, status, choice, confidence, reason, acted, at";
+/// A restore over the file's open transaction.
+struct FileTx<'a>(&'a Connection);
+
+impl RestoreTx for FileTx<'_> {
+    fn execute(&mut self, sql: &str, params: &[SqlValue]) -> Result<()> {
+        use rusqlite::types::Value as V;
+        let params = params.iter().map(|v| match v {
+            SqlValue::Null => V::Null,
+            SqlValue::Int(i) => V::Integer(*i),
+            SqlValue::Real(f) => V::Real(*f),
+            SqlValue::Text(t) => V::Text(t.clone()),
+            SqlValue::Blob(b) => V::Blob(b.clone()),
+        });
+        self.0.execute(sql, rusqlite::params_from_iter(params))?;
+        Ok(())
+    }
+
+    fn actor_kind(&mut self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT kind FROM actors WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?)
+    }
+
+    fn all_changes(&mut self) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare("SELECT changes FROM operations")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+}
 
 fn decision_from(r: &Row<'_>) -> rusqlite::Result<DecisionRecord> {
     let choice: Option<String> = r.get(6)?;
@@ -285,313 +313,6 @@ fn export_all(
         },
         f,
     )
-}
-
-/// Writes one record of an import with its original ids. Everything is checked here, inside the
-/// restore transaction, so a bad record aborts the whole thing.
-/// Every text a memory snapshot carries (the same set `propose` checks).
-pub(crate) fn row_has_secret(m: &MemoryRow) -> bool {
-    [
-        Some(&m.content),
-        m.topic_key.as_ref(),
-        m.session.as_ref(),
-        m.episode.as_ref(),
-        m.source.as_ref(),
-        m.title.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|t| find_secret(t))
-}
-
-/// Fails when an earlier operation in the file being restored still carries what a PURGE of
-/// `memory` is meant to have erased.
-fn check_purged_clean(tx: &Connection, memory: MemoryId) -> Result<()> {
-    let mut stmt = tx.prepare("SELECT changes FROM operations")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let changes: Vec<Change> = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        let leaks = changes.iter().filter(|c| c.memory == memory).any(|c| {
-            let dirty = |m: &MemoryRow| !m.content.is_empty() || !m.content_hash.is_empty();
-            dirty(&c.after) || c.before.as_ref().is_some_and(dirty)
-        });
-        if leaks {
-            return Err(Error::BadImport(format!(
-                "memory {} was purged but this file still carries its content",
-                memory.0
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Ids a restore accepts. `next_memory_id` is `max + 1`, and a file with an id at the top of the
-/// range would make it wrap in a release build (`INSERT OR REPLACE` would then overwrite a row).
-const MAX_RESTORED_ID: i64 = i64::MAX / 2;
-
-/// What `propose` guarantees about a stored memory and a restore must not take on trust: its id is
-/// in range, its content is the normalized text its hash says (a blank pair is a purged memory) and
-/// user origin was never written by an actor that cannot vouch for it (`effective_origin`).
-fn check_restored_row(tx: &Connection, m: &MemoryRow) -> Result<()> {
-    let bad = |m: &str| Err(Error::BadImport(m.into()));
-    if m.id.0 <= 0 || m.id.0 >= MAX_RESTORED_ID {
-        return bad("a memory id is out of range");
-    }
-    let purged = m.content.is_empty() && m.content_hash.is_empty();
-    if !purged && (normalize(&m.content) != m.content || content_hash(&m.content) != m.content_hash)
-    {
-        return bad("a memory's content is not normalized or does not match its hash");
-    }
-    if m.origin == Origin::User {
-        let kind: Option<String> = tx
-            .query_row("SELECT kind FROM actors WHERE id = ?1", [m.actor.0], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        // An actor the file does not have is reported when the projection is rebuilt.
-        if let Some(kind) = kind
-            && !matches!(
-                dec::<ActorKind>(&kind)?,
-                ActorKind::Person | ActorKind::Importer
-            )
-        {
-            return bad("a memory claims user origin but its actor cannot vouch for it");
-        }
-    }
-    Ok(())
-}
-
-fn restore_record(
-    tx: &Connection,
-    record: &ExportRecord,
-    purged: &mut std::collections::HashSet<i64>,
-) -> Result<()> {
-    let bad = |m: &str| Err(Error::BadImport(m.into()));
-    match record {
-        ExportRecord::Header { .. } => {}
-        ExportRecord::Scope {
-            id,
-            name,
-            language,
-            retention_days,
-        } => {
-            if find_secret(name) || find_secret(language) {
-                return bad("a scope name looks like a secret");
-            }
-            tx.execute(
-                "INSERT INTO scopes(id, name, language, retention_days) VALUES (?1, ?2, ?3, ?4)",
-                params![id.0, name, language, retention_days],
-            )?;
-        }
-        ExportRecord::Actor {
-            id,
-            name,
-            kind,
-            quota_max,
-            quota_window,
-        } => {
-            // the internal actor and its reserved name go together, in both directions
-            if (*kind == ActorKind::System) != (name == SYSTEM_ACTOR)
-                || (*kind != ActorKind::System && name.starts_with("clio-memory:"))
-            {
-                return bad("an actor uses the reserved clio-memory: name or kind wrongly");
-            }
-            if find_secret(name) {
-                return bad("an actor name looks like a secret");
-            }
-            tx.execute(
-                "INSERT INTO actors(id, name, kind, quota_max, quota_window) VALUES (?1,?2,?3,?4,?5)",
-                params![id.0, name, enc(kind), quota_max, quota_window],
-            )?;
-        }
-        ExportRecord::Operation(op) => {
-            let touched: Vec<MemoryId> = op
-                .memory
-                .into_iter()
-                .chain(op.changes.iter().map(|c| c.memory))
-                .collect();
-            // the ids an operation names feed `next_memory_id` (through `operation_memories`)
-            if touched.iter().any(|m| m.0 <= 0 || m.0 >= MAX_RESTORED_ID) {
-                return bad("a memory id is out of range");
-            }
-            let mut hit: Vec<MemoryId> = touched
-                .into_iter()
-                .filter(|m| purged.contains(&m.0))
-                .collect();
-            hit.sort_by_key(|m| m.0);
-            hit.dedup();
-            // every purged id the operation touches is judged, not only the first
-            for m in &hit {
-                // v0.9.0 gave a purged id to a new memory: that file is honest. The id is born
-                // again only by an operation that creates it: no purge, at least one change on it,
-                // and none of them with a `before`.
-                let mut on_it = op.changes.iter().filter(|c| c.memory == *m).peekable();
-                let reborn = op.kind != OpKind::Purge
-                    && on_it.peek().is_some()
-                    && on_it.all(|c| c.before.is_none());
-                if !reborn {
-                    return Err(Error::BadImport(format!(
-                        "memory {} was purged; an operation after the purge touches it",
-                        m.0
-                    )));
-                }
-            }
-            for m in &hit {
-                purged.remove(&m.0);
-            }
-            if op.kind == OpKind::Purge {
-                let Some(m) = op.memory.filter(|_| op.changes.is_empty()) else {
-                    return bad("a purge must name one memory and carry no changes");
-                };
-                check_purged_clean(tx, m)?;
-                purged.insert(m.0);
-            }
-            // S-18: nothing that looks like a secret comes back through a restore
-            let tainted = find_secret(&op.reason)
-                || op.changes.iter().any(|c| {
-                    row_has_secret(&c.after) || c.before.as_ref().is_some_and(row_has_secret)
-                });
-            if tainted {
-                return bad("an operation contains something that looks like a secret");
-            }
-            if op.trace_id.as_deref().is_some_and(|t| !acceptable(t)) {
-                return bad("an operation has a trace id that is not a plain identifier");
-            }
-            for c in &op.changes {
-                check_restored_row(tx, &c.after)?;
-                if let Some(b) = &c.before {
-                    check_restored_row(tx, b)?;
-                }
-            }
-            tx.execute(
-                "INSERT INTO operations(id, scope, kind, memory, changes, actor, reason, at, reverts, trace_id)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![
-                    op.id.0,
-                    op.scope.0,
-                    enc(&op.kind),
-                    op.memory.map(|m| m.0),
-                    serde_json::to_string(&op.changes)?,
-                    op.actor.0,
-                    op.reason,
-                    op.at,
-                    op.reverts.map(|o| o.0),
-                    op.trace_id,
-                ],
-            )?;
-        }
-        ExportRecord::Decision(d) => {
-            if d.reason.as_deref().is_some_and(find_secret) || find_secret(&d.provider) {
-                return bad("a decision contains something that looks like a secret");
-            }
-            tx.execute(
-                &format!("INSERT INTO decisions({DECISION_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"),
-                params![
-                    d.id,
-                    d.scope.0,
-                    d.op.map(|o| o.0),
-                    d.provider,
-                    enc(&d.mode),
-                    enc(&d.status),
-                    d.choice.map(|c| enc(&c)),
-                    d.confidence,
-                    d.reason,
-                    d.acted,
-                    d.at,
-                ],
-            )?;
-        }
-        ExportRecord::Block(b) => {
-            if find_secret(&b.name) {
-                return bad("a block name looks like a secret");
-            }
-            tx.execute(
-                "INSERT INTO blocks(id, scope, name, budget_tokens) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    b.id.0,
-                    b.scope.0,
-                    b.name,
-                    i64::try_from(b.budget_tokens).unwrap_or(i64::MAX)
-                ],
-            )?;
-        }
-        ExportRecord::BlockMemory {
-            block,
-            position,
-            memory,
-        } => {
-            if purged.contains(&memory.0) {
-                return bad("a block holds a memory that was purged");
-            }
-            tx.execute(
-                "INSERT INTO block_memories(block, position, memory) VALUES (?1, ?2, ?3)",
-                params![block.0, position, memory.0],
-            )?;
-        }
-        ExportRecord::Usage {
-            memory,
-            uses,
-            last_used,
-        } => {
-            if purged.contains(&memory.0) {
-                return bad("usage of a memory that was purged");
-            }
-            tx.execute(
-                "INSERT INTO usage(memory, uses, last_used) VALUES (?1, ?2, ?3)",
-                params![memory.0, uses, last_used],
-            )?;
-        }
-        ExportRecord::Feedback {
-            id,
-            memory,
-            actor,
-            signal,
-            at,
-            spent,
-        } => {
-            if purged.contains(&memory.0) {
-                return bad("feedback on a memory that was purged");
-            }
-            tx.execute(
-                "INSERT INTO feedback(id, memory, actor, signal, at, spent) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![id, memory.0, actor.0, enc(signal), at, spent],
-            )?;
-        }
-        ExportRecord::Pin { memory, at } | ExportRecord::Review { memory, at } => {
-            if purged.contains(&memory.0) {
-                return bad("a pin or review of a memory that was purged");
-            }
-            let table = if matches!(record, ExportRecord::Pin { .. }) {
-                "pins"
-            } else {
-                "reviews"
-            };
-            tx.execute(
-                &format!("INSERT INTO {table}(memory, at) VALUES (?1, ?2)"),
-                params![memory.0, at],
-            )?;
-        }
-        ExportRecord::Relation {
-            source,
-            target,
-            relation,
-            by,
-            confidence,
-            at,
-        } => {
-            if purged.contains(&source.0) || purged.contains(&target.0) {
-                return bad("a relation of a memory that was purged");
-            }
-            if !(0.0..=1.0).contains(confidence) || find_secret(by) {
-                return bad("a relation that is not valid");
-            }
-            tx.execute(
-                "INSERT INTO relations(source, target, relation, by, confidence, at) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![source.0, target.0, enc(relation), by, f64::from(*confidence), at],
-            )?;
-        }
-    }
-    Ok(())
 }
 
 fn block_from(r: &Row<'_>) -> rusqlite::Result<Block> {
@@ -2136,7 +1857,7 @@ impl Store for SqliteStore {
                         "the first line must be the header".into(),
                     )));
                 }
-                _ => restore_record(&tx, &record, &mut purged).map_err(at_line)?,
+                _ => restore_record(&mut FileTx(&tx), &record, &mut purged).map_err(at_line)?,
             }
             record.tally(&mut summary);
         }

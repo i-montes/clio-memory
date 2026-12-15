@@ -417,6 +417,15 @@ fn cloud_line(db: &std::path::Path, home: Option<&std::path::Path>) -> (bool, St
     let data = data_of(db);
     match cloud::load(data) {
         Err(e) => return (false, e),
+        Ok(Answer::Yes(cfg)) if cfg.hive => {
+            return (
+                true,
+                format!(
+                    "la memoria está en la colmena: {} como «{}» (`clio-memory setup cloud --check` la consulta)",
+                    cfg.url, cfg.device
+                ),
+            );
+        }
         Ok(Answer::Yes(_)) => {}
         Ok(_) => {
             return (

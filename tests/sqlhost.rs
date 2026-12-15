@@ -465,6 +465,74 @@ fn same_script(project: Option<&str>) {
             "call {i}: {name} {args}: {b:?}"
         );
     }
+    // And the same log: the hive's export is the file's, but for the header and the uses (the
+    // file counts them later, through jobs), the seconds of the clock and the trace ids (random,
+    // with the telemetry feature).
+    let export = |e: &Engine| {
+        let mut out = Vec::new();
+        e.export(&mut out).unwrap();
+        let times = regex_lite_times(&String::from_utf8(out).unwrap());
+        times
+            .lines()
+            .filter(|l| !l.contains(r#""type":"header""#) && !l.contains(r#""type":"usage""#))
+            .map(|l| match l.find(r#""trace_id":""#) {
+                Some(at) => format!("{}\"trace_id\":\"…\"}}", &l[..at]),
+                None => l.to_owned(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let on_file = Engine::open(
+        &dir.path().join("data").join("memory.db"),
+        OpenMode::ReadOnly,
+        Arc::new(SystemClock),
+    )
+    .unwrap();
+    assert_eq!(export(&on_file), export(hive.memory().unwrap().engine()));
+
+    // And the file's whole log restores into an empty hive, ids and all (joining, Task 8).
+    let mut whole = Vec::new();
+    on_file.export(&mut whole).unwrap();
+    let joined = Engine::over_sql(Box::new(MemHost::new()), Arc::new(SystemClock)).unwrap();
+    joined.import(&mut whole.as_slice()).unwrap();
+    let lines = |e: &Engine| {
+        let mut out = Vec::new();
+        e.export(&mut out).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.contains(r#""type":"header""#))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&on_file), lines(&joined));
+    assert_eq!(
+        hits(&joined, joined.scopes().unwrap()[0].id, "postgres pedidos").len(),
+        hits(
+            &on_file,
+            on_file.scopes().unwrap()[0].id,
+            "postgres pedidos"
+        )
+        .len()
+    );
+    // a hive that already holds something takes no second restore
+    assert!(joined.import(&mut whole.as_slice()).is_err());
+}
+
+/// Every run of ten digits (a time in seconds) as `T`.
+fn regex_lite_times(text: &str) -> String {
+    let mut out = String::new();
+    let mut digits = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        out.push_str(if digits.len() == 10 { "T" } else { &digits });
+        digits.clear();
+        out.push(ch);
+    }
+    out.pop();
+    out
 }
 
 #[test]
@@ -624,6 +692,50 @@ fn engines_sharing_a_cache_see_each_others_writes() {
     assert!(!by_vector(&engine(), TEXTS[4]).contains(&later.memory));
 }
 
+/// Two machines on one hive: what one saves the other finds, and says where it came from.
+#[test]
+fn a_memory_says_which_machine_saved_it() {
+    let host = Arc::new(MemHost::new());
+    let cache = SqlCache::default();
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1_000_000));
+    let session = |device: &str| {
+        let engine = Engine::over_sql_for(
+            Box::new(Shared(host.clone())),
+            clock.clone(),
+            &cache,
+            Some(device.into()),
+        )
+        .unwrap();
+        let memory =
+            clio_memory::agent::Memory::over_engine(engine, Some("demo"), "mcp:claude").unwrap();
+        clio_memory::tools::Session::over(
+            memory,
+            Some("demo".into()),
+            "mcp:claude".into(),
+            clock.clone(),
+        )
+    };
+    let saved = session("portatil")
+        .call(
+            "memory_save",
+            &serde_json::json!({"text": "La terraza tiene tres macetas de albahaca", "kind": "semantic"}),
+        )
+        .unwrap();
+    assert!(saved.contains("(m1,"), "{saved}");
+    let search = serde_json::json!({"query": "macetas de albahaca"});
+    let other = session("sobremesa").call("memory_search", &search).unwrap();
+    assert!(
+        other.contains("[m1] semántico · desde portatil · "),
+        "{other}"
+    );
+    let own = session("portatil").call("memory_search", &search).unwrap();
+    assert!(own.contains("[m1]") && !own.contains("desde"), "{own}");
+    let opened = session("portatil")
+        .call("memory_get", &serde_json::json!({"id": 1}))
+        .unwrap();
+    assert!(opened.contains("desde portatil"), "{opened}");
+}
+
 /// The tools' search against the engine's alone, over 400 memories the size of a real one.
 #[test]
 #[ignore = "a measurement: cargo test --release --test sqlhost tools_search_time -- --ignored --nocapture"]
@@ -702,5 +814,44 @@ fn tools_search_time() {
     });
     println!(
         "engine recall_many {engine_ms:.2} ms · tools memory_search {tools_ms:.2} ms · memory_context {context_ms:.2} ms"
+    );
+}
+
+/// How long joining's restore takes for a memory of 400 (`--ignored --nocapture`): the Durable
+/// Object runs it in one request.
+#[test]
+#[ignore = "timing"]
+fn restore_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = agent::Memory::open_write(
+        dir.path(),
+        &agent::EmbedModel::none(),
+        Some("demo"),
+        "mcp:claude",
+    )
+    .unwrap();
+    for i in 0..400 {
+        let text = format!(
+            "Memoria número {i} sobre el servidor de pruebas, la base de pedidos y el equipo {}",
+            i * 7919 % 1000
+        );
+        m.save(
+            &agent::Draft::plain(&text, clio_memory::MemoryType::Semantic),
+            "mcp:claude",
+            agent::Place::Project,
+            false,
+        )
+        .unwrap();
+    }
+    let mut whole = Vec::new();
+    m.engine().export(&mut whole).unwrap();
+    drop(m);
+    let t = std::time::Instant::now();
+    let joined = Engine::over_sql(Box::new(MemHost::new()), Arc::new(SystemClock)).unwrap();
+    joined.import(&mut whole.as_slice()).unwrap();
+    println!(
+        "restore of 400 memories ({} KB): {:.1} ms",
+        whole.len() / 1024,
+        t.elapsed().as_secs_f64() * 1000.0
     );
 }

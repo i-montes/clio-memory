@@ -201,6 +201,8 @@ struct Caller {
     actor: String,
     /// The machine has the hive's model: its vectors count, and so do the notes that need one.
     model: bool,
+    /// The machine that calls, as it names itself; every operation it makes keeps it.
+    device: Option<String>,
 }
 
 impl Caller {
@@ -218,6 +220,15 @@ impl Caller {
             project: req["project"].as_str().map(str::to_owned),
             actor: actor.to_owned(),
             model,
+            device: req["device"]
+                .as_str()
+                .map(|d| {
+                    agent::memory::clean_text(d)
+                        .chars()
+                        .take(40)
+                        .collect::<String>()
+                })
+                .filter(|d| !d.is_empty()),
         })
     }
 
@@ -229,7 +240,8 @@ impl Caller {
     ) -> std::result::Result<tools::Session, JsError> {
         let clock: Arc<dyn Clock> = Arc::new(JsClock);
         let mut engine =
-            Engine::over_sql_cached(Box::new(DoHost), clock.clone(), cache).map_err(fail)?;
+            Engine::over_sql_for(Box::new(DoHost), clock.clone(), cache, self.device.clone())
+                .map_err(fail)?;
         if self.model {
             engine = engine.with_embedder(Arc::new(Preset(vector)));
         }
@@ -291,6 +303,9 @@ fn seq(session: &tools::Session) -> i64 {
         .unwrap_or(0)
 }
 
+/// Operations handed to the copy in D1 at a time: the rest goes in the next round.
+const MAX_COPY: usize = 500;
+
 /// The engine of one memory, inside its Durable Object.
 #[wasm_bindgen]
 pub struct Hive {
@@ -309,7 +324,7 @@ impl Hive {
         Ok(Hive { cache })
     }
 
-    /// `POST /v1/call`: `{tool, args, actor, project?, model?, vector?}` →
+    /// `POST /v1/call`: `{tool, args, actor, project?, device?, model?, vector?}` →
     /// `{answer | error, embed, twin?, seq}`. `vector` is the query's, for a search.
     pub fn call(&self, request: &str) -> std::result::Result<String, JsError> {
         let cost = Cost::start();
@@ -341,6 +356,9 @@ impl Hive {
             out["twin"] = json!(id.0);
         }
         out["seq"] = json!(after);
+        // what the copy in D1 lacks now: a new operation, or a pin (pins are not in the log)
+        out["copy"] =
+            json!(after != before || (tool == "memory_pin" && out.get("answer").is_some()));
         cost.add_to(&mut out);
         Ok(out.to_string())
     }
@@ -381,6 +399,134 @@ impl Hive {
         });
         cost.add_to(&mut out);
         Ok(out.to_string())
+    }
+
+    /// What the readable copy in D1 lacks: the operations after `after_op` (at most
+    /// `MAX_COPY`, oldest first, each the export's record plus the `device` that made it) and the
+    /// small tables whole, by D1's table name. `{last_op, ops, tables}`; `last_op` is the last of
+    /// `ops`, or `after_op`.
+    pub fn changes(&self, after_op: f64) -> std::result::Result<String, JsError> {
+        let after = after_op as i64;
+        let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)
+            .map_err(fail)?;
+        let devices: std::collections::HashMap<i64, Value> = DoHost
+            .query(
+                "SELECT id, device FROM operations WHERE id > ?1 AND device IS NOT NULL",
+                &[SqlValue::Int(after)],
+            )
+            .map_err(fail)?
+            .into_iter()
+            .filter_map(|r| match (r.first(), r.get(1)) {
+                (Some(SqlValue::Int(id)), Some(SqlValue::Text(d))) => Some((*id, json!(d))),
+                _ => None,
+            })
+            .collect();
+        let mut out = Vec::new();
+        engine
+            .export_since(after, i64::MAX, &mut out)
+            .map_err(fail)?;
+        let (mut ops, mut tables) = (Vec::new(), serde_json::Map::new());
+        let mut last = after;
+        for line in String::from_utf8_lossy(&out).lines() {
+            let mut record: Value = serde_json::from_str(line).map_err(fail)?;
+            let table = match record["type"].as_str().unwrap_or_default() {
+                "operation" => {
+                    if ops.len() == MAX_COPY {
+                        continue;
+                    }
+                    let id = record["id"].as_i64().unwrap_or_default();
+                    if let Some(d) = devices.get(&id) {
+                        record["device"] = d.clone();
+                    }
+                    last = id;
+                    ops.push(record.to_string());
+                    continue;
+                }
+                "scope" => "scopes",
+                "actor" => "actors",
+                "block" => "blocks",
+                "block_memory" => "block_memories",
+                "feedback" => "feedback",
+                "pin" => "pins",
+                "review" => "reviews",
+                "relation" => "relations",
+                _ => continue, // the header, and the uses D1 does not keep
+            };
+            if let Value::Array(rows) = tables
+                .entry(table)
+                .or_insert_with(|| Value::Array(Vec::new()))
+            {
+                rows.push(json!(line));
+            }
+        }
+        // every table D1 keeps, empty ones too: a table emptied here is emptied there
+        for t in [
+            "scopes",
+            "actors",
+            "blocks",
+            "block_memories",
+            "feedback",
+            "pins",
+            "reviews",
+            "relations",
+        ] {
+            tables.entry(t).or_insert_with(|| json!([]));
+        }
+        let more = engine.last_op().map_err(fail)? > last;
+        Ok(json!({ "last_op": last, "ops": ops, "tables": tables, "more": more }).to_string())
+    }
+
+    /// `POST /v1/import`: `{piece, last, text}`, a machine's whole export in pieces (each under
+    /// the 1 MB a request may carry, numbered from 0). The last one restores them all into the
+    /// empty hive, ids and all, in one transaction: the first machine to join brings its memory,
+    /// and the copy in D1 goes on from where that machine's left it. `{pieces}`, then
+    /// `{operations, seq}`; a hive that holds anything refuses.
+    pub fn import(&self, request: &str) -> std::result::Result<String, JsError> {
+        let req: Value = serde_json::from_str(request).map_err(fail)?;
+        let piece = req["piece"]
+            .as_i64()
+            .filter(|p| *p >= 0)
+            .ok_or_else(|| fail("piece is required"))?;
+        let text = req["text"]
+            .as_str()
+            .ok_or_else(|| fail("text is required"))?;
+        DoHost
+            .batch("CREATE TABLE IF NOT EXISTS import_pieces(piece INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+            .map_err(fail)?;
+        if piece == 0 {
+            DoHost
+                .execute("DELETE FROM import_pieces", &[])
+                .map_err(fail)?;
+        }
+        DoHost
+            .execute(
+                "INSERT OR REPLACE INTO import_pieces(piece, text) VALUES (?1, ?2)",
+                &[SqlValue::Int(piece), SqlValue::Text(text.to_owned())],
+            )
+            .map_err(fail)?;
+        if req["last"].as_bool() != Some(true) {
+            return Ok(json!({ "pieces": piece + 1 }).to_string());
+        }
+        let mut whole = String::new();
+        for row in DoHost
+            .query("SELECT text FROM import_pieces ORDER BY piece", &[])
+            .map_err(fail)?
+        {
+            if let Some(SqlValue::Text(t)) = row.into_iter().next() {
+                whole.push_str(&t);
+            }
+        }
+        DoHost
+            .execute("DELETE FROM import_pieces", &[])
+            .map_err(fail)?;
+        let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)
+            .map_err(fail)?;
+        let summary = engine.import(&mut whole.as_bytes()).map_err(fail)?;
+        Ok(json!({
+            "operations": summary.operations,
+            "seq": engine.last_op().map_err(fail)?,
+        })
+        .to_string())
     }
 
     /// `GET /v1/state`: the protocol, where the log is, and the hive's model.

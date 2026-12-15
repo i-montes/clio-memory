@@ -279,8 +279,21 @@ impl Engine {
         clock: Arc<dyn Clock>,
         cache: &crate::SqlCache,
     ) -> Result<Self> {
+        Self::over_sql_for(host, clock, cache, None)
+    }
+
+    /// `over_sql_cached` for the machine `device`: every operation says it came from there
+    /// (`Engine::devices`).
+    pub fn over_sql_for(
+        host: Box<dyn crate::SqlHost>,
+        clock: Arc<dyn Clock>,
+        cache: &crate::SqlCache,
+        device: Option<String>,
+    ) -> Result<Self> {
         Ok(Self {
-            store: Box::new(crate::sqlhost::SqlHostStore::new(host, cache.clone())?),
+            store: Box::new(
+                crate::sqlhost::SqlHostStore::new(host, cache.clone())?.for_device(device),
+            ),
             clock,
             write: Mutex::new(()),
             embedder: None,
@@ -2582,7 +2595,17 @@ impl Engine {
         scopes: &[ScopeId],
         k: usize,
     ) -> Result<Vec<(MemoryRow, f32)>> {
-        let row = self.store.get(id)?;
+        self.neighbors_of(&self.store.get(id)?, scopes, k)
+    }
+
+    /// `neighbors` of a row already read.
+    pub(crate) fn neighbors_of(
+        &self,
+        row: &MemoryRow,
+        scopes: &[ScopeId],
+        k: usize,
+    ) -> Result<Vec<(MemoryRow, f32)>> {
+        let id = row.id;
         let model = self.embedder.as_ref().map(|e| e.model_id().to_owned());
         let vector = match &model {
             Some(m) => self.store.vector_of(id, m)?,
@@ -2609,17 +2632,30 @@ impl Engine {
         }
         found.retain(|(m, _)| *m != id);
         found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // One read for all of them: a statement costs in a Durable Object.
+        let ids: Vec<MemoryId> = found.iter().map(|(m, _)| *m).collect();
+        let mut rows: HashMap<MemoryId, MemoryRow> = self
+            .store
+            .get_many(&ids)?
+            .into_iter()
+            .filter(|r| r.state == State::Active)
+            .map(|r| (r.id, r))
+            .collect();
         Ok(found
             .into_iter()
-            .filter_map(|(m, s)| {
-                self.store
-                    .get(m)
-                    .ok()
-                    .filter(|r| r.state == State::Active)
-                    .map(|r| (r, s))
-            })
+            .filter_map(|(m, s)| rows.remove(&m).map(|r| (r, s)))
             .take(k)
             .collect())
+    }
+
+    /// The machine this engine writes for (the hive's caller); `None` over the local file.
+    pub fn device(&self) -> Option<&str> {
+        self.store.device()
+    }
+
+    /// The machine that made each of `ids`, for those that came through the hive.
+    pub fn devices(&self, ids: &[MemoryId]) -> Result<HashMap<MemoryId, String>> {
+        self.store.devices(ids)
     }
 
     /// The current embedder's model id, if there is one.
@@ -2766,30 +2802,23 @@ impl Engine {
             ..opts.search
         };
 
-        let text_hits = self.store.search(scope, query, &pool_opts)?;
         let lang = self.store.scope_language(scope)?;
         // Relevance by text = how many of the query's content words the memory contains. Function
         // words ("de", "en la") do not count, so they neither pad results nor block real matches.
-        let wanted: HashSet<String> = content_tokens(&lang, query).into_iter().collect();
         // The title is indexed with the content, so a word only in the title counts too.
-        let mut coverage = crate::stem::Coverage::new(
-            &lang,
-            &wanted,
-            opts.min_text_coverage * wanted.len() as f64,
-        );
-        let mut covered = |memory: &MemoryRow| match &memory.title {
-            Some(t) => coverage.covers(&format!("{t}\n{}", memory.content)),
-            None => coverage.covers(&memory.content),
-        };
-        let text: Vec<(MemoryId, f64)> = if wanted.is_empty() {
+        let wanted: HashSet<String> = content_tokens(&lang, query).into_iter().collect();
+        let text_hits = if wanted.is_empty() {
             Vec::new()
         } else {
-            text_hits
-                .iter()
-                .filter(|h| covered(&h.memory))
-                .map(|h| (h.memory.id, h.score))
-                .collect()
+            self.store.search_covering(
+                scope,
+                query,
+                &pool_opts,
+                &wanted,
+                opts.min_text_coverage * wanted.len() as f64,
+            )?
         };
+        let text: Vec<(MemoryId, f64)> = text_hits.iter().map(|h| (h.memory.id, h.score)).collect();
         let mut rows: HashMap<MemoryId, MemoryRow> = text_hits
             .into_iter()
             .map(|h| (h.memory.id, h.memory))
@@ -2802,17 +2831,23 @@ impl Engine {
                 .then(|| relevance_floor(e.model_id()))
                 .flatten()
                 .unwrap_or(opts.min_vector_score);
-            for (id, cos) in self
+            vector_hits = self
                 .store
                 .nearest(scope, e.model_id(), q, &pool_opts, pool)?
-            {
-                if cos >= floor {
-                    if let std::collections::hash_map::Entry::Vacant(v) = rows.entry(id) {
-                        v.insert(self.store.get(id)?);
-                    }
-                    vector_hits.push((id, cos));
-                }
+                .into_iter()
+                .filter(|(_, cos)| *cos >= floor)
+                .collect();
+            // The rows text search did not bring, in one read.
+            let missing: Vec<MemoryId> = vector_hits
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| !rows.contains_key(id))
+                .collect();
+            for row in self.store.get_many(&missing)? {
+                rows.insert(row.id, row);
             }
+            // A memory gone between the scan and the read is no hit.
+            vector_hits.retain(|(id, _)| rows.contains_key(id));
         }
 
         record_current!("text_hits", text.len());

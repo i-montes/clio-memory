@@ -2,6 +2,29 @@
 
 Fecha: 2026-12-15 · Plan: [2026-12-15-colmena-1-prototipo.md](../plans/2026-12-15-colmena-1-prototipo.md) · Diseño: [2026-12-14-colmena-design.md](2026-12-14-colmena-design.md)
 
+## En Cloudflare de verdad (2026-12-15)
+
+Desplegada con un nombre aparte (`clio-memory-medida`) en la cuenta de Iván, que es de pago. Se midió el CPU que Cloudflare dice de cada petición (`wrangler tail`, `cpuTime`), con `bench/measure.mjs` contra 200 y luego 400 memorias activas. El Worker y la base de prueba se borraron al final.
+
+| Llamada | Antes (90 sentencias) | Después de esta entrega | Más de 10 ms |
+|---|---|---|---|
+| `memory_search` | p50 9 ms · p95 14 ms | p50 5–6 ms · p95 10–11 ms | 52 de 219 → 9–13 de ~220 |
+| `memory_context` | p50 3 ms · p95 6 ms | p50 4 ms · p95 7–8 ms | 0–1 |
+| `memory_save` | p50 2 ms · p95 6 ms | p50 2 ms · p95 7 ms | 1 (máximo 29–33 ms, la primera) |
+| `/v1/vectors` | p50 3 ms · p95 7 ms | p50 3–4 ms · p95 9–10 ms | 2–4 |
+| alarma que copia a D1 | — | p50 3 ms · p95 10 ms · máximo 10 ms | 0 (470 operaciones copiadas, todas con su equipo) |
+| Worker de entrada | 0 ms | 0 ms | 0 |
+
+Lo que bajó la búsqueda:
+- **la cobertura se cuenta en SQL** (`Store::search_covering`), sobre el texto ya raizado del índice: solo cruzan a wasm los candidatos que cubren la consulta, en vez de 50 filas completas por lugar que el motor volvía a raizar;
+- **un lugar sin nada visible no corre `MATCH`**, que lee el índice de todos los lugares antes de que el join descarte los ajenos;
+- **la colmena se compila para velocidad** (`opt-level = 3`, SIMD de wasm): 2,0 MB, 700 KB comprimido, lejos de los 3 MB del plan gratis;
+- agrupar las sentencias (de 90 a 44) casi no movió el CPU: lo caro era el cálculo, no las idas a SQLite.
+
+**Lo que queda:** una de cada 20 búsquedas pasa de 10 ms por 1–5 ms a 400 memorias. Desde una cuenta de pago no se puede ver si Cloudflare las corta en el plan gratis. Si las corta, el siguiente paso es achicar el pozo de candidatos en la nube, midiendo la calidad con las evaluaciones.
+
+**Unirse:** restaurar 400 memorias (250 KB de export) tarda 37 ms en nativo (`restore_time`), y en el Durable Object es una sola petición. Pasa de 10 ms. Ocurre una vez por cuenta; si el plan gratis la corta, hay que partir la restauración en pasos.
+
 ## Entrega 2: medida otra vez, a través de las herramientas (2026-12-15)
 
 **Corrección.** El generador de números de `bench/measure.mjs` era un LCG en números de coma flotante: pasado 2⁵³ pierde precisión y cae en ciclos cortos. Por eso los textos sintéticos de abajo eran menos variados de lo que parecían. Ahora usa mulberry32, con enteros de 32 bits. **Con textos variados de verdad, la búsqueda cuesta más de lo que dice la entrega 1.**

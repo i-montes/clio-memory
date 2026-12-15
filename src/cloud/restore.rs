@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use super::http::Call;
 use super::{Config, PROTOCOL, State, state_path};
 use crate::agent::memory::{DB_FILE, private_dir};
+use crate::restore::row_has_secret;
 use crate::secrets::find_secret;
-use crate::sqlite::{SYSTEM_ACTOR, row_has_secret, scrub};
+use crate::sqlite::{SYSTEM_ACTOR, scrub};
 use crate::transfer::ExportRecord;
 use crate::{
     ActorId, ActorKind, Clock, Engine, Error, ExportSummary, MemoryId, MemoryRow, OpId, OpKind,

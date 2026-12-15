@@ -88,8 +88,8 @@ fn replace(old: &MemoryRow, new: &MemoryRow) -> Result<Vec<Change>> {
     }])
 }
 
-/// Vectors computed by `Engine::compute_vectors`, waiting for `Engine::store_vectors`. Only the
-/// engine makes them: they are checked and normalized already.
+/// Vectors computed by `Engine::compute_vectors`, or by another machine (`Vectors::given`),
+/// waiting for `Engine::store_vectors`. They are checked and normalized already.
 #[derive(Debug)]
 pub struct Vectors {
     model: String,
@@ -100,6 +100,24 @@ pub struct Vectors {
 }
 
 impl Vectors {
+    /// Vectors another machine computed with `model`, which gives `dim` numbers: in the hive,
+    /// each machine runs the model and the cloud only keeps what it sends. `BadVector` when one
+    /// has another length, is not finite or is all zeros.
+    pub fn given(model: &str, dim: usize, vectors: Vec<(MemoryId, Vec<f32>)>) -> Result<Self> {
+        let examined = vectors.len();
+        let good = vectors
+            .into_iter()
+            .map(|(id, v)| Ok((id, crate::embed::unit_vector(v, dim)?)))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            model: model.to_owned(),
+            dim,
+            good,
+            skipped: Vec::new(),
+            examined,
+        })
+    }
+
     /// How many pending memories were looked at; 0 means nothing was waiting.
     pub fn examined(&self) -> usize {
         self.examined
@@ -547,6 +565,16 @@ impl Engine {
             return Err(Error::BadVector);
         }
         let _g = self.write_guard();
+        // The first vector wins: another writer (another machine, in the hive) may have stored
+        // one since these were computed. A memory nobody knows is skipped, not an error.
+        let mut v = v;
+        let mut fresh = Vec::with_capacity(v.good.len());
+        for (id, vec) in v.good {
+            if self.store.vector_of(id, &v.model)?.is_none() && self.store.get(id).is_ok() {
+                fresh.push((id, vec));
+            }
+        }
+        v.good = fresh;
         self.store.put_vectors(&v.model, v.dim, &v.good)?;
         self.store.mark_unembeddable(&v.model, &v.skipped)?;
         if v.examined > 0 {

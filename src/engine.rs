@@ -88,8 +88,8 @@ fn replace(old: &MemoryRow, new: &MemoryRow) -> Result<Vec<Change>> {
     }])
 }
 
-/// Vectors computed by `Engine::compute_vectors`, waiting for `Engine::store_vectors`. Only the
-/// engine makes them: they are checked and normalized already.
+/// Vectors computed by `Engine::compute_vectors`, or by another machine (`Vectors::given`),
+/// waiting for `Engine::store_vectors`. They are checked and normalized already.
 #[derive(Debug)]
 pub struct Vectors {
     model: String,
@@ -100,6 +100,24 @@ pub struct Vectors {
 }
 
 impl Vectors {
+    /// Vectors another machine computed with `model`, which gives `dim` numbers: in the hive,
+    /// each machine runs the model and the cloud only keeps what it sends. `BadVector` when one
+    /// has another length, is not finite or is all zeros.
+    pub fn given(model: &str, dim: usize, vectors: Vec<(MemoryId, Vec<f32>)>) -> Result<Self> {
+        let examined = vectors.len();
+        let good = vectors
+            .into_iter()
+            .map(|(id, v)| Ok((id, crate::embed::unit_vector(v, dim)?)))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            model: model.to_owned(),
+            dim,
+            good,
+            skipped: Vec::new(),
+            examined,
+        })
+    }
+
     /// How many pending memories were looked at; 0 means nothing was waiting.
     pub fn examined(&self) -> usize {
         self.examined
@@ -164,6 +182,9 @@ pub struct Engine {
     limits: Limits,
     mode: OpenMode,
     deciders: Vec<Registered>,
+    /// Usage is written when a search returns, not queued as a `Touch`: in the hive nothing runs
+    /// the queue, and the Durable Object serves one request at a time anyway.
+    use_now: bool,
     /// The trace id of the top-level call holding the write lock (made when the first operation
     /// of the call is written, cleared when the call ends), so one call is one trace.
     #[cfg(feature = "telemetry")]
@@ -235,6 +256,7 @@ impl Engine {
             limits: Limits::default(),
             mode,
             deciders: Vec::new(),
+            use_now: false,
             #[cfg(feature = "telemetry")]
             trace: Mutex::new(None),
             #[cfg(feature = "telemetry")]
@@ -246,8 +268,19 @@ impl Engine {
     /// when there is none. There is no file lock: the host must be the only writer, as a Durable
     /// Object is.
     pub fn over_sql(host: Box<dyn crate::SqlHost>, clock: Arc<dyn Clock>) -> Result<Self> {
+        Self::over_sql_cached(host, clock, &crate::SqlCache::default())
+    }
+
+    /// `over_sql`, keeping what it decodes (the vectors, who is visible) in `cache` for the next
+    /// engine over the same database: the hive opens one per request. Every engine sharing
+    /// `cache` must be over the same database, and nothing else may write it.
+    pub fn over_sql_cached(
+        host: Box<dyn crate::SqlHost>,
+        clock: Arc<dyn Clock>,
+        cache: &crate::SqlCache,
+    ) -> Result<Self> {
         Ok(Self {
-            store: Box::new(crate::sqlhost::SqlHostStore::new(host)?),
+            store: Box::new(crate::sqlhost::SqlHostStore::new(host, cache.clone())?),
             clock,
             write: Mutex::new(()),
             embedder: None,
@@ -255,6 +288,7 @@ impl Engine {
             limits: Limits::default(),
             mode: OpenMode::ReadWrite,
             deciders: Vec::new(),
+            use_now: true,
             #[cfg(feature = "telemetry")]
             trace: Mutex::new(None),
             #[cfg(feature = "telemetry")]
@@ -305,6 +339,11 @@ impl Engine {
     }
 
     /// The model used by `embed_pending` and, from the next task on, by `recall`.
+    /// Whether it has a model for vectors.
+    pub fn has_embedder(&self) -> bool {
+        self.embedder.is_some()
+    }
+
     pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
         self.embedder = Some(embedder);
         self
@@ -547,6 +586,16 @@ impl Engine {
             return Err(Error::BadVector);
         }
         let _g = self.write_guard();
+        // The first vector wins: another writer (another machine, in the hive) may have stored
+        // one since these were computed. A memory nobody knows is skipped, not an error.
+        let mut v = v;
+        let mut fresh = Vec::with_capacity(v.good.len());
+        for (id, vec) in v.good {
+            if self.store.vector_of(id, &v.model)?.is_none() && self.store.get(id).is_ok() {
+                fresh.push((id, vec));
+            }
+        }
+        v.good = fresh;
         self.store.put_vectors(&v.model, v.dim, &v.good)?;
         self.store.mark_unembeddable(&v.model, &v.skipped)?;
         if v.examined > 0 {
@@ -559,6 +608,16 @@ impl Engine {
             );
         }
         Ok(v.good.len())
+    }
+
+    /// Up to `limit` active memories with no vector of `model`, with the text to embed: in the
+    /// hive, what the machine that called computes next.
+    pub fn waiting_for_vectors(
+        &self,
+        model: &str,
+        limit: usize,
+    ) -> Result<Vec<(MemoryId, String)>> {
+        self.store.pending_embeddings(model, limit)
     }
 
     /// Closes the queued `Embed` jobs without running the model, once the caller stored every
@@ -2811,6 +2870,11 @@ impl Engine {
             return;
         };
         let now = self.clock.now();
+        if self.use_now {
+            let uses: Vec<(MemoryId, i64)> = hits.iter().map(|h| (h.memory.id, now)).collect();
+            let _ = self.store.record_usages(&uses);
+            return;
+        }
         let ids: Vec<i64> = hits.iter().map(|h| h.memory.id.0).collect();
         let payload = serde_json::json!({ "ids": ids, "at": now }).to_string();
         let _ = self.store.enqueue(NewJob {

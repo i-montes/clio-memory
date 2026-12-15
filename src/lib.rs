@@ -11,10 +11,6 @@
 //! use clio_memory::Store;
 //! ```
 
-// shortcut: on wasm32 the SQL host store does not yet reach everything the file store does (the
-// prototype of the hive), so code only those parts use looks dead there; delivery 2 removes this.
-#![cfg_attr(target_family = "wasm", allow(dead_code))]
-
 #[macro_use]
 mod telemetry;
 mod clock;
@@ -50,7 +46,6 @@ mod token;
 mod transfer;
 mod vector;
 
-#[cfg(not(target_family = "wasm"))]
 pub mod agent;
 #[cfg(not(target_family = "wasm"))]
 pub mod cloud;
@@ -66,7 +61,6 @@ pub mod sleep;
 pub mod temis;
 #[cfg(feature = "granite")]
 pub mod temis_local;
-#[cfg(not(target_family = "wasm"))]
 pub mod tools;
 
 #[cfg(not(target_family = "wasm"))]
@@ -86,7 +80,7 @@ pub use model::*;
 pub use model2vec::Model2VecEmbedder;
 #[cfg(not(target_family = "wasm"))]
 pub use privacy::{ORT_TELEMETRY_VAR, private_runtime};
-pub use sqlhost::{SqlHost, SqlValue};
+pub use sqlhost::{SqlCache, SqlHost, SqlValue};
 #[cfg(feature = "telemetry")]
 pub use telemetry::TraceIdProvider;
 pub use token::{ApproxTokens, TokenCounter};

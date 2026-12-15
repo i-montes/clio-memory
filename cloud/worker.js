@@ -66,7 +66,7 @@ function sameToken(a, b) {
   return diff === 0;
 }
 
-function authorized(request, env) {
+export function authorized(request, env) {
   const m = /^Bearer (.*)$/.exec(request.headers.get('authorization') ?? '');
   return Boolean(env.CLIO_TOKEN) && m !== null && sameToken(m[1], env.CLIO_TOKEN);
 }

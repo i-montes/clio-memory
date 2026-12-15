@@ -18,11 +18,13 @@ pub(crate) fn to_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn f32_at(blob: &[u8], i: usize) -> f32 {
     let o = i * 4;
     f32::from_le_bytes([blob[o], blob[o + 1], blob[o + 2], blob[o + 3]])
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Dot product of a stored little-endian f32 BLOB with `q`, accumulating in 8 independent
 /// lanes so the compiler can vectorize it. `blob` must hold `q.len()` floats.
 pub(crate) fn dot(blob: &[u8], q: &[f32]) -> f32 {

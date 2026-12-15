@@ -1,11 +1,14 @@
-// Seeds the prototype with synthetic memories the size of a real one and measures each call.
-//   node bench/measure.mjs [url]     (default http://127.0.0.1:8799, a `wrangler dev`)
+// Seeds the hive with synthetic memories the size of a real one and measures each call, through
+// the same tools a machine calls (`POST /v1/call`, then `POST /v1/vectors` after a write).
+//   CLIO_TOKEN=… node bench/measure.mjs [url]     (default http://127.0.0.1:8799, a `wrangler dev`)
 // Nothing here comes from a real memory: texts are random words, vectors random unit vectors.
 // Vocabulary: 60 common words and 3000 rare ones (30% of the words), so a query matches some
 // memories, not all. Lengths follow what a real memory showed on 2026-12-15: 189 active (texts of ~800 characters,
 // p95 1218) and 70 replaced, with 384-dimension vectors.
 
-const URL_ = (process.argv[2] ?? "http://127.0.0.1:8799") + "/call";
+const BASE = process.argv[2] ?? "http://127.0.0.1:8799";
+const MODEL = "granite-embedding-311m-multilingual-r2-q8@384";
+const WHO = { actor: "mcp:bench", project: "bench", model: MODEL };
 const DIM = 384;
 const WORDS = (
   "memoria equipo nube servidor agente sesión prueba error causa arreglo decisión porque " +
@@ -15,8 +18,14 @@ const WORDS = (
   "rápido simple medida límite plan gratis pago tiempo minuto hora día semana mes año"
 ).split(" ");
 
+// mulberry32: 32-bit integer math, so it does not fall into the short cycles a float LCG does.
 let seed = 42;
-const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+const rand = () => {
+  let t = (seed = (seed + 0x6d2b79f5) | 0);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+};
 const pick = (a) => a[Math.floor(rand() * a.length)];
 
 // Rare words too, as a real memory has (names of tools, files, versions): ~30% of the words.
@@ -29,8 +38,8 @@ function text(len) {
   return s.slice(0, len);
 }
 
-// Mean ~800, p95 ~1220, within 200..1300.
-const length = () => Math.max(200, Math.min(1300, Math.round(800 + (rand() + rand() + rand() - 1.5) * 520)));
+// Mean ~800, p95 ~1150, within 200..1200 (an agent's memory holds at most 1200 characters).
+const length = () => Math.max(200, Math.min(1200, Math.round(800 + (rand() + rand() + rand() - 1.5) * 520)));
 
 function vector() {
   const v = Array.from({ length: DIM }, () => rand() * 2 - 1);
@@ -38,22 +47,45 @@ function vector() {
   return v.map((x) => x / n);
 }
 
-async function call(tool, args, vec) {
+async function post(path, body) {
   const t0 = performance.now();
-  const r = await fetch(URL_, { method: "POST", body: JSON.stringify({ tool, args, vector: vec }) });
-  const body = await r.text();
-  if (!r.ok) throw new Error(`${tool}: ${r.status} ${body}`);
-  return { ...JSON.parse(body), wall: performance.now() - t0 };
+  const r = await fetch(BASE + path, {
+    method: "POST",
+    headers: { authorization: `Bearer ${process.env.CLIO_TOKEN}`, "x-clio-protocol": "2" },
+    body: JSON.stringify({ ...WHO, ...body }),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`${path}: ${r.status} ${text}`);
+  const out = JSON.parse(text);
+  if (out.error) throw new Error(`${path}: ${out.error}`);
+  return { ...out, wall: performance.now() - t0 };
 }
 
+const call = (tool, args, vector) => post("/v1/call", { tool, args, vector });
+
 const saved = [];
-async function save(topic) {
-  const content = text(length());
+// A write and then the vector it asks for: what a machine does.
+async function write(tool, args, content) {
+  const out = await call(tool, args);
   const v = vector();
-  const out = await call("memory_save", { content, title: text(40), topic }, v);
-  saved.push({ content, v });
-  return out;
+  const pairs = out.embed.map(([id]) => [id, v]);
+  const vec = pairs.length ? await post("/v1/vectors", { vectors: pairs, twin: out.twin }) : { ms: 0 };
+  const m = /\(m(\d+)/.exec(out.answer);
+  if (!m) throw new Error(`unexpected answer: ${out.answer}`);
+  const id = Number(m[1]);
+  saved.push({ id, content, v });
+  return { ...out, vectors_ms: vec.ms };
 }
+
+const save = () => {
+  const content = text(length());
+  return write("memory_save", { text: content, title: text(40), kind: "semantic" }, content);
+};
+
+const replace = (old) => {
+  const content = text(length());
+  return write("memory_update", { id: old.id, text: content }, content);
+};
 
 function stats(name, runs) {
   const q = (xs, p) => xs.slice().sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))];
@@ -71,12 +103,13 @@ function stats(name, runs) {
     rows_read: Math.round(avg(runs.map((r) => r.rows_read))),
     rows_written: Math.round(avg(runs.map((r) => r.rows_written))),
     statements: Math.round(avg(runs.map((r) => r.statements))),
-    by_vector: runs.filter((r) => r.result.vector > 0).length,
+    vectors_ms_p95: runs[0].vectors_ms === undefined ? undefined : +q(runs.map((r) => r.vectors_ms), 0.95).toFixed(2),
   };
 }
 
 async function measureReads(label, n) {
   const search = [];
+  const rare = [];
   const context = [];
   for (let i = 0; i < n; i++) {
     // a query near a saved memory: some of its words, its vector with noise
@@ -86,21 +119,29 @@ async function measureReads(label, n) {
     const query = words.slice(at, at + 4).join(" ");
     const v = m.v.map((x) => x + (rand() - 0.5) * 0.05);
     search.push(await call("memory_search", { query }, v));
+    // closer to an agent's query: the memory's own rare words (names, files), and one common
+    const own = words.filter((w) => !WORDS.includes(w.replace(".", "")));
+    const pointed = [pick(own), pick(own), pick(WORDS)].join(" ");
+    rare.push(await call("memory_search", { query: pointed }, v));
     context.push(await call("memory_context", {}, null));
   }
-  return [stats(`memory_search @${label}`, search), stats(`memory_context @${label}`, context)];
+  return [
+    stats(`memory_search @${label}`, search),
+    stats(`search, rare words @${label}`, rare),
+    stats(`memory_context @${label}`, context),
+  ];
 }
 
 const N = Number(process.env.N ?? 200);
 const REPLACED = Number(process.env.REPLACED ?? 70);
 const results = [];
 
-for (let i = 0; i < N; i++) await save(`t${i}`);
-for (let i = 0; i < REPLACED; i++) await save(`t${i}`); // same topic: replaces the old one
+for (let i = 0; i < N; i++) await save();
+for (let i = 0; i < REPLACED; i++) await replace(saved[i]);
 results.push(...(await measureReads(`${N} activas`, 200)));
 
 const saves = [];
-for (let i = 0; i < N; i++) saves.push(await save(`u${i}`));
+for (let i = 0; i < N; i++) saves.push(await save());
 results.push(stats(`memory_save ${N}→${2 * N}`, saves));
 results.push(...(await measureReads(`${2 * N} activas`, 200)));
 

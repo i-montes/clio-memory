@@ -1,7 +1,7 @@
-// The hive prototype (delivery 1). Measured with `wrangler deploy --dry-run` and `wrangler dev`;
-// never deployed. No account here.
+// The clio-memory hive (delivery 2). `setup cloud` deploys it into the person's account and sets
+// the CLIO_TOKEN secret; nothing of an account is written here.
 {
-  "name": "clio-memory-prototipo",
+  "name": "clio-memory",
   "main": "js/worker.js",
   "compatibility_date": "2026-11-01",
   "build": { "command": "./build.sh" },

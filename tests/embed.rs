@@ -279,3 +279,47 @@ fn read_only_engine_does_not_embed() {
         "no CPU may be spent on work that cannot be stored"
     );
 }
+
+#[test]
+fn a_vector_from_another_machine_is_stored_once_and_found() {
+    let f = fixture_with(hash("m", 64));
+    let ids: Vec<MemoryId> = propose_three(&f).iter().map(|o| o.memory).collect();
+    let mut v = vec![0.0; 64];
+    v[3] = 2.0; // normalized on the way in
+    let mut other = vec![0.0; 64];
+    other[5] = 1.0;
+    let stored = f
+        .engine
+        .store_vectors(
+            Vectors::given(
+                "m",
+                64,
+                vec![(ids[0], v.clone()), (MemoryId(999), v.clone())],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(stored, 1, "the unknown memory is skipped");
+    // a machine that was behind sends another vector for the same memory: the first stays
+    let late = Vectors::given("m", 64, vec![(ids[0], other)]).unwrap();
+    assert_eq!(f.engine.store_vectors(late).unwrap(), 0);
+    assert!(f.engine.has_vector(ids[0]).unwrap());
+    // the other two still wait for theirs
+    assert_eq!(f.engine.embed_pending(10).unwrap(), 2);
+}
+
+#[test]
+fn a_given_vector_of_the_wrong_shape_is_refused() {
+    assert!(matches!(
+        Vectors::given("m", 64, vec![(MemoryId(1), vec![1.0; 63])]),
+        Err(Error::BadVector)
+    ));
+    assert!(matches!(
+        Vectors::given("m", 64, vec![(MemoryId(1), vec![0.0; 64])]),
+        Err(Error::BadVector)
+    ));
+    assert!(matches!(
+        Vectors::given("m", 2, vec![(MemoryId(1), vec![f32::NAN, 1.0])]),
+        Err(Error::BadVector)
+    ));
+}

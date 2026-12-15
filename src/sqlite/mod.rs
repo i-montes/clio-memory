@@ -22,7 +22,10 @@ use crate::model::{
 use crate::normalize::{content_hash, normalize};
 use crate::platform::{self, WriterLock};
 use crate::secrets::find_secret;
-use crate::sql::{Candidate, MEM_COLS, OP_COLS, dec, enc, nearest_sql, prefixed, visibility};
+use crate::sql::{
+    Candidate, MEM_COLS, OP_COLS, by_actor_sql, dec, enc, history_sql, nearest_sql, prefixed,
+    visibility,
+};
 pub(crate) use crate::sql::{SYSTEM_ACTOR, scrub};
 use crate::stem::fts_query;
 use crate::store::{NewDecision, NewJob, Store};
@@ -42,18 +45,6 @@ fn conv_err(i: usize, e: serde_json::Error) -> rusqlite::Error {
 fn dec_at<T: DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
     let s: String = r.get(i)?;
     dec(&s).map_err(|e| conv_err(i, e))
-}
-
-fn history_sql() -> String {
-    format!(
-        "SELECT {} FROM operation_memories m JOIN operations o ON o.id = m.op
-         WHERE m.memory = ?1 ORDER BY o.id",
-        prefixed(OP_COLS, "o")
-    )
-}
-
-fn by_actor_sql() -> String {
-    format!("SELECT {OP_COLS} FROM operations WHERE actor = ?1 ORDER BY id")
 }
 
 const JOB_COLS: &str = "id, kind, payload, priority, state, attempts, max_attempts, run_after, \

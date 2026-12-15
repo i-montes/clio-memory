@@ -1,6 +1,6 @@
 [package]
 name = "clio-memory-hive"
-description = "The clio-memory engine inside a Cloudflare Durable Object (hive prototype, not deployed)."
+description = "The clio-memory hive: the engine and its tools inside a Cloudflare Durable Object."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"

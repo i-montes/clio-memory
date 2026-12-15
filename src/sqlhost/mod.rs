@@ -1,9 +1,14 @@
 //! The engine over SQLite that someone else owns and reaches synchronously: a Durable Object's
 //! storage in the hive, rusqlite in the tests. The SQL is the file store's (`crate::sql`).
+//!
+//! It covers every tool of `crate::tools` (the test `the_tools_answer_over_sql_as_over_the_file`
+//! holds it to the file's answers). The rest answers `Error::Unsupported` until a delivery of the
+//! hive needs it: the job queue, feedback flags, review and decay sweeps, purge and its scrub,
+//! export, restore, stats and `doctor` (the local copy and the dreamer, deliveries 3 and 4).
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -199,10 +204,38 @@ fn todo(method: &'static str) -> Error {
 
 pub struct SqlHostStore {
     host: Box<dyn SqlHost>,
-    /// The vectors of one model, decoded: a Durable Object lives on between requests, so a search
-    /// reads them once, not on every call. Only this store writes `vectors` (the host is the only
-    /// writer), and every write of it empties the copy. Visibility is never cached.
+    cache: SqlCache,
+}
+
+/// What a SQL host store keeps decoded between requests, for the next store over the same
+/// database: a Durable Object lives on between requests, and the hive opens a fresh engine for
+/// each. Only stores holding this cache may write that database (in the hive, the Durable Object
+/// is the only writer): their writes empty what they change, and a failed transaction empties all.
+#[derive(Clone, Default)]
+pub struct SqlCache(Arc<Caches>);
+
+#[derive(Default)]
+struct Caches {
+    /// The vectors of one model, decoded. Every write of `vectors` empties it.
     vectors: Mutex<Option<VecCopy>>,
+    /// The ids `nearest` may return, per scope and visibility, until a memory changes: a search
+    /// asks for the neighbors of each hit, and each would read the whole scope again.
+    visible: Mutex<HashMap<String, Vec<i64>>>,
+}
+
+impl SqlCache {
+    fn clear(&self) {
+        *self
+            .0
+            .vectors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.0
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
 }
 
 struct VecCopy {
@@ -214,11 +247,8 @@ struct VecCopy {
 impl SqlHostStore {
     /// Creates the schema when the database has none.
     // shortcut: no schema version (a Durable Object has no PRAGMA user_version); delivery 2 stores one.
-    pub fn new(host: Box<dyn SqlHost>) -> Result<Self> {
-        let store = Self {
-            host,
-            vectors: Mutex::new(None),
-        };
+    pub fn new(host: Box<dyn SqlHost>, cache: SqlCache) -> Result<Self> {
+        let store = Self { host, cache };
         let found = store.scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
             &[],
@@ -234,10 +264,15 @@ impl SqlHostStore {
 
     fn tx<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
         let mut out = None;
-        self.host.transaction(&mut || {
+        let done = self.host.transaction(&mut || {
             out = Some(f()?);
             Ok(())
-        })?;
+        });
+        if done.is_err() {
+            // What the transaction read or wrote into the cache never happened.
+            self.cache.clear();
+        }
+        done?;
         out.ok_or_else(|| Error::SqlHost("transaction returned nothing".into()))
     }
 
@@ -295,6 +330,12 @@ impl SqlHostStore {
 
     /// The fold of one change (as `sqlite::fold::apply_change`).
     fn apply_change(&self, after: &MemoryRow) -> Result<()> {
+        self.cache
+            .0
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.host.execute(
             "INSERT OR REPLACE INTO memories(id, scope, kind, content, content_hash, topic_key, origin,
                 actor, session, episode, source, state, valid_from, valid_to, known_since, replaced_by,
@@ -402,7 +443,12 @@ impl SqlHostStore {
     }
 
     fn forget_vectors(&self) {
-        *self.vectors.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .cache
+            .0
+            .vectors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn spend_wrong_in(&self, memory: MemoryId) -> Result<()> {
@@ -441,7 +487,12 @@ impl VectorIndex for SqlHostStore {
             return Ok(Vec::new());
         }
         let dim = query.len();
-        let mut copy = self.vectors.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut copy = self
+            .cache
+            .0
+            .vectors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if !copy
             .as_ref()
             .is_some_and(|c| c.model == model && c.dim == dim)
@@ -470,18 +521,32 @@ impl VectorIndex for SqlHostStore {
         let Some(copy) = copy.as_ref() else {
             return Ok(Vec::new());
         };
+        let sql = format!(
+            "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
+            visibility(opts)
+        );
         let mut params: Vec<SqlValue> = vec![scope.0.into()];
         params.extend(visibility_params(opts));
-        let visible = self.rows(
-            &format!(
-                "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
-                visibility(opts)
-            ),
-            &params,
-        )?;
+        let key = format!("{sql}|{params:?}");
+        let mut cache = self
+            .cache
+            .0
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let visible = match cache.get(&key) {
+            Some(ids) => ids,
+            None => {
+                let ids = self
+                    .rows(&sql, &params)?
+                    .iter()
+                    .map(|r| Cols(r).i64(0))
+                    .collect::<Result<Vec<_>>>()?;
+                cache.entry(key).or_insert(ids)
+            }
+        };
         let mut best: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
-        for r in visible {
-            let id = Cols(&r).i64(0)?;
+        for &id in visible {
             let Some(v) = copy.by_id.get(&id) else {
                 continue;
             };
@@ -524,13 +589,21 @@ impl Store for SqlHostStore {
     }
 
     fn set_quota(&self, actor: ActorId, quota: Quota) -> Result<()> {
-        let n = self.host.execute(
+        // Every call of the hive sets the agent's quota up again: write only when it changed.
+        let row = self
+            .first(
+                "SELECT quota_max, quota_window FROM actors WHERE id = ?1",
+                p![actor.0],
+            )?
+            .ok_or(Error::UnknownActor)?;
+        let c = Cols(&row);
+        if c.i64(0)? == i64::from(quota.max) && c.i64(1)? == quota.window_secs {
+            return Ok(());
+        }
+        self.host.execute(
             "UPDATE actors SET quota_max = ?2, quota_window = ?3 WHERE id = ?1",
             p![actor.0, quota.max, quota.window_secs],
         )?;
-        if n == 0 {
-            return Err(Error::UnknownActor);
-        }
         Ok(())
     }
 
@@ -815,8 +888,13 @@ impl Store for SqlHostStore {
         )
     }
 
-    fn set_reviewed(&self, _memory: MemoryId, _at: i64) -> Result<()> {
-        Err(todo("set_reviewed"))
+    fn set_reviewed(&self, memory: MemoryId, at: i64) -> Result<()> {
+        self.host.execute(
+            "INSERT INTO reviews(memory, at) SELECT ?1, ?2 WHERE EXISTS(SELECT 1 FROM memories WHERE id = ?1)
+             ON CONFLICT(memory) DO UPDATE SET at = MAX(at, ?2)",
+            p![memory.0, at],
+        )?;
+        Ok(())
     }
 
     fn reviewed_at(&self, memory: MemoryId) -> Result<Option<i64>> {
@@ -839,8 +917,22 @@ impl Store for SqlHostStore {
         .collect()
     }
 
-    fn put_relation(&self, _rel: &RelationRow) -> Result<()> {
-        Err(todo("put_relation"))
+    fn put_relation(&self, rel: &RelationRow) -> Result<()> {
+        self.host.execute(
+            "INSERT INTO relations(source, target, relation, by, confidence, at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE EXISTS(SELECT 1 FROM memories WHERE id = ?1) AND EXISTS(SELECT 1 FROM memories WHERE id = ?2)
+             ON CONFLICT(source, target) DO UPDATE SET relation = ?3, by = ?4, confidence = ?5, at = ?6",
+            p![
+                rel.source.0,
+                rel.target.0,
+                enc(&rel.relation),
+                rel.by.as_str(),
+                f64::from(rel.confidence),
+                rel.at
+            ],
+        )?;
+        Ok(())
     }
 
     fn relations_of(&self, memory: MemoryId) -> Result<Vec<RelationRow>> {
@@ -865,13 +957,38 @@ impl Store for SqlHostStore {
         .collect()
     }
 
-    fn timeline(
-        &self,
-        _around: &MemoryRow,
-        _before: usize,
-        _after: usize,
-    ) -> Result<Vec<MemoryRow>> {
-        Err(todo("timeline"))
+    fn timeline(&self, around: &MemoryRow, before: usize, after: usize) -> Result<Vec<MemoryRow>> {
+        // The same episode (a session) when there is one, else the whole scope; active only, in
+        // the order they became known. `?5 IS NULL` stands for «no episode».
+        let filter = "m.scope = ?1 AND (?5 IS NULL OR m.episode = ?5) AND m.state = 'Active'";
+        let cols = prefixed(MEM_COLS, "m");
+        let older = format!(
+            "SELECT {cols} FROM memories m WHERE {filter}
+             AND (m.known_since < ?2 OR (m.known_since = ?2 AND m.id < ?3))
+             ORDER BY m.known_since DESC, m.id DESC LIMIT ?4"
+        );
+        let newer = format!(
+            "SELECT {cols} FROM memories m WHERE {filter}
+             AND (m.known_since > ?2 OR (m.known_since = ?2 AND m.id > ?3))
+             ORDER BY m.known_since, m.id LIMIT ?4"
+        );
+        let run = |sql: &str, n: usize| {
+            self.memories(
+                sql,
+                p![
+                    around.scope.0,
+                    around.known_since,
+                    around.id.0,
+                    n,
+                    around.episode.as_deref()
+                ],
+            )
+        };
+        let mut out = run(&older, before)?;
+        out.reverse();
+        out.push(around.clone());
+        out.extend(run(&newer, after)?);
+        Ok(out)
     }
 
     fn recent(&self, scope: ScopeId, limit: usize) -> Result<Vec<MemoryRow>> {
@@ -1046,8 +1163,8 @@ impl Store for SqlHostStore {
         .collect()
     }
 
-    fn history(&self, _id: MemoryId) -> Result<Vec<Operation>> {
-        Err(todo("history"))
+    fn history(&self, id: MemoryId) -> Result<Vec<Operation>> {
+        self.ops(&crate::sql::history_sql(), p![id.0])
     }
 
     fn operation(&self, id: OpId) -> Result<Operation> {
@@ -1074,8 +1191,8 @@ impl Store for SqlHostStore {
         )
     }
 
-    fn operations_by_actor(&self, _actor: ActorId) -> Result<Vec<Operation>> {
-        Err(todo("operations_by_actor"))
+    fn operations_by_actor(&self, actor: ActorId) -> Result<Vec<Operation>> {
+        self.ops(&crate::sql::by_actor_sql(), p![actor.0])
     }
 
     fn pending_embeddings(&self, model: &str, limit: usize) -> Result<Vec<(MemoryId, String)>> {

@@ -16,12 +16,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[cfg(not(target_family = "wasm"))]
 use crate::idle::DEFAULT_IDLE;
+#[cfg(target_family = "wasm")]
+const DEFAULT_IDLE: Duration = Duration::from_secs(600);
 use crate::{
     ActorId, ActorInfo, ActorKind, Category, Engine, Error, MemoryId, MemoryRow, MemoryType, OpId,
-    OpKind, OpenMode, Origin, Outcome, Proposal, Quota, RecallOpts, Relation, ScopeId, SearchOpts,
-    State, SystemClock,
+    OpKind, Origin, Outcome, Proposal, Quota, RecallOpts, Relation, ScopeId, SearchOpts, State,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::{OpenMode, SystemClock};
 
 /// The similarity from which a new memory is called nearly the same as an old one, per model:
 /// measured on the relations benchmark, so its three contradictions are above it (the full model
@@ -224,6 +228,7 @@ pub struct Memory {
     embed_error: Option<String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn private_dir(dir: &Path) -> Res<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
@@ -237,6 +242,11 @@ pub(crate) fn private_dir(dir: &Path) -> Res<()> {
 
 /// The model in `dir`: Granite (ONNX files) or the static model (`model.safetensors`).
 /// `idle`: how long the model stays in memory after its last use (`None`: for good).
+// Without either model feature (Clio's build, the hive) `idle` has nobody to go to.
+#[cfg_attr(
+    not(any(feature = "granite", feature = "model2vec")),
+    allow(unused_variables)
+)]
 fn load_embedder(dir: &Path, idle: Option<Duration>) -> Result<Arc<dyn crate::Embedder>, String> {
     let onnx = ["model.onnx", "model_quint8_avx2.onnx"]
         .iter()
@@ -313,16 +323,19 @@ impl EmbedModel {
     }
 
     /// The models installed in `home`, best first: Granite, then the static model.
+    #[cfg(not(target_family = "wasm"))]
     pub fn of_home(home: &Path) -> Arc<Self> {
         Self::with_idle(Self::home_dirs(home), Some(DEFAULT_IDLE))
     }
 
     /// Like `of_home`, but the model stays loaded for the life of the process: the daemon's exit
     /// is what gives the memory back.
+    #[cfg(not(target_family = "wasm"))]
     pub fn of_home_resident(home: &Path) -> Arc<Self> {
         Self::with_idle(Self::home_dirs(home), None)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn home_dirs(home: &Path) -> Vec<PathBuf> {
         [crate::setup::GRANITE.dir, crate::setup::POTION.dir]
             .iter()
@@ -372,6 +385,7 @@ impl EmbedModel {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Attaches the embedder when there is a model and it loads.
 fn with_model(engine: Engine, model: &EmbedModel) -> (Engine, bool, Option<String>) {
     match model.get() {
@@ -394,6 +408,7 @@ impl Memory {
     /// and Clio's fixed blocks in place, in `project` (its scope is made if it does not exist yet),
     /// signing as `actor` (`agente`, or `mcp:<client>`: an agent's name, never another kind's).
     /// Waits a little for another writer (Clio, or another client).
+    #[cfg(not(target_family = "wasm"))]
     pub fn open_write(
         data: &Path,
         model: &EmbedModel,
@@ -417,6 +432,24 @@ impl Memory {
         }
         let engine = engine.ok_or_else(|| explain(&Error::WriterLocked))?;
         let (engine, embeddings, embed_error) = with_model(engine, model);
+        Self::set_up(engine, embeddings, embed_error, project, actor)
+    }
+
+    /// The memory over an engine that is already open for writing (in the hive, the one inside
+    /// the Durable Object), set up as `open_write` sets up the file: places, actors, quotas and
+    /// the person's fixed blocks. Vectors are searched when the engine has an embedder.
+    pub fn over_engine(engine: Engine, project: Option<&str>, actor: &str) -> Res<Self> {
+        let embeddings = engine.has_embedder();
+        Self::set_up(engine, embeddings, None, project, actor)
+    }
+
+    fn set_up(
+        engine: Engine,
+        embeddings: bool,
+        embed_error: Option<String>,
+        project: Option<&str>,
+        actor: &str,
+    ) -> Res<Self> {
         let m = |e: Error| explain(&e);
         let scopes = engine.scopes().map_err(m)?;
         let find_or_make = |name: &str| -> Res<ScopeId> {
@@ -492,6 +525,7 @@ impl Memory {
     /// Opens for reading when the file exists and was set up; `None` otherwise. Never creates or
     /// changes anything, and does not wait for the writer. In `project` (whose scope may not exist
     /// yet: then nothing of it is found), as `actor` (`agente` when it never wrote).
+    #[cfg(not(target_family = "wasm"))]
     pub fn open_read(
         data: &Path,
         model: &EmbedModel,
@@ -1041,6 +1075,7 @@ impl Memory {
 /// vectors (64 at a time) and a short write keeps them, until nothing waits; then the queued jobs
 /// are closed under the writer, never running the model there (what was written meanwhile is
 /// computed the same way first). How many vectors were stored; 0 with no model.
+#[cfg(not(target_family = "wasm"))]
 pub fn embed_pending(data: &Path, model: &EmbedModel) -> Res<usize> {
     embed(data, model, false).map(|(stored, _)| stored)
 }
@@ -1049,10 +1084,12 @@ pub fn embed_pending(data: &Path, model: &EmbedModel) -> Res<usize> {
 /// daemon's save, which leaves the rest to its background. When nothing else waits, the queued
 /// jobs are closed under the same writer that stored the batch. Whether more may wait (the batch
 /// was full, or something still waited when the jobs were to be closed).
+#[cfg(not(target_family = "wasm"))]
 pub fn embed_newest(data: &Path, model: &EmbedModel) -> Res<bool> {
     embed(data, model, true).map(|(_, more)| more)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn embed(data: &Path, model: &EmbedModel, once: bool) -> Res<(usize, bool)> {
     let Some(read) = Memory::open_read(data, model, None, "agente")? else {
         return Ok((0, false));

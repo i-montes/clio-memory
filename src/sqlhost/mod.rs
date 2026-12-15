@@ -221,6 +221,8 @@ struct Caches {
     /// The ids `nearest` may return, per scope and visibility, until a memory changes: a search
     /// asks for the neighbors of each hit, and each would read the whole scope again.
     visible: Mutex<HashMap<String, Vec<i64>>>,
+    /// Each scope's language: set when the scope is made, never changed.
+    languages: Mutex<HashMap<i64, String>>,
 }
 
 impl SqlCache {
@@ -232,6 +234,11 @@ impl SqlCache {
             .unwrap_or_else(PoisonError::into_inner) = None;
         self.0
             .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.0
+            .languages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
@@ -575,10 +582,24 @@ impl Store for SqlHostStore {
     }
 
     fn scope_language(&self, scope: ScopeId) -> Result<String> {
-        self.first("SELECT language FROM scopes WHERE id = ?1", p![scope.0])?
+        let languages = &self.cache.0.languages;
+        if let Some(l) = languages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&scope.0)
+        {
+            return Ok(l.clone());
+        }
+        let language = self
+            .first("SELECT language FROM scopes WHERE id = ?1", p![scope.0])?
             .map(|r| Cols(&r).text(0))
             .transpose()?
-            .ok_or(Error::UnknownScope)
+            .ok_or(Error::UnknownScope)?;
+        languages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(scope.0, language.clone());
+        Ok(language)
     }
 
     fn register_actor(&self, name: &str, kind: ActorKind, quota: Quota) -> Result<ActorId> {
@@ -1002,15 +1023,18 @@ impl Store for SqlHostStore {
     }
 
     fn record_usages(&self, uses: &[(MemoryId, i64)]) -> Result<()> {
+        // One statement for all of them: [[id, at]…], each counted once per time it is named.
+        let pairs: Vec<[i64; 2]> = uses.iter().map(|(id, at)| [id.0, *at]).collect();
+        let pairs = serde_json::to_string(&pairs).unwrap_or_default();
         self.tx(|| {
-            for (id, at) in uses {
-                self.host.execute(
-                    "INSERT INTO usage(memory, uses, last_used)
-                     SELECT ?1, 1, ?2 WHERE EXISTS(SELECT 1 FROM memories WHERE id = ?1)
-                     ON CONFLICT(memory) DO UPDATE SET uses = uses + 1, last_used = MAX(last_used, ?2)",
-                    p![id.0, *at],
-                )?;
-            }
+            self.host.execute(
+                "INSERT INTO usage(memory, uses, last_used)
+                 SELECT json_extract(value, '$[0]'), 1, json_extract(value, '$[1]') FROM json_each(?1)
+                 WHERE EXISTS(SELECT 1 FROM memories WHERE id = json_extract(value, '$[0]'))
+                 ON CONFLICT(memory) DO UPDATE SET uses = uses + 1,
+                     last_used = MAX(last_used, excluded.last_used)",
+                p![pairs.as_str()],
+            )?;
             Ok(())
         })
     }
@@ -1118,6 +1142,15 @@ impl Store for SqlHostStore {
             p![id.0],
         )?
         .ok_or(Error::NotFound)
+    }
+
+    fn get_many(&self, ids: &[MemoryId]) -> Result<Vec<MemoryRow>> {
+        self.memories(
+            &format!(
+                "SELECT {MEM_COLS} FROM memories WHERE id IN (SELECT value FROM json_each(?1))"
+            ),
+            p![id_list(ids)],
+        )
     }
 
     fn list(

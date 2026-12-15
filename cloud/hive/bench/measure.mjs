@@ -51,7 +51,8 @@ async function post(path, body) {
   const t0 = performance.now();
   const r = await fetch(BASE + path, {
     method: "POST",
-    headers: { authorization: `Bearer ${process.env.CLIO_TOKEN}`, "x-clio-protocol": "2" },
+    // x-bench-call names the tool, so `wrangler tail` on a real account can split CPU by call
+    headers: { authorization: `Bearer ${process.env.CLIO_TOKEN}`, "x-clio-protocol": "2", "x-bench-call": body.tool ?? "vectors" },
     body: JSON.stringify({ ...WHO, ...body }),
   });
   const text = await r.text();

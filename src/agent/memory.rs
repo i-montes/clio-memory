@@ -712,10 +712,12 @@ impl Memory {
     /// model can walk to from it. Empty when they cannot be found.
     pub fn neighbors(&self, row: &MemoryRow, k: usize) -> Vec<MemoryRow> {
         self.engine
-            .neighbors(row.id, &self.reading_scopes(), k * 2)
+            .neighbors_of(row, &self.reading_scopes(), k * 2)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(r, _)| self.get(r.id).ok())
+            // what `get` checks, on the row already read
+            .filter(|(r, _)| r.state == State::Active && self.place_of(r.scope).is_some())
+            .map(|(r, _)| r)
             .take(k)
             .collect()
     }

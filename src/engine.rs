@@ -2582,7 +2582,17 @@ impl Engine {
         scopes: &[ScopeId],
         k: usize,
     ) -> Result<Vec<(MemoryRow, f32)>> {
-        let row = self.store.get(id)?;
+        self.neighbors_of(&self.store.get(id)?, scopes, k)
+    }
+
+    /// `neighbors` of a row already read.
+    pub(crate) fn neighbors_of(
+        &self,
+        row: &MemoryRow,
+        scopes: &[ScopeId],
+        k: usize,
+    ) -> Result<Vec<(MemoryRow, f32)>> {
+        let id = row.id;
         let model = self.embedder.as_ref().map(|e| e.model_id().to_owned());
         let vector = match &model {
             Some(m) => self.store.vector_of(id, m)?,
@@ -2609,15 +2619,18 @@ impl Engine {
         }
         found.retain(|(m, _)| *m != id);
         found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // One read for all of them: a statement costs in a Durable Object.
+        let ids: Vec<MemoryId> = found.iter().map(|(m, _)| *m).collect();
+        let mut rows: HashMap<MemoryId, MemoryRow> = self
+            .store
+            .get_many(&ids)?
+            .into_iter()
+            .filter(|r| r.state == State::Active)
+            .map(|r| (r.id, r))
+            .collect();
         Ok(found
             .into_iter()
-            .filter_map(|(m, s)| {
-                self.store
-                    .get(m)
-                    .ok()
-                    .filter(|r| r.state == State::Active)
-                    .map(|r| (r, s))
-            })
+            .filter_map(|(m, s)| rows.remove(&m).map(|r| (r, s)))
             .take(k)
             .collect())
     }
@@ -2802,17 +2815,23 @@ impl Engine {
                 .then(|| relevance_floor(e.model_id()))
                 .flatten()
                 .unwrap_or(opts.min_vector_score);
-            for (id, cos) in self
+            vector_hits = self
                 .store
                 .nearest(scope, e.model_id(), q, &pool_opts, pool)?
-            {
-                if cos >= floor {
-                    if let std::collections::hash_map::Entry::Vacant(v) = rows.entry(id) {
-                        v.insert(self.store.get(id)?);
-                    }
-                    vector_hits.push((id, cos));
-                }
+                .into_iter()
+                .filter(|(_, cos)| *cos >= floor)
+                .collect();
+            // The rows text search did not bring, in one read.
+            let missing: Vec<MemoryId> = vector_hits
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| !rows.contains_key(id))
+                .collect();
+            for row in self.store.get_many(&missing)? {
+                rows.insert(row.id, row);
             }
+            // A memory gone between the scan and the read is no hit.
+            vector_hits.retain(|(id, _)| rows.contains_key(id));
         }
 
         record_current!("text_hits", text.len());

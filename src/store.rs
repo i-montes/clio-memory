@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{
     ActorId, ActorInfo, ActorKind, Block, BlockId, Check, Choice, DeciderMode, DecisionRecord,
     DecisionStatus, ExportSummary, Hit, JobKind, JobRecord, JobState, MemoryId, MemoryRow,
@@ -242,6 +242,19 @@ pub trait Store: VectorIndex + Send + Sync {
     fn decisions(&self, scope: ScopeId, from: i64, to: i64) -> Result<Vec<DecisionRecord>>;
 
     fn get(&self, id: MemoryId) -> Result<MemoryRow>;
+    /// The memories of `ids` that exist, in any order. One statement where a statement costs
+    /// (a Durable Object); the default reads them one by one.
+    fn get_many(&self, ids: &[MemoryId]) -> Result<Vec<MemoryRow>> {
+        let mut rows = Vec::with_capacity(ids.len());
+        for &id in ids {
+            match self.get(id) {
+                Ok(row) => rows.push(row),
+                Err(Error::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(rows)
+    }
     fn list(
         &self,
         scope: ScopeId,

@@ -1,4 +1,6 @@
-// Against a running `wrangler dev` of the hive (see ../README in the plan):
+// Against a fresh `wrangler dev` of the hive, with D1's schema applied to it first:
+//   wrangler d1 execute clio-memory --local --persist-to DIR --file ../schema.sql
+//   wrangler dev --var CLIO_TOKEN:… --persist-to DIR
 //   CLIO_TOKEN=… node test/hive.test.mjs [url]
 // Every vector here is made up; nothing comes from a real memory.
 import assert from "node:assert/strict";
@@ -85,5 +87,25 @@ assert.equal((await req("GET", "/v1/state")).body.seq, before);
 r = await call("memory_search", { query: "postgres" }, { model: undefined });
 assert.match(r.body.answer, new RegExp(`\\[m${first}\\]`));
 assert.deepEqual(r.body.embed, []);
+
+// the machine that saved a memory is named to the others (Task 6)
+r = await call("memory_save", { text: "La terraza tiene tres macetas de albahaca", kind: "semantic" }, { device: "portatil", model: undefined });
+const potted = Number(/\(m(\d+)/.exec(r.body.answer)[1]);
+r = await call("memory_search", { query: "macetas albahaca" }, { device: "sobremesa", model: undefined });
+assert.match(r.body.answer, new RegExp(`\\[m${potted}\\] semántico · desde portatil · `));
+r = await call("memory_search", { query: "macetas albahaca" }, { device: "portatil", model: undefined });
+assert.doesNotMatch(r.body.answer, /desde/);
+
+// the readable copy in D1 follows a moment later, with the machine of each operation (Task 5)
+let page;
+// (a round that runs out of D1 statements leaves the small tables to the next, a second later)
+const done = (p) => p?.records?.some((x) => x.type === "operation" && x.memory === potted) && p.records.some((x) => x.type === "scope");
+for (let i = 0; i < 30 && !done(page); i++) {
+  await new Promise((ok) => setTimeout(ok, 500));
+  page = (await req("GET", "/v1/export?op=0&decision=0")).body;
+}
+const copied = page.records.find((x) => x.type === "operation" && x.memory === potted);
+assert.equal(copied?.device, "portatil");
+assert.ok(page.records.some((x) => x.type === "scope"));
 
 console.log(`ok: seq ${seq0} → ${(await req("GET", "/v1/state")).body.seq}`);

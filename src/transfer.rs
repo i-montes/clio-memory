@@ -16,7 +16,6 @@ use crate::model::{
 
 /// Semver of the file format. A reader accepts the same major version and not a newer minor.
 pub const EXPORT_FORMAT_VERSION: &str = "1.1.0";
-#[cfg(not(target_family = "wasm"))]
 pub(crate) const EXPORT_FORMAT: &str = "clio-memory-export";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

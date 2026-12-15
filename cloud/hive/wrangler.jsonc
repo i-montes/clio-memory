@@ -6,6 +6,9 @@
   "compatibility_date": "2026-11-01",
   "build": { "command": "./build.sh" },
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "clio-memory", "database_id": "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create" }
+  ],
   "durable_objects": { "bindings": [{ "name": "MEMORY", "class_name": "Memory" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Memory"] }]
 }

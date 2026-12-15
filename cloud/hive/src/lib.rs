@@ -222,7 +222,12 @@ impl Caller {
             model,
             device: req["device"]
                 .as_str()
-                .map(|d| agent::memory::clean_text(d).chars().take(40).collect::<String>())
+                .map(|d| {
+                    agent::memory::clean_text(d)
+                        .chars()
+                        .take(40)
+                        .collect::<String>()
+                })
                 .filter(|d| !d.is_empty()),
         })
     }
@@ -298,6 +303,9 @@ fn seq(session: &tools::Session) -> i64 {
         .unwrap_or(0)
 }
 
+/// Operations handed to the copy in D1 at a time: the rest goes in the next round.
+const MAX_COPY: usize = 500;
+
 /// The engine of one memory, inside its Durable Object.
 #[wasm_bindgen]
 pub struct Hive {
@@ -348,6 +356,9 @@ impl Hive {
             out["twin"] = json!(id.0);
         }
         out["seq"] = json!(after);
+        // what the copy in D1 lacks now: a new operation, or a pin (pins are not in the log)
+        out["copy"] =
+            json!(after != before || (tool == "memory_pin" && out.get("answer").is_some()));
         cost.add_to(&mut out);
         Ok(out.to_string())
     }
@@ -388,6 +399,81 @@ impl Hive {
         });
         cost.add_to(&mut out);
         Ok(out.to_string())
+    }
+
+    /// What the readable copy in D1 lacks: the operations after `after_op` (at most
+    /// `MAX_COPY`, oldest first, each the export's record plus the `device` that made it) and the
+    /// small tables whole, by D1's table name. `{last_op, ops, tables}`; `last_op` is the last of
+    /// `ops`, or `after_op`.
+    pub fn changes(&self, after_op: f64) -> std::result::Result<String, JsError> {
+        let after = after_op as i64;
+        let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)
+            .map_err(fail)?;
+        let devices: std::collections::HashMap<i64, Value> = DoHost
+            .query(
+                "SELECT id, device FROM operations WHERE id > ?1 AND device IS NOT NULL",
+                &[SqlValue::Int(after)],
+            )
+            .map_err(fail)?
+            .into_iter()
+            .filter_map(|r| match (r.first(), r.get(1)) {
+                (Some(SqlValue::Int(id)), Some(SqlValue::Text(d))) => Some((*id, json!(d))),
+                _ => None,
+            })
+            .collect();
+        let mut out = Vec::new();
+        engine
+            .export_since(after, i64::MAX, &mut out)
+            .map_err(fail)?;
+        let (mut ops, mut tables) = (Vec::new(), serde_json::Map::new());
+        let mut last = after;
+        for line in String::from_utf8_lossy(&out).lines() {
+            let mut record: Value = serde_json::from_str(line).map_err(fail)?;
+            let table = match record["type"].as_str().unwrap_or_default() {
+                "operation" => {
+                    if ops.len() == MAX_COPY {
+                        continue;
+                    }
+                    let id = record["id"].as_i64().unwrap_or_default();
+                    if let Some(d) = devices.get(&id) {
+                        record["device"] = d.clone();
+                    }
+                    last = id;
+                    ops.push(record.to_string());
+                    continue;
+                }
+                "scope" => "scopes",
+                "actor" => "actors",
+                "block" => "blocks",
+                "block_memory" => "block_memories",
+                "feedback" => "feedback",
+                "pin" => "pins",
+                "review" => "reviews",
+                "relation" => "relations",
+                _ => continue, // the header, and the uses D1 does not keep
+            };
+            if let Value::Array(rows) = tables
+                .entry(table)
+                .or_insert_with(|| Value::Array(Vec::new()))
+            {
+                rows.push(json!(line));
+            }
+        }
+        // every table D1 keeps, empty ones too: a table emptied here is emptied there
+        for t in [
+            "scopes",
+            "actors",
+            "blocks",
+            "block_memories",
+            "feedback",
+            "pins",
+            "reviews",
+            "relations",
+        ] {
+            tables.entry(t).or_insert_with(|| json!([]));
+        }
+        let more = engine.last_op().map_err(fail)? > last;
+        Ok(json!({ "last_op": last, "ops": ops, "tables": tables, "more": more }).to_string())
     }
 
     /// `GET /v1/state`: the protocol, where the log is, and the hive's model.

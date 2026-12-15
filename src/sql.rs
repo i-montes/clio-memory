@@ -118,7 +118,6 @@ pub(crate) fn scrub(row: &mut MemoryRow) {
     row.category = None;
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub(crate) const VERSION: i64 = 2;
 
 pub(crate) const DDL: &str = "

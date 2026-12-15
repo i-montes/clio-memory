@@ -41,7 +41,7 @@ const MEMORY_COLS = [
   'source', 'state', 'valid_from', 'valid_to', 'known_since', 'replaced_by', 'supersedes', 'title', 'category',
 ];
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(status, body) {
     super(body.error ?? String(status));
     this.status = status;
@@ -138,7 +138,7 @@ function refuseOthers(writer, device) {
 const setMeta = (db, key, value) =>
   db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value);
 
-async function state(_request, db) {
+export async function state(_request, db) {
   const [writer, ops, decisions, meta] = (
     await db.batch([
       db.prepare('SELECT name FROM devices WHERE writer = 1'),
@@ -167,7 +167,7 @@ async function state(_request, db) {
 // One piece of one small table: `{device, table, rows, piece, last, hash}`. Pieces before the
 // last wait in `staged`; the last replaces the table with all of them and notes its hash. Piece
 // 0 starts over, so a replace cut halfway is simply sent again.
-async function putTables(request, db) {
+export async function putTables(request, db) {
   const { device, table, rows, piece, last, hash } = await body(request);
   const t = typeof table === 'string' && Object.hasOwn(TABLES, table) ? TABLES[table] : null;
   if (!t) throw bad(`cannot replace table ${table}`);
@@ -241,7 +241,7 @@ const SCRUBBED_CHANGES =
   `THEN ${scrubChange('c.value')} ELSE c.value END)) FROM json_each(operations.record, '$.changes') c)`;
 
 // `{device, prev_hash, last_hash, records}`: the log's next records, each as its JSON text.
-async function postOps(request, db) {
+export async function postOps(request, db) {
   const { device, prev_hash, last_hash, records } = await body(request);
   const got = recordsOf(records, 'records');
   if (typeof last_hash !== 'string') throw bad('last_hash is missing');
@@ -277,9 +277,10 @@ async function postOps(request, db) {
     stmts.push(
       db
         .prepare(
+          // a record of the hive names the machine that made it; a device's own records do not
           `INSERT INTO operations(${OP_COLS.join(', ')}, device, seq, record) SELECT ` +
             OP_COLS.map((c) => (c === 'changes' ? "json_extract(r.value, '$.changes')" : field('r.value', `$.${c}`))).join(', ') +
-            ", ?2, json_extract(r.value, '$.id'), r.value FROM json_each(?1) r",
+            ", COALESCE(json_extract(r.value, '$.device'), ?2), json_extract(r.value, '$.id'), r.value FROM json_each(?1) r",
         )
         .bind(opTexts, device),
       db
@@ -309,7 +310,7 @@ async function postOps(request, db) {
         .prepare(
           `INSERT OR REPLACE INTO memories(${MEMORY_COLS.join(', ')}, device) SELECT ` +
             MEMORY_COLS.map((k) => field('c.value', `$.after.${k}`)).join(', ') +
-            ", ?2 FROM json_each(?1) r, json_each(r.value, '$.changes') c " +
+            ", COALESCE(json_extract(r.value, '$.device'), ?2) FROM json_each(?1) r, json_each(r.value, '$.changes') c " +
             "WHERE NOT EXISTS (SELECT 1 FROM json_each(?3) p WHERE json_extract(p.value, '$.memory') = json_extract(c.value, '$.memory') " +
             "AND json_extract(p.value, '$.id') > json_extract(r.value, '$.id')) " +
             "ORDER BY json_extract(r.value, '$.id'), c.key",
@@ -348,7 +349,7 @@ async function postOps(request, db) {
 
 // Takes the writer's place; a new device gets the next number. With `only_if_free`, only when
 // nobody writes yet or this device already does (409 writer otherwise).
-async function setWriter(request, db) {
+export async function setWriter(request, db) {
   const { device, only_if_free } = await body(request);
   if (only_if_free !== undefined && typeof only_if_free !== 'boolean') throw bad('only_if_free is not a boolean');
   if (only_if_free) refuseOthers(await writerOf(db), device);
@@ -376,7 +377,7 @@ const intParam = (url, name, fallback) => {
 // last ids already read: an upload between two pages neither repeats nor skips a record. Header,
 // scopes and actors come on the page that starts at 0/0, the other small tables on the last page
 // (next is null). A page holds at most `limit` log records and, past one, PAGE_BYTES of them.
-async function exportPage(_request, db, url) {
+export async function exportPage(_request, db, url) {
   const op = intParam(url, 'op', 0);
   const decision = intParam(url, 'decision', 0);
   const limit = Math.min(Math.max(intParam(url, 'limit', 500), 1), 1000);

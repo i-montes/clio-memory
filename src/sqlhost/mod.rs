@@ -1088,14 +1088,142 @@ impl Store for SqlHostStore {
         Err(todo("doctor"))
     }
 
+    // The file's `export_all`, read in one transaction. No decisions: the hive registers no
+    // deciders, so it never writes one.
     fn export_snapshot(
         &self,
-        _now: i64,
-        _after_op: i64,
+        now: i64,
+        after_op: i64,
         _after_decision: i64,
-        _f: &mut dyn FnMut(ExportRecord) -> Result<()>,
+        f: &mut dyn FnMut(ExportRecord) -> Result<()>,
     ) -> Result<()> {
-        Err(todo("export_snapshot"))
+        self.tx(|| {
+            f(ExportRecord::Header {
+                format: crate::transfer::EXPORT_FORMAT.into(),
+                format_version: crate::transfer::EXPORT_FORMAT_VERSION.into(),
+                schema_version: crate::sql::VERSION,
+                exported_at: now,
+            })?;
+            let each = |sql: &str,
+                        params: &[SqlValue],
+                        make: &dyn Fn(Cols) -> Result<ExportRecord>,
+                        f: &mut dyn FnMut(ExportRecord) -> Result<()>|
+             -> Result<()> {
+                for r in self.rows(sql, params)? {
+                    f(make(Cols(&r))?)?;
+                }
+                Ok(())
+            };
+            each(
+                "SELECT id, name, language, retention_days FROM scopes ORDER BY id",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Scope {
+                        id: ScopeId(c.i64(0)?),
+                        name: c.text(1)?,
+                        language: c.text(2)?,
+                        retention_days: c.opt_i64(3)?.and_then(|d| u32::try_from(d).ok()),
+                    })
+                },
+                f,
+            )?;
+            each(
+                "SELECT id, name, kind, quota_max, quota_window FROM actors ORDER BY id",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Actor {
+                        id: ActorId(c.i64(0)?),
+                        name: c.text(1)?,
+                        kind: c.dec(2)?,
+                        quota_max: c.u32(3)?,
+                        quota_window: c.i64(4)?,
+                    })
+                },
+                f,
+            )?;
+            for r in self.rows(
+                &format!("SELECT {OP_COLS} FROM operations WHERE id > ?1 ORDER BY id"),
+                p![after_op],
+            )? {
+                f(ExportRecord::Operation(op_from(&r)?))?;
+            }
+            for r in self.rows(
+                "SELECT id, scope, name, budget_tokens FROM blocks ORDER BY id",
+                &[],
+            )? {
+                f(ExportRecord::Block(block_from(&r)?))?;
+            }
+            each(
+                "SELECT block, position, memory FROM block_memories ORDER BY block, position",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::BlockMemory {
+                        block: BlockId(c.i64(0)?),
+                        position: c.i64(1)?,
+                        memory: MemoryId(c.i64(2)?),
+                    })
+                },
+                f,
+            )?;
+            each(
+                "SELECT memory, uses, last_used FROM usage ORDER BY memory",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Usage {
+                        memory: MemoryId(c.i64(0)?),
+                        uses: c.u32(1)?,
+                        last_used: c.i64(2)?,
+                    })
+                },
+                f,
+            )?;
+            each(
+                "SELECT id, memory, actor, signal, at, spent FROM feedback ORDER BY id",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::Feedback {
+                        id: c.i64(0)?,
+                        memory: MemoryId(c.i64(1)?),
+                        actor: ActorId(c.i64(2)?),
+                        signal: c.dec(3)?,
+                        at: c.i64(4)?,
+                        spent: c.i64(5)? != 0,
+                    })
+                },
+                f,
+            )?;
+            for (table, pin) in [("pins", true), ("reviews", false)] {
+                each(
+                    &format!("SELECT memory, at FROM {table} ORDER BY memory"),
+                    &[],
+                    &|c| {
+                        let (memory, at) = (MemoryId(c.i64(0)?), c.i64(1)?);
+                        Ok(if pin {
+                            ExportRecord::Pin { memory, at }
+                        } else {
+                            ExportRecord::Review { memory, at }
+                        })
+                    },
+                    f,
+                )?;
+            }
+            each(
+                "SELECT source, target, relation, by, confidence, at FROM relations ORDER BY source, target",
+                &[],
+                &|c| {
+                    #[allow(clippy::cast_possible_truncation)] // stored from an f32
+                    Ok(ExportRecord::Relation {
+                        source: MemoryId(c.i64(0)?),
+                        target: MemoryId(c.i64(1)?),
+                        relation: c.dec(2)?,
+                        by: c.text(3)?,
+                        confidence: c.f64(4)? as f32,
+                        at: c.i64(5)?,
+                    })
+                },
+                f,
+            )
+        })
     }
 
     fn restore(

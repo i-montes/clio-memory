@@ -465,6 +465,42 @@ fn same_script(project: Option<&str>) {
             "call {i}: {name} {args}: {b:?}"
         );
     }
+    // And the same log: the hive's export is the file's, but for the header and the uses (the
+    // file counts them later, through jobs) and the seconds of the clock.
+    let export = |e: &Engine| {
+        let mut out = Vec::new();
+        e.export(&mut out).unwrap();
+        let times = regex_lite_times(&String::from_utf8(out).unwrap());
+        times
+            .lines()
+            .filter(|l| !l.contains(r#""type":"header""#) && !l.contains(r#""type":"usage""#))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let on_file = Engine::open(
+        &dir.path().join("data").join("memory.db"),
+        OpenMode::ReadOnly,
+        Arc::new(SystemClock),
+    )
+    .unwrap();
+    assert_eq!(export(&on_file), export(hive.memory().unwrap().engine()));
+}
+
+/// Every run of ten digits (a time in seconds) as `T`.
+fn regex_lite_times(text: &str) -> String {
+    let mut out = String::new();
+    let mut digits = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        out.push_str(if digits.len() == 10 { "T" } else { &digits });
+        digits.clear();
+        out.push(ch);
+    }
+    out.pop();
+    out
 }
 
 #[test]

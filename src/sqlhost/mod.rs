@@ -1,5 +1,10 @@
 //! The engine over SQLite that someone else owns and reaches synchronously: a Durable Object's
 //! storage in the hive, rusqlite in the tests. The SQL is the file store's (`crate::sql`).
+//!
+//! It covers every tool of `crate::tools` (the test `the_tools_answer_over_sql_as_over_the_file`
+//! holds it to the file's answers). The rest answers `Error::Unsupported` until a delivery of the
+//! hive needs it: the job queue, feedback flags, review and decay sweeps, purge and its scrub,
+//! export, restore, stats and `doctor` (the local copy and the dreamer, deliveries 3 and 4).
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -815,8 +820,13 @@ impl Store for SqlHostStore {
         )
     }
 
-    fn set_reviewed(&self, _memory: MemoryId, _at: i64) -> Result<()> {
-        Err(todo("set_reviewed"))
+    fn set_reviewed(&self, memory: MemoryId, at: i64) -> Result<()> {
+        self.host.execute(
+            "INSERT INTO reviews(memory, at) SELECT ?1, ?2 WHERE EXISTS(SELECT 1 FROM memories WHERE id = ?1)
+             ON CONFLICT(memory) DO UPDATE SET at = MAX(at, ?2)",
+            p![memory.0, at],
+        )?;
+        Ok(())
     }
 
     fn reviewed_at(&self, memory: MemoryId) -> Result<Option<i64>> {
@@ -839,8 +849,22 @@ impl Store for SqlHostStore {
         .collect()
     }
 
-    fn put_relation(&self, _rel: &RelationRow) -> Result<()> {
-        Err(todo("put_relation"))
+    fn put_relation(&self, rel: &RelationRow) -> Result<()> {
+        self.host.execute(
+            "INSERT INTO relations(source, target, relation, by, confidence, at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE EXISTS(SELECT 1 FROM memories WHERE id = ?1) AND EXISTS(SELECT 1 FROM memories WHERE id = ?2)
+             ON CONFLICT(source, target) DO UPDATE SET relation = ?3, by = ?4, confidence = ?5, at = ?6",
+            p![
+                rel.source.0,
+                rel.target.0,
+                enc(&rel.relation),
+                rel.by.as_str(),
+                f64::from(rel.confidence),
+                rel.at
+            ],
+        )?;
+        Ok(())
     }
 
     fn relations_of(&self, memory: MemoryId) -> Result<Vec<RelationRow>> {
@@ -865,13 +889,38 @@ impl Store for SqlHostStore {
         .collect()
     }
 
-    fn timeline(
-        &self,
-        _around: &MemoryRow,
-        _before: usize,
-        _after: usize,
-    ) -> Result<Vec<MemoryRow>> {
-        Err(todo("timeline"))
+    fn timeline(&self, around: &MemoryRow, before: usize, after: usize) -> Result<Vec<MemoryRow>> {
+        // The same episode (a session) when there is one, else the whole scope; active only, in
+        // the order they became known. `?5 IS NULL` stands for «no episode».
+        let filter = "m.scope = ?1 AND (?5 IS NULL OR m.episode = ?5) AND m.state = 'Active'";
+        let cols = prefixed(MEM_COLS, "m");
+        let older = format!(
+            "SELECT {cols} FROM memories m WHERE {filter}
+             AND (m.known_since < ?2 OR (m.known_since = ?2 AND m.id < ?3))
+             ORDER BY m.known_since DESC, m.id DESC LIMIT ?4"
+        );
+        let newer = format!(
+            "SELECT {cols} FROM memories m WHERE {filter}
+             AND (m.known_since > ?2 OR (m.known_since = ?2 AND m.id > ?3))
+             ORDER BY m.known_since, m.id LIMIT ?4"
+        );
+        let run = |sql: &str, n: usize| {
+            self.memories(
+                sql,
+                p![
+                    around.scope.0,
+                    around.known_since,
+                    around.id.0,
+                    n,
+                    around.episode.as_deref()
+                ],
+            )
+        };
+        let mut out = run(&older, before)?;
+        out.reverse();
+        out.push(around.clone());
+        out.extend(run(&newer, after)?);
+        Ok(out)
     }
 
     fn recent(&self, scope: ScopeId, limit: usize) -> Result<Vec<MemoryRow>> {
@@ -1046,8 +1095,8 @@ impl Store for SqlHostStore {
         .collect()
     }
 
-    fn history(&self, _id: MemoryId) -> Result<Vec<Operation>> {
-        Err(todo("history"))
+    fn history(&self, id: MemoryId) -> Result<Vec<Operation>> {
+        self.ops(&crate::sql::history_sql(), p![id.0])
     }
 
     fn operation(&self, id: OpId) -> Result<Operation> {
@@ -1074,8 +1123,8 @@ impl Store for SqlHostStore {
         )
     }
 
-    fn operations_by_actor(&self, _actor: ActorId) -> Result<Vec<Operation>> {
-        Err(todo("operations_by_actor"))
+    fn operations_by_actor(&self, actor: ActorId) -> Result<Vec<Operation>> {
+        self.ops(&crate::sql::by_actor_sql(), p![actor.0])
     }
 
     fn pending_embeddings(&self, model: &str, limit: usize) -> Result<Vec<(MemoryId, String)>> {

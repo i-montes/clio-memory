@@ -352,3 +352,123 @@ fn native_search_time() {
         );
     }
 }
+
+/// The tools' answers over the file and over a SQL host, for the same calls. In the hive the
+/// machine that calls adds the vector notes, so they are left out of the file's answers.
+fn same_script(project: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = tools::Session::new(
+        dir.path().join("data"),
+        project.map(str::to_owned),
+        "mcp:claude-code".into(),
+    );
+    // In the hive the memory is always set up; the file is too once anyone wrote.
+    drop(
+        agent::Memory::open_write(
+            &dir.path().join("data"),
+            &agent::EmbedModel::none(),
+            project,
+            "mcp:claude-code",
+        )
+        .unwrap(),
+    );
+    let engine = Engine::over_sql(Box::new(MemHost::new()), Arc::new(SystemClock)).unwrap();
+    let memory = agent::Memory::over_engine(engine, project, "mcp:claude-code").unwrap();
+    let mut hive =
+        tools::Session::over(memory, project.map(str::to_owned), "mcp:claude-code".into());
+    let calls: Vec<(&str, serde_json::Value)> = vec![
+        ("memory_context", serde_json::json!({})),
+        ("memory_search", serde_json::json!({"query": "postgres"})),
+        (
+            "memory_save",
+            serde_json::json!({"text": "Elegimos Postgres 16 para pedidos porque ya lo operamos", "title": "Postgres 16 para pedidos", "category": "decision", "kind": "semantic"}),
+        ),
+        (
+            "memory_save",
+            serde_json::json!({"text": "Los tests de integración necesitan Docker encendido", "category": "config", "kind": "procedural"}),
+        ),
+        (
+            "memory_save",
+            serde_json::json!({"text": "El servidor de pruebas está en Medellín", "category": "discovery", "kind": "semantic"}),
+        ),
+        (
+            "memory_save",
+            serde_json::json!({"text": "Medellín aloja el servidor de pruebas, en un rack propio", "category": "discovery", "kind": "semantic"}),
+        ),
+        (
+            "memory_save",
+            serde_json::json!({"text": "la clave es ghp_0123456789abcdefghijklmnopqrstuvwxyzAB", "kind": "semantic"}),
+        ),
+        (
+            "memory_save",
+            serde_json::json!({"text": "", "kind": "semantic"}),
+        ),
+        (
+            "memory_search",
+            serde_json::json!({"query": "postgres pedidos"}),
+        ),
+        (
+            "memory_search",
+            serde_json::json!({"query": "servidor Medellín", "limit": 1}),
+        ),
+        ("memory_get", serde_json::json!({"id": 1})),
+        ("memory_get", serde_json::json!({"id": 999})),
+        (
+            "memory_timeline",
+            serde_json::json!({"id": 2, "before": 1, "after": 1}),
+        ),
+        (
+            "memory_update",
+            serde_json::json!({"id": 1, "text": "Elegimos Postgres 16 para pedidos: ya lo operamos y tiene particiones"}),
+        ),
+        (
+            "memory_update",
+            serde_json::json!({"id": 1, "text": "otra vez la vieja"}),
+        ),
+        ("memory_pin", serde_json::json!({"id": 2})),
+        (
+            "memory_consolidate",
+            serde_json::json!({"ids": "3, 4", "text": "El servidor de pruebas está en Medellín, en un rack propio"}),
+        ),
+        (
+            "memory_consolidate",
+            serde_json::json!({"ids": "3", "text": "x"}),
+        ),
+        ("memory_forget", serde_json::json!({"id": 2})),
+        ("memory_revert", serde_json::json!({"change": 9})),
+        ("memory_revert", serde_json::json!({"change": 999})),
+        ("memory_get", serde_json::json!({"id": 2})),
+        (
+            "memory_session_summary",
+            serde_json::json!({"goal": "probar la colmena", "accomplished": "el guion corre igual"}),
+        ),
+        ("memory_context", serde_json::json!({})),
+        ("memory_current_project", serde_json::json!({})),
+        ("memory_nope", serde_json::json!({})),
+    ];
+    let note =
+        " · sin modelo de vectores: la búsqueda es solo por texto (`clio-memory setup model`)";
+    // Which calls must work: two equal refusals («no existe o no se puede leer» hides why) would
+    // pass the comparison and test nothing.
+    let refused = [6, 7, 11, 14, 17, 20, 25];
+    for (i, (name, args)) in calls.iter().enumerate() {
+        let a = file.call(name, args).map(|t| t.replace(note, ""));
+        let b = hive.call(name, args);
+        assert_eq!(a, b, "call {i}: {name} {args}");
+        assert_eq!(
+            b.is_err(),
+            refused.contains(&i),
+            "call {i}: {name} {args}: {b:?}"
+        );
+    }
+}
+
+#[test]
+fn the_tools_answer_over_sql_as_over_the_file() {
+    same_script(None);
+}
+
+#[test]
+fn the_tools_answer_over_sql_as_over_the_file_in_a_project() {
+    same_script(Some("pedidos"));
+}

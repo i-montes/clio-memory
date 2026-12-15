@@ -417,6 +417,24 @@ impl Memory {
         }
         let engine = engine.ok_or_else(|| explain(&Error::WriterLocked))?;
         let (engine, embeddings, embed_error) = with_model(engine, model);
+        Self::set_up(engine, embeddings, embed_error, project, actor)
+    }
+
+    /// The memory over an engine that is already open for writing (in the hive, the one inside
+    /// the Durable Object), set up as `open_write` sets up the file: places, actors, quotas and
+    /// the person's fixed blocks. Vectors are searched when the engine has an embedder.
+    pub fn over_engine(engine: Engine, project: Option<&str>, actor: &str) -> Res<Self> {
+        let embeddings = engine.has_embedder();
+        Self::set_up(engine, embeddings, None, project, actor)
+    }
+
+    fn set_up(
+        engine: Engine,
+        embeddings: bool,
+        embed_error: Option<String>,
+        project: Option<&str>,
+        actor: &str,
+    ) -> Res<Self> {
         let m = |e: Error| explain(&e);
         let scopes = engine.scopes().map_err(m)?;
         let find_or_make = |name: &str| -> Res<ScopeId> {

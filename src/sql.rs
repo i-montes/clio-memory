@@ -204,3 +204,17 @@ pub(crate) const V1_TO_V2: &str = "
 ALTER TABLE memories ADD COLUMN title TEXT;
 ALTER TABLE memories ADD COLUMN category TEXT;
 ";
+
+/// The operations that touched memory `?1`, oldest first.
+pub(crate) fn history_sql() -> String {
+    format!(
+        "SELECT {} FROM operation_memories m JOIN operations o ON o.id = m.op
+         WHERE m.memory = ?1 ORDER BY o.id",
+        prefixed(OP_COLS, "o")
+    )
+}
+
+/// The operations actor `?1` signed, oldest first.
+pub(crate) fn by_actor_sql() -> String {
+    format!("SELECT {OP_COLS} FROM operations WHERE actor = ?1 ORDER BY id")
+}

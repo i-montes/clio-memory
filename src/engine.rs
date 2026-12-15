@@ -323,6 +323,11 @@ impl Engine {
     }
 
     /// The model used by `embed_pending` and, from the next task on, by `recall`.
+    /// Whether it has a model for vectors.
+    pub fn has_embedder(&self) -> bool {
+        self.embedder.is_some()
+    }
+
     pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
         self.embedder = Some(embedder);
         self

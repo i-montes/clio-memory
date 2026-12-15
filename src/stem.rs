@@ -1,4 +1,6 @@
 use rust_stemmers::{Algorithm, Stemmer};
+use std::collections::{HashMap, HashSet};
+
 use unicode_normalization::UnicodeNormalization;
 
 fn algorithm(lang: &str) -> Option<Algorithm> {
@@ -81,6 +83,59 @@ fn tokens_where(lang: &str, text: &str, skip_stop: bool) -> Vec<String> {
         .collect()
 }
 
+/// Whether texts contain enough of a query's stems, for many texts in a row: each distinct word is
+/// stemmed once, and a text is read only until it has enough. The same answer as counting the
+/// query's stems in the set of `tokens(lang, text)`.
+pub(crate) struct Coverage<'a> {
+    stemmer: Option<Stemmer>,
+    wanted: &'a HashSet<String>,
+    /// How many of `wanted` a text must contain.
+    needed: f64,
+    memo: HashMap<String, String>,
+}
+
+impl<'a> Coverage<'a> {
+    pub(crate) fn new(lang: &str, wanted: &'a HashSet<String>, needed: f64) -> Self {
+        Self {
+            stemmer: algorithm(lang).map(Stemmer::create),
+            wanted,
+            needed,
+            memo: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn covers(&mut self, text: &str) -> bool {
+        if self.needed <= 0.0 {
+            return true;
+        }
+        let mut found: HashSet<&str> = HashSet::new();
+        let text: String = text.nfc().collect();
+        for word in text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+        {
+            let lower = word.to_lowercase();
+            let stem = match self.memo.get(&lower) {
+                Some(s) => s,
+                None => {
+                    let s = self
+                        .stemmer
+                        .as_ref()
+                        .map_or_else(|| lower.clone(), |st| st.stem(&lower).into_owned());
+                    self.memo.entry(lower).or_insert(s)
+                }
+            };
+            if let Some(w) = self.wanted.get(stem.as_str()) {
+                found.insert(w.as_str());
+                if found.len() as f64 >= self.needed {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Lowercased tokens reduced to their stem for `lang` (unknown languages are only lowercased).
 /// Used both to fill the FTS index and to build queries, so both sides agree.
 pub fn stem_text(lang: &str, text: &str) -> String {
@@ -105,6 +160,38 @@ pub fn fts_query(lang: &str, q: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_answers_as_counting_the_query_in_the_text_tokens() {
+        let texts = [
+            "Corriendo por el parque, CORREN los perros",
+            "la canción de la mañana",               // NFC
+            "la cancio\u{301}n de la man\u{303}ana", // the same, decomposed
+            "nada que ver con esto",
+            "",
+            "perro perro perro",
+        ];
+        let queries = [
+            "corren perros",
+            "canción mañana",
+            "perros canción mañana",
+            "zzz",
+        ];
+        for lang in ["es", "xx"] {
+            for q in queries {
+                let wanted: HashSet<String> = content_tokens(lang, q).into_iter().collect();
+                for share in [0.0, 0.5, 0.67, 1.0] {
+                    let needed = share * wanted.len() as f64;
+                    let mut coverage = Coverage::new(lang, &wanted, needed);
+                    for t in texts {
+                        let have: HashSet<String> = tokens(lang, t).into_iter().collect();
+                        let expected = wanted.intersection(&have).count() as f64 >= needed;
+                        assert_eq!(coverage.covers(t), expected, "{lang} {q:?} {share} {t:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn spanish_stems_inflections() {

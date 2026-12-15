@@ -25,7 +25,7 @@ use crate::rules::{Existing, Verdict, decide, effective_origin};
 use crate::secrets::find_secret;
 #[cfg(not(target_family = "wasm"))]
 use crate::sqlite::SqliteStore;
-use crate::stem::{content_tokens, tokens};
+use crate::stem::content_tokens;
 use crate::store::{NewDecision, NewJob, Store};
 use crate::token::{ApproxTokens, TokenCounter};
 use crate::transfer::{Line, LooseMemory, parse_kind, read_line_bounded};
@@ -2713,14 +2713,14 @@ impl Engine {
         // words ("de", "en la") do not count, so they neither pad results nor block real matches.
         let wanted: HashSet<String> = content_tokens(&lang, query).into_iter().collect();
         // The title is indexed with the content, so a word only in the title counts too.
-        let covered = |memory: &MemoryRow| {
-            let searched = match &memory.title {
-                Some(t) => format!("{t}\n{}", memory.content),
-                None => memory.content.clone(),
-            };
-            let have: HashSet<String> = tokens(&lang, &searched).into_iter().collect();
-            wanted.intersection(&have).count() as f64
-                >= opts.min_text_coverage * wanted.len() as f64
+        let mut coverage = crate::stem::Coverage::new(
+            &lang,
+            &wanted,
+            opts.min_text_coverage * wanted.len() as f64,
+        );
+        let mut covered = |memory: &MemoryRow| match &memory.title {
+            Some(t) => coverage.covers(&format!("{t}\n{}", memory.content)),
+            None => coverage.covers(&memory.content),
         };
         let text: Vec<(MemoryId, f64)> = if wanted.is_empty() {
             Vec::new()

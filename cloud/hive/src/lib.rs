@@ -201,6 +201,8 @@ struct Caller {
     actor: String,
     /// The machine has the hive's model: its vectors count, and so do the notes that need one.
     model: bool,
+    /// The machine that calls, as it names itself; every operation it makes keeps it.
+    device: Option<String>,
 }
 
 impl Caller {
@@ -218,6 +220,10 @@ impl Caller {
             project: req["project"].as_str().map(str::to_owned),
             actor: actor.to_owned(),
             model,
+            device: req["device"]
+                .as_str()
+                .map(|d| agent::memory::clean_text(d).chars().take(40).collect::<String>())
+                .filter(|d| !d.is_empty()),
         })
     }
 
@@ -229,7 +235,8 @@ impl Caller {
     ) -> std::result::Result<tools::Session, JsError> {
         let clock: Arc<dyn Clock> = Arc::new(JsClock);
         let mut engine =
-            Engine::over_sql_cached(Box::new(DoHost), clock.clone(), cache).map_err(fail)?;
+            Engine::over_sql_for(Box::new(DoHost), clock.clone(), cache, self.device.clone())
+                .map_err(fail)?;
         if self.model {
             engine = engine.with_embedder(Arc::new(Preset(vector)));
         }
@@ -309,7 +316,7 @@ impl Hive {
         Ok(Hive { cache })
     }
 
-    /// `POST /v1/call`: `{tool, args, actor, project?, model?, vector?}` →
+    /// `POST /v1/call`: `{tool, args, actor, project?, device?, model?, vector?}` →
     /// `{answer | error, embed, twin?, seq}`. `vector` is the query's, for a search.
     pub fn call(&self, request: &str) -> std::result::Result<String, JsError> {
         let cost = Cost::start();

@@ -86,6 +86,7 @@ fn a_save_goes_to_the_hive_and_its_vector_follows() {
         (&call["actor"], &call["project"], &call["model"]),
         (&json!("mcp:claude"), &json!("demo"), &json!(GRANITE_Q8_ID))
     );
+    assert_eq!(call["device"], "portatil");
     let (path, vectors) = &seen[1];
     assert_eq!(path, "/v1/vectors");
     assert_eq!(vectors["twin"], 7);

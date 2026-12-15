@@ -18,7 +18,8 @@ use crate::model::{
     Stats, Tombstone,
 };
 use crate::sql::{
-    Candidate, DDL, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, dec, enc, prefixed, visibility,
+    Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, dec, enc, prefixed,
+    visibility,
 };
 use crate::stem::{fts_query, stem_text};
 use crate::store::{NewDecision, NewJob, Store};
@@ -205,6 +206,8 @@ fn todo(method: &'static str) -> Error {
 pub struct SqlHostStore {
     host: Box<dyn SqlHost>,
     cache: SqlCache,
+    /// The machine that called (the hive's `device`), written in every operation.
+    device: Option<String>,
 }
 
 /// What a SQL host store keeps decoded between requests, for the next store over the same
@@ -253,9 +256,14 @@ struct VecCopy {
 
 impl SqlHostStore {
     /// Creates the schema when the database has none.
-    // shortcut: no schema version (a Durable Object has no PRAGMA user_version); delivery 2 stores one.
+    // shortcut: no schema version (a Durable Object has no PRAGMA user_version); the first change to a
+    // hive that already has data needs one.
     pub fn new(host: Box<dyn SqlHost>, cache: SqlCache) -> Result<Self> {
-        let store = Self { host, cache };
+        let store = Self {
+            host,
+            cache,
+            device: None,
+        };
         let found = store.scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
             &[],
@@ -263,10 +271,17 @@ impl SqlHostStore {
         if found == 0 {
             store.tx(|| {
                 store.host.batch(DDL)?;
-                store.host.batch(V2_TABLES)
+                store.host.batch(V2_TABLES)?;
+                store.host.batch(HIVE_TABLES)
             })?;
         }
         Ok(store)
+    }
+
+    /// Every operation it writes says it came from `device`.
+    pub(crate) fn for_device(mut self, device: Option<String>) -> Self {
+        self.device = device;
+        self
     }
 
     fn tx<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
@@ -392,8 +407,8 @@ impl SqlHostStore {
         jobs: &[NewJob],
     ) -> Result<OpId> {
         let id = OpId(self.insert(
-            "INSERT INTO operations(scope, kind, memory, changes, actor, reason, at, reverts, trace_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO operations(scope, kind, memory, changes, actor, reason, at, reverts, trace_id, device)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             p![
                 op.scope.0,
                 enc(&op.kind),
@@ -404,6 +419,7 @@ impl SqlHostStore {
                 op.at,
                 op.reverts.map(|o| o.0),
                 op.trace_id.clone(),
+                self.device.clone(),
             ],
         )?);
         for m in op
@@ -1142,6 +1158,31 @@ impl Store for SqlHostStore {
             p![id.0],
         )?
         .ok_or(Error::NotFound)
+    }
+
+    fn device(&self) -> Option<&str> {
+        self.device.as_deref()
+    }
+
+    fn devices(&self, ids: &[MemoryId]) -> Result<HashMap<MemoryId, String>> {
+        // The first operation that touched each memory made it (SQLite takes the bare column
+        // from the row of the MIN).
+        self.rows(
+            "SELECT om.memory, o.device, MIN(o.id) FROM operation_memories om
+             JOIN operations o ON o.id = om.op
+             WHERE om.memory IN (SELECT value FROM json_each(?1)) GROUP BY om.memory",
+            p![id_list(ids)],
+        )?
+        .iter()
+        .filter_map(|r| {
+            let c = Cols(r);
+            match (c.i64(0), c.opt_text(1)) {
+                (Ok(id), Ok(Some(d))) => Some(Ok((MemoryId(id), d))),
+                (Err(e), _) | (_, Err(e)) => Some(Err(e)),
+                _ => None,
+            }
+        })
+        .collect()
     }
 
     fn get_many(&self, ids: &[MemoryId]) -> Result<Vec<MemoryRow>> {

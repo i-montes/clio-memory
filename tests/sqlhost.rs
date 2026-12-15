@@ -624,6 +624,50 @@ fn engines_sharing_a_cache_see_each_others_writes() {
     assert!(!by_vector(&engine(), TEXTS[4]).contains(&later.memory));
 }
 
+/// Two machines on one hive: what one saves the other finds, and says where it came from.
+#[test]
+fn a_memory_says_which_machine_saved_it() {
+    let host = Arc::new(MemHost::new());
+    let cache = SqlCache::default();
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1_000_000));
+    let session = |device: &str| {
+        let engine = Engine::over_sql_for(
+            Box::new(Shared(host.clone())),
+            clock.clone(),
+            &cache,
+            Some(device.into()),
+        )
+        .unwrap();
+        let memory =
+            clio_memory::agent::Memory::over_engine(engine, Some("demo"), "mcp:claude").unwrap();
+        clio_memory::tools::Session::over(
+            memory,
+            Some("demo".into()),
+            "mcp:claude".into(),
+            clock.clone(),
+        )
+    };
+    let saved = session("portatil")
+        .call(
+            "memory_save",
+            &serde_json::json!({"text": "La terraza tiene tres macetas de albahaca", "kind": "semantic"}),
+        )
+        .unwrap();
+    assert!(saved.contains("(m1,"), "{saved}");
+    let search = serde_json::json!({"query": "macetas de albahaca"});
+    let other = session("sobremesa").call("memory_search", &search).unwrap();
+    assert!(
+        other.contains("[m1] semántico · desde portatil · "),
+        "{other}"
+    );
+    let own = session("portatil").call("memory_search", &search).unwrap();
+    assert!(own.contains("[m1]") && !own.contains("desde"), "{own}");
+    let opened = session("portatil")
+        .call("memory_get", &serde_json::json!({"id": 1}))
+        .unwrap();
+    assert!(opened.contains("desde portatil"), "{opened}");
+}
+
 /// The tools' search against the engine's alone, over 400 memories the size of a real one.
 #[test]
 #[ignore = "a measurement: cargo test --release --test sqlhost tools_search_time -- --ignored --nocapture"]

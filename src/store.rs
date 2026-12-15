@@ -242,6 +242,14 @@ pub trait Store: VectorIndex + Send + Sync {
     fn decisions(&self, scope: ScopeId, from: i64, to: i64) -> Result<Vec<DecisionRecord>>;
 
     fn get(&self, id: MemoryId) -> Result<MemoryRow>;
+    /// The machine this store writes for (the hive's caller); `None` for the local file.
+    fn device(&self) -> Option<&str> {
+        None
+    }
+    /// The machine whose operation made each of `ids`, for those that have one (the hive's).
+    fn devices(&self, _ids: &[MemoryId]) -> Result<std::collections::HashMap<MemoryId, String>> {
+        Ok(Default::default())
+    }
     /// The memories of `ids` that exist, in any order. One statement where a statement costs
     /// (a Durable Object); the default reads them one by one.
     fn get_many(&self, ids: &[MemoryId]) -> Result<Vec<MemoryRow>> {

@@ -119,7 +119,11 @@ impl Remote {
     }
 
     fn signed(&self, who: &Caller, embedder: Option<&dyn Embedder>) -> Value {
-        let mut req = json!({ "actor": who.actor, "project": who.project });
+        let mut req = json!({
+            "actor": who.actor,
+            "project": who.project,
+            "device": self.cfg.device,
+        });
         if let Some(e) = embedder {
             req["model"] = json!(e.model_id());
         }

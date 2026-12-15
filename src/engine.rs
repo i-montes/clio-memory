@@ -279,8 +279,21 @@ impl Engine {
         clock: Arc<dyn Clock>,
         cache: &crate::SqlCache,
     ) -> Result<Self> {
+        Self::over_sql_for(host, clock, cache, None)
+    }
+
+    /// `over_sql_cached` for the machine `device`: every operation says it came from there
+    /// (`Engine::devices`).
+    pub fn over_sql_for(
+        host: Box<dyn crate::SqlHost>,
+        clock: Arc<dyn Clock>,
+        cache: &crate::SqlCache,
+        device: Option<String>,
+    ) -> Result<Self> {
         Ok(Self {
-            store: Box::new(crate::sqlhost::SqlHostStore::new(host, cache.clone())?),
+            store: Box::new(
+                crate::sqlhost::SqlHostStore::new(host, cache.clone())?.for_device(device),
+            ),
             clock,
             write: Mutex::new(()),
             embedder: None,
@@ -2633,6 +2646,16 @@ impl Engine {
             .filter_map(|(m, s)| rows.remove(&m).map(|r| (r, s)))
             .take(k)
             .collect())
+    }
+
+    /// The machine this engine writes for (the hive's caller); `None` over the local file.
+    pub fn device(&self) -> Option<&str> {
+        self.store.device()
+    }
+
+    /// The machine that made each of `ids`, for those that came through the hive.
+    pub fn devices(&self, ids: &[MemoryId]) -> Result<HashMap<MemoryId, String>> {
+        self.store.devices(ids)
     }
 
     /// The current embedder's model id, if there is one.

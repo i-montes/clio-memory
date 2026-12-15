@@ -1035,9 +1035,19 @@ fn render(
     };
     let (mut lines, mut used, mut shown) = (Vec::new(), 0, 0);
     let mut ids_after: Vec<(usize, String)> = Vec::new();
+    // In the hive: which machine made each memory, said when it is not the caller's (always
+    // when one memory is opened). Empty over the local file.
+    let ids: Vec<MemoryId> = rows.iter().map(|r| r.id).collect();
+    let devices = m.engine().devices(&ids).unwrap_or_default();
+    let own = m.engine().device();
     for r in rows {
+        let from = devices
+            .get(&r.id)
+            .filter(|d| full || own != Some(d.as_str()))
+            .map(|d| format!(" · desde {}", cut(&clean_text(d), 40)))
+            .unwrap_or_default();
         let mut head = format!(
-            "[m{}] {} · {} · {}",
+            "[m{}] {}{from} · {} · {}",
             r.id.0,
             kind_label(r.kind),
             origin_label(r.origin),

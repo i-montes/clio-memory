@@ -203,6 +203,12 @@ CREATE INDEX relations_target ON relations(target);
 CREATE INDEX memories_episode ON memories(scope, episode);
 ";
 
+/// What only the hive's database has: the machine each operation came from. The local file stays
+/// at schema 2, which a Clio built against an older engine still opens.
+pub(crate) const HIVE_TABLES: &str = "
+ALTER TABLE operations ADD COLUMN device TEXT;
+";
+
 #[cfg(not(target_family = "wasm"))]
 /// From schema 1: the memory gains a title and a category (old rows have neither; the log's
 /// snapshots read them as absent), and the tables above appear.

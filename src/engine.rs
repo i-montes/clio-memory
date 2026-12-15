@@ -182,6 +182,9 @@ pub struct Engine {
     limits: Limits,
     mode: OpenMode,
     deciders: Vec<Registered>,
+    /// Usage is written when a search returns, not queued as a `Touch`: in the hive nothing runs
+    /// the queue, and the Durable Object serves one request at a time anyway.
+    use_now: bool,
     /// The trace id of the top-level call holding the write lock (made when the first operation
     /// of the call is written, cleared when the call ends), so one call is one trace.
     #[cfg(feature = "telemetry")]
@@ -253,6 +256,7 @@ impl Engine {
             limits: Limits::default(),
             mode,
             deciders: Vec::new(),
+            use_now: false,
             #[cfg(feature = "telemetry")]
             trace: Mutex::new(None),
             #[cfg(feature = "telemetry")]
@@ -264,8 +268,19 @@ impl Engine {
     /// when there is none. There is no file lock: the host must be the only writer, as a Durable
     /// Object is.
     pub fn over_sql(host: Box<dyn crate::SqlHost>, clock: Arc<dyn Clock>) -> Result<Self> {
+        Self::over_sql_cached(host, clock, &crate::SqlCache::default())
+    }
+
+    /// `over_sql`, keeping what it decodes (the vectors, who is visible) in `cache` for the next
+    /// engine over the same database: the hive opens one per request. Every engine sharing
+    /// `cache` must be over the same database, and nothing else may write it.
+    pub fn over_sql_cached(
+        host: Box<dyn crate::SqlHost>,
+        clock: Arc<dyn Clock>,
+        cache: &crate::SqlCache,
+    ) -> Result<Self> {
         Ok(Self {
-            store: Box::new(crate::sqlhost::SqlHostStore::new(host)?),
+            store: Box::new(crate::sqlhost::SqlHostStore::new(host, cache.clone())?),
             clock,
             write: Mutex::new(()),
             embedder: None,
@@ -273,6 +288,7 @@ impl Engine {
             limits: Limits::default(),
             mode: OpenMode::ReadWrite,
             deciders: Vec::new(),
+            use_now: true,
             #[cfg(feature = "telemetry")]
             trace: Mutex::new(None),
             #[cfg(feature = "telemetry")]
@@ -592,6 +608,16 @@ impl Engine {
             );
         }
         Ok(v.good.len())
+    }
+
+    /// Up to `limit` active memories with no vector of `model`, with the text to embed: in the
+    /// hive, what the machine that called computes next.
+    pub fn waiting_for_vectors(
+        &self,
+        model: &str,
+        limit: usize,
+    ) -> Result<Vec<(MemoryId, String)>> {
+        self.store.pending_embeddings(model, limit)
     }
 
     /// Closes the queued `Embed` jobs without running the model, once the caller stored every
@@ -2844,6 +2870,11 @@ impl Engine {
             return;
         };
         let now = self.clock.now();
+        if self.use_now {
+            let uses: Vec<(MemoryId, i64)> = hits.iter().map(|h| (h.memory.id, now)).collect();
+            let _ = self.store.record_usages(&uses);
+            return;
+        }
         let ids: Vec<i64> = hits.iter().map(|h| h.memory.id.0).collect();
         let payload = serde_json::json!({ "ids": ids, "at": now }).to_string();
         let _ = self.store.enqueue(NewJob {

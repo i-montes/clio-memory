@@ -80,7 +80,7 @@ pub use model::*;
 pub use model2vec::Model2VecEmbedder;
 #[cfg(not(target_family = "wasm"))]
 pub use privacy::{ORT_TELEMETRY_VAR, private_runtime};
-pub use sqlhost::{SqlHost, SqlValue};
+pub use sqlhost::{SqlCache, SqlHost, SqlValue};
 #[cfg(feature = "telemetry")]
 pub use telemetry::TraceIdProvider;
 pub use token::{ApproxTokens, TokenCounter};

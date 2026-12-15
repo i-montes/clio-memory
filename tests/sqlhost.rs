@@ -279,7 +279,7 @@ fn a_vector_stored_after_a_search_is_seen_by_the_next() {
     assert!(vector_hits(TEXTS[4]).contains(&later.memory));
 }
 
-/// The measured search of the hive prototype, natively (cloud/engine/bench/measure.mjs does it in
+/// The measured search of the hive prototype, natively (cloud/hive/bench/measure.mjs does it in
 /// a Durable Object): how much of its time is the engine and how much is WASM and the host.
 #[test]
 #[ignore = "a measurement: cargo test --release --test sqlhost native_search_time -- --ignored --nocapture"]
@@ -475,4 +475,232 @@ fn the_tools_answer_over_sql_as_over_the_file() {
 #[test]
 fn the_tools_answer_over_sql_as_over_the_file_in_a_project() {
     same_script(Some("pedidos"));
+}
+
+#[test]
+fn a_search_over_sql_counts_its_use_at_once() {
+    let o = over(MemHost::new(), None);
+    let made = o.engine.propose(prop(o.scope, o.person, TEXTS[4])).unwrap();
+    assert_eq!(hits(&o.engine, o.scope, "perro Toby").len(), 1);
+    // nothing runs a job queue in the hive: the use is written by the search itself
+    assert_eq!(
+        o.engine.uses(&[made.memory]).unwrap().get(&made.memory),
+        Some(&1)
+    );
+}
+
+/// Which statements one `memory_search` through the tools runs, over a hive-sized memory.
+#[test]
+#[ignore = "a measurement: cargo test --release --test sqlhost statements_of_a_search -- --ignored --nocapture"]
+fn statements_of_a_search() {
+    use std::collections::HashMap;
+    struct Counting(Arc<MemHost>, Arc<Mutex<HashMap<String, usize>>>);
+    impl SqlHost for Counting {
+        fn query(&self, sql: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>> {
+            let key: String = sql
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(90)
+                .collect();
+            *self.1.lock().unwrap().entry(key).or_default() += 1;
+            self.0.query(sql, p)
+        }
+        fn execute(&self, sql: &str, p: &[SqlValue]) -> Result<u64> {
+            let key: String = sql
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(90)
+                .collect();
+            *self.1.lock().unwrap().entry(key).or_default() += 1;
+            self.0.execute(sql, p)
+        }
+        fn batch(&self, sql: &str) -> Result<()> {
+            self.0.batch(sql)
+        }
+        fn transaction(&self, f: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+            self.0.transaction(f)
+        }
+        fn rows(&self) -> (u64, u64) {
+            self.0.rows()
+        }
+    }
+    let host = Arc::new(MemHost::new());
+    let counts = Arc::new(Mutex::new(HashMap::new()));
+    let model: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(GRANITE_Q8_ID, 384));
+    let session = |vector: bool| {
+        let mut e = Engine::over_sql(
+            Box::new(Counting(host.clone(), counts.clone())),
+            Arc::new(SystemClock),
+        )
+        .unwrap();
+        if vector {
+            e = e.with_embedder(model.clone());
+        }
+        let m = agent::Memory::over_engine(e, Some("p"), "mcp:x").unwrap();
+        tools::Session::over(m, Some("p".into()), "mcp:x".into(), Arc::new(SystemClock))
+    };
+    for i in 0..200 {
+        let mut s = session(true);
+        s.call("memory_save", &serde_json::json!({"text": format!("memoria número {i} sobre equipo nube servidor agente prueba {}", i * 7919 % 1000), "kind": "semantic"})).unwrap();
+        s.memory().unwrap().engine().embed_pending(8).unwrap();
+    }
+    counts.lock().unwrap().clear();
+    let mut s = session(true);
+    let t = std::time::Instant::now();
+    s.call(
+        "memory_search",
+        &serde_json::json!({"query": "equipo servidor prueba"}),
+    )
+    .unwrap();
+    println!("search: {:?}", t.elapsed());
+    let mut v: Vec<_> = counts.lock().unwrap().clone().into_iter().collect();
+    v.sort_by_key(|b| std::cmp::Reverse(b.1));
+    for (sql, n) in v.iter().take(25) {
+        println!("{n:4} {sql}");
+    }
+}
+
+/// One database seen through several hosts, as the hive opens a fresh engine per request.
+struct Shared(Arc<MemHost>);
+
+impl SqlHost for Shared {
+    fn query(&self, sql: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>> {
+        self.0.query(sql, p)
+    }
+    fn execute(&self, sql: &str, p: &[SqlValue]) -> Result<u64> {
+        self.0.execute(sql, p)
+    }
+    fn batch(&self, sql: &str) -> Result<()> {
+        self.0.batch(sql)
+    }
+    fn transaction(&self, f: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        self.0.transaction(f)
+    }
+    fn rows(&self) -> (u64, u64) {
+        self.0.rows()
+    }
+}
+
+#[test]
+fn engines_sharing_a_cache_see_each_others_writes() {
+    let host = Arc::new(MemHost::new());
+    let cache = SqlCache::default();
+    let engine = || {
+        Engine::over_sql_cached(
+            Box::new(Shared(host.clone())),
+            Arc::new(FixedClock::new(1000)),
+            &cache,
+        )
+        .unwrap()
+        .with_embedder(embedder())
+    };
+    let first = engine();
+    let scope = first.create_scope("main", "es").unwrap();
+    let person = first
+        .register_actor("ana", ActorKind::Person, Quota::default())
+        .unwrap();
+    first.propose(prop(scope, person, TEXTS[0])).unwrap();
+    first.embed_pending(10).unwrap();
+    let by_vector = |e: &Engine, q: &str| {
+        e.recall(scope, q, &RecallOpts::default())
+            .unwrap()
+            .hits
+            .into_iter()
+            .filter(|h| h.vector.is_some())
+            .map(|h| h.memory.id)
+            .collect::<Vec<_>>()
+    };
+    let _ = by_vector(&engine(), TEXTS[4]); // fills the cache: vectors and who is visible
+    let second = engine();
+    let later = second.propose(prop(scope, person, TEXTS[4])).unwrap();
+    second.embed_pending(10).unwrap();
+    assert!(by_vector(&engine(), TEXTS[4]).contains(&later.memory));
+    // forgotten by one engine, gone for the next
+    second.forget(later.memory, person, "ya no").unwrap();
+    assert!(!by_vector(&engine(), TEXTS[4]).contains(&later.memory));
+}
+
+/// The tools' search against the engine's alone, over 400 memories the size of a real one.
+#[test]
+#[ignore = "a measurement: cargo test --release --test sqlhost tools_search_time -- --ignored --nocapture"]
+fn tools_search_time() {
+    let mut seed = 42u64;
+    let mut rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % 1_000_000) as f64 / 1e6
+    };
+    let common: Vec<String> = "memoria equipo nube servidor agente sesión prueba error causa arreglo decisión porque versión rama cambio archivo carpeta orden usuario persona proyecto lección regla bloque sueño juez vector texto búsqueda contexto".split(' ').map(str::to_owned).collect();
+    let rare: Vec<String> = (0..3000).map(|i| format!("ra{i}zo")).collect();
+    let host = Arc::new(MemHost::new());
+    let cache = SqlCache::default();
+    let model: Arc<dyn Embedder> = Arc::new(HashEmbedder::new(GRANITE_Q8_ID, 384));
+    let session = || {
+        let e = Engine::over_sql_cached(
+            Box::new(Shared(host.clone())),
+            Arc::new(SystemClock),
+            &cache,
+        )
+        .unwrap()
+        .with_embedder(model.clone());
+        let m = agent::Memory::over_engine(e, Some("p"), "mcp:x").unwrap();
+        tools::Session::over(m, Some("p".into()), "mcp:x".into(), Arc::new(SystemClock))
+    };
+    for _ in 0..400 {
+        let mut text = String::new();
+        while text.len() < 800 {
+            let w = if rand() < 0.3 {
+                &rare[(rand() * 3000.0) as usize]
+            } else {
+                &common[(rand() * common.len() as f64) as usize]
+            };
+            text.push_str(w);
+            text.push(' ');
+        }
+        let mut s = session();
+        s.call(
+            "memory_save",
+            &serde_json::json!({"text": text.trim(), "kind": "semantic"}),
+        )
+        .unwrap();
+        s.memory().unwrap().engine().embed_pending(8).unwrap();
+    }
+    let s = session();
+    let m = s.memory().unwrap();
+    let scopes = m.reading_scopes();
+    let time = |f: &mut dyn FnMut()| {
+        let mut ms: Vec<f64> = (0..50)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        ms[25]
+    };
+    let q = "memoria equipo servidor prueba";
+    let engine_ms = time(&mut || {
+        m.engine()
+            .recall_many(&scopes, q, &RecallOpts::default())
+            .unwrap();
+    });
+    let tools_ms = time(&mut || {
+        session()
+            .call("memory_search", &serde_json::json!({"query": q}))
+            .unwrap();
+    });
+    let context_ms = time(&mut || {
+        session()
+            .call("memory_context", &serde_json::json!({}))
+            .unwrap();
+    });
+    println!(
+        "engine recall_many {engine_ms:.2} ms · tools memory_search {tools_ms:.2} ms · memory_context {context_ms:.2} ms"
+    );
 }

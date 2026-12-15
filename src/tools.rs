@@ -219,6 +219,9 @@ pub struct Session {
     /// In the hive: the memory over the engine in the cloud, instead of the file in `data`.
     /// There the machine that called computes the vectors, and nothing sleeps yet.
     engine: Option<Memory>,
+    /// In the hive: the memory the last save made, whose twin is looked for once its vector
+    /// arrives (`twin_note`).
+    twin_due: Option<MemoryId>,
 }
 
 /// The memory one call works on: opened for it (the file), or the session's own (the hive).
@@ -250,6 +253,7 @@ impl Session {
             marked: 0,
             backlog: None,
             engine: None,
+            twin_due: None,
         }
     }
 
@@ -270,12 +274,19 @@ impl Session {
             marked: 0,
             backlog: None,
             engine: Some(memory),
+            twin_due: None,
         }
     }
 
     /// The memory of a session made with [`Session::over`].
     pub fn memory(&self) -> Option<&Memory> {
         self.engine.as_ref()
+    }
+
+    /// Over an engine: the memory the last call saved, whose near twin `twin_note` can name
+    /// once its vector is stored.
+    pub fn twin_due(&self) -> Option<MemoryId> {
+        self.twin_due
     }
 
     /// With the vector model (loaded on the first search that needs it).
@@ -314,6 +325,7 @@ impl Session {
         } else {
             name
         };
+        self.twin_due = None;
         let spec = args_of(name).ok_or_else(|| format!("{name}: unknown tool"))?;
         let args = check(name, spec, args)?;
         match name {
@@ -544,8 +556,12 @@ impl Session {
         let mut said = self.with_vectors(told(&o));
         // In the hive the new memory has no vector yet: its twin is looked for once the caller
         // sends it (`Session::twin_note`).
-        if !summary && o.kind != OpKind::Noop && self.engine.is_none() {
-            said.push_str(&self.twin_note(o.memory));
+        if !summary && o.kind != OpKind::Noop {
+            if self.engine.is_none() {
+                said.push_str(&self.twin_note(o.memory));
+            } else {
+                self.twin_due = Some(o.memory);
+            }
         }
         Ok(said)
     }

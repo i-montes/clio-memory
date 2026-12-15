@@ -1,5 +1,4 @@
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Source of time for everything time-dependent (validity, quotas, forgetting).
 pub trait Clock: Send + Sync {
@@ -7,10 +6,14 @@ pub trait Clock: Send + Sync {
     fn now(&self) -> i64;
 }
 
+/// Not on wasm32, where `SystemTime::now` panics: there the host passes its own clock.
+#[cfg(not(target_family = "wasm"))]
 pub struct SystemClock;
 
+#[cfg(not(target_family = "wasm"))]
 impl Clock for SystemClock {
     fn now(&self) -> i64 {
+        use std::time::{SystemTime, UNIX_EPOCH};
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))

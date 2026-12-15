@@ -18,10 +18,12 @@ use crate::model::{
     SearchOpts, Signal, State, Stats, Tombstone,
 };
 use crate::normalize::{content_hash, normalize};
+#[cfg(not(target_family = "wasm"))]
 use crate::platform;
 use crate::recall::{confidence_of, fuse};
 use crate::rules::{Existing, Verdict, decide, effective_origin};
 use crate::secrets::find_secret;
+#[cfg(not(target_family = "wasm"))]
 use crate::sqlite::SqliteStore;
 use crate::stem::{content_tokens, tokens};
 use crate::store::{NewDecision, NewJob, Store};
@@ -217,6 +219,7 @@ const EMBED_BATCH: usize = 32;
 impl Engine {
     /// `ReadWrite` takes the exclusive writer lock for the file (`WriterLocked` if another
     /// process holds it); `ReadOnly` can read but every write returns `ReadOnly`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn open(path: &Path, mode: OpenMode, clock: Arc<dyn Clock>) -> Result<Self> {
         let store = SqliteStore::open(path, mode).inspect_err(|e| {
             if matches!(e, Error::WriterLocked) {
@@ -231,6 +234,26 @@ impl Engine {
             tokens: Arc::new(ApproxTokens),
             limits: Limits::default(),
             mode,
+            deciders: Vec::new(),
+            #[cfg(feature = "telemetry")]
+            trace: Mutex::new(None),
+            #[cfg(feature = "telemetry")]
+            trace_provider: None,
+        })
+    }
+
+    /// The engine over SQLite that `host` owns (a Durable Object's storage). Creates the schema
+    /// when there is none. There is no file lock: the host must be the only writer, as a Durable
+    /// Object is.
+    pub fn over_sql(host: Box<dyn crate::SqlHost>, clock: Arc<dyn Clock>) -> Result<Self> {
+        Ok(Self {
+            store: Box::new(crate::sqlhost::SqlHostStore::new(host)?),
+            clock,
+            write: Mutex::new(()),
+            embedder: None,
+            tokens: Arc::new(ApproxTokens),
+            limits: Limits::default(),
+            mode: OpenMode::ReadWrite,
             deciders: Vec::new(),
             #[cfg(feature = "telemetry")]
             trace: Mutex::new(None),
@@ -992,6 +1015,7 @@ impl Engine {
 
     /// `export` into a new file with mode 0600. Refuses to touch a file that already exists
     /// (`Io` with `AlreadyExists`), and removes the partial file if the export fails.
+    #[cfg(not(target_family = "wasm"))]
     pub fn export_to_file(&self, path: &Path) -> Result<ExportSummary> {
         let file = platform::create_private_file(path)?;
         let written = (|| {

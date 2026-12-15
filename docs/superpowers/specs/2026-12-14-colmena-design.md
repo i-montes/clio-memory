@@ -1,6 +1,6 @@
 # La colmena: una sola memoria para todos los equipos y agentes
 
-Fecha: 2026-12-14 · Estado: **aprobado** (Iván, 2026-12-15; plan de la entrega 1 en `docs/superpowers/plans/2026-12-15-colmena-1-prototipo.md`) · Sigue a [la nube, entrega 1](2026-12-09-nube-design.md) (publicada en v0.15.0–v0.17.2) y reemplaza su esbozo de la entrega 2.
+Fecha: 2026-12-14 · Estado: **aprobado** (Iván, 2026-12-15; plan de la entrega 1 en `docs/superpowers/plans/2026-12-15-colmena-1-prototipo.md`, de la 2 en `docs/superpowers/plans/2026-12-15-colmena-2.md`) · Sigue a [la nube, entrega 1](2026-12-09-nube-design.md) (publicada en v0.15.0–v0.17.2) y reemplaza su esbozo de la entrega 2.
 
 Si un plan y este documento chocan, manda este documento.
 

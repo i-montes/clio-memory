@@ -273,6 +273,28 @@ pub trait Store: VectorIndex + Send + Sync {
     /// syntax. Without `as_of`/`known_at` only active memories match; with either, replaced
     /// ones count too (they were true once). Quarantine only with `include_quarantine`.
     fn search(&self, scope: ScopeId, query: &str, opts: &SearchOpts) -> Result<Vec<Hit>>;
+    /// `search`, keeping only the hits whose title and content hold at least `needed` of the
+    /// stems `wanted` (what `recall` calls covering the query). A store that keeps the indexed
+    /// text can ask it without stemming each hit again.
+    fn search_covering(
+        &self,
+        scope: ScopeId,
+        query: &str,
+        opts: &SearchOpts,
+        wanted: &std::collections::HashSet<String>,
+        needed: f64,
+    ) -> Result<Vec<Hit>> {
+        let lang = self.scope_language(scope)?;
+        let mut coverage = crate::stem::Coverage::new(&lang, wanted, needed);
+        Ok(self
+            .search(scope, query, opts)?
+            .into_iter()
+            .filter(|h| match &h.memory.title {
+                Some(t) => coverage.covers(&format!("{t}\n{}", h.memory.content)),
+                None => coverage.covers(&h.memory.content),
+            })
+            .collect())
+    }
     /// Operations touching the memory, oldest first.
     fn history(&self, id: MemoryId) -> Result<Vec<Operation>>;
     fn operation(&self, id: OpId) -> Result<Operation>;

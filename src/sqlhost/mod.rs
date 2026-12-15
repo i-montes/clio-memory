@@ -7,7 +7,7 @@
 //! export, restore, stats and `doctor` (the local copy and the dreamer, deliveries 3 and 4).
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{Error, Result};
@@ -278,6 +278,33 @@ impl SqlHostStore {
         Ok(store)
     }
 
+    /// The ids `nearest` and `search_covering` may return in `scope`, kept until a memory changes.
+    fn visible_ids(&self, scope: ScopeId, opts: &SearchOpts) -> Result<Vec<i64>> {
+        let sql = format!(
+            "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
+            visibility(opts)
+        );
+        let mut params: Vec<SqlValue> = vec![scope.0.into()];
+        params.extend(visibility_params(opts));
+        let key = format!("{sql}|{params:?}");
+        let mut cache = self
+            .cache
+            .0
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(ids) = cache.get(&key) {
+            return Ok(ids.clone());
+        }
+        let ids = self
+            .rows(&sql, &params)?
+            .iter()
+            .map(|r| Cols(r).i64(0))
+            .collect::<Result<Vec<_>>>()?;
+        cache.insert(key, ids.clone());
+        Ok(ids)
+    }
+
     /// Every operation it writes says it came from `device`.
     pub(crate) fn for_device(mut self, device: Option<String>) -> Self {
         self.device = device;
@@ -544,32 +571,9 @@ impl VectorIndex for SqlHostStore {
         let Some(copy) = copy.as_ref() else {
             return Ok(Vec::new());
         };
-        let sql = format!(
-            "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
-            visibility(opts)
-        );
-        let mut params: Vec<SqlValue> = vec![scope.0.into()];
-        params.extend(visibility_params(opts));
-        let key = format!("{sql}|{params:?}");
-        let mut cache = self
-            .cache
-            .0
-            .visible
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let visible = match cache.get(&key) {
-            Some(ids) => ids,
-            None => {
-                let ids = self
-                    .rows(&sql, &params)?
-                    .iter()
-                    .map(|r| Cols(r).i64(0))
-                    .collect::<Result<Vec<_>>>()?;
-                cache.entry(key).or_insert(ids)
-            }
-        };
+        let visible = self.visible_ids(scope, opts)?;
         let mut best: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
-        for &id in visible {
+        for &id in &visible {
             let Some(v) = copy.by_id.get(&id) else {
                 continue;
             };
@@ -1239,6 +1243,64 @@ impl Store for SqlHostStore {
 
     fn history(&self, id: MemoryId) -> Result<Vec<Operation>> {
         self.ops(&crate::sql::history_sql(), p![id.0])
+    }
+
+    // A scope with nothing visible answers without the full-text scan: `MATCH` reads the index of
+    // every scope before the join drops the others'.
+    // In SQL, on the indexed text (`stem_text` of title and content, the stems `Coverage` would
+    // find): nothing is stemmed again here, and only the hits that cover cross into the host.
+    // The coverage is counted on the `search` page itself, so the answer is the default's.
+    fn search_covering(
+        &self,
+        scope: ScopeId,
+        query: &str,
+        opts: &SearchOpts,
+        wanted: &HashSet<String>,
+        needed: f64,
+    ) -> Result<Vec<Hit>> {
+        let Some(q) = fts_query(&self.scope_language(scope)?, query) else {
+            return Ok(Vec::new());
+        };
+        if self.visible_ids(scope, opts)?.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cols = prefixed(MEM_COLS, "m");
+        let mut params: Vec<SqlValue> = vec![q.into(), scope.0.into()];
+        params.extend(visibility_params(opts));
+        params.push(opts.limit.into());
+        let mut found = Vec::new();
+        for (i, w) in wanted.iter().enumerate() {
+            found.push(format!(
+                "(instr(' ' || indexed || ' ', ' ' || :w{i} || ' ') > 0)"
+            ));
+            params.push(w.as_str().into());
+        }
+        let found = if found.is_empty() {
+            "0".to_owned()
+        } else {
+            found.join(" + ")
+        };
+        params.push(needed.into());
+        let rows = self.rows(
+            &format!(
+                "SELECT * FROM (
+                     SELECT {cols}, -bm25(memories_fts) AS score, memories_fts.text AS indexed
+                     FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid
+                     WHERE memories_fts MATCH :q AND m.scope = :scope AND {}
+                     ORDER BY score DESC, m.id LIMIT :limit)
+                 WHERE {found} >= :needed ORDER BY score DESC, id",
+                visibility(opts)
+            ),
+            &params,
+        )?;
+        rows.iter()
+            .map(|r| {
+                Ok(Hit {
+                    memory: memory_from(r)?,
+                    score: Cols(r).f64(19)?,
+                })
+            })
+            .collect()
     }
 
     fn operation(&self, id: OpId) -> Result<Operation> {

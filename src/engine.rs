@@ -2802,30 +2802,23 @@ impl Engine {
             ..opts.search
         };
 
-        let text_hits = self.store.search(scope, query, &pool_opts)?;
         let lang = self.store.scope_language(scope)?;
         // Relevance by text = how many of the query's content words the memory contains. Function
         // words ("de", "en la") do not count, so they neither pad results nor block real matches.
-        let wanted: HashSet<String> = content_tokens(&lang, query).into_iter().collect();
         // The title is indexed with the content, so a word only in the title counts too.
-        let mut coverage = crate::stem::Coverage::new(
-            &lang,
-            &wanted,
-            opts.min_text_coverage * wanted.len() as f64,
-        );
-        let mut covered = |memory: &MemoryRow| match &memory.title {
-            Some(t) => coverage.covers(&format!("{t}\n{}", memory.content)),
-            None => coverage.covers(&memory.content),
-        };
-        let text: Vec<(MemoryId, f64)> = if wanted.is_empty() {
+        let wanted: HashSet<String> = content_tokens(&lang, query).into_iter().collect();
+        let text_hits = if wanted.is_empty() {
             Vec::new()
         } else {
-            text_hits
-                .iter()
-                .filter(|h| covered(&h.memory))
-                .map(|h| (h.memory.id, h.score))
-                .collect()
+            self.store.search_covering(
+                scope,
+                query,
+                &pool_opts,
+                &wanted,
+                opts.min_text_coverage * wanted.len() as f64,
+            )?
         };
+        let text: Vec<(MemoryId, f64)> = text_hits.iter().map(|h| (h.memory.id, h.score)).collect();
         let mut rows: HashMap<MemoryId, MemoryRow> = text_hits
             .into_iter()
             .map(|h| (h.memory.id, h.memory))

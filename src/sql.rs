@@ -6,7 +6,9 @@ use std::cmp::Reverse;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{MemoryId, MemoryRow, SearchOpts};
+#[cfg(not(target_family = "wasm"))]
+use crate::model::MemoryRow;
+use crate::model::{MemoryId, SearchOpts};
 
 pub(crate) const MEM_COLS: &str = "id, scope, kind, content, content_hash, topic_key, origin, actor, session, \
     episode, source, state, valid_from, valid_to, known_since, replaced_by, supersedes, title, category";
@@ -55,6 +57,7 @@ pub(crate) fn visibility(opts: &SearchOpts) -> String {
     )
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// The vector scan. It must be driven from `vectors` (CROSS JOIN fixes the order): walking
 /// `memories` by its scope index and jumping to `vectors` row by row is ~8x slower at 50 000
 /// memories (578 ms vs 71 ms for a whole `recall`), because every row becomes a random read.
@@ -101,6 +104,7 @@ impl Candidate {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Empties what identifies a memory's content in a snapshot; ids, state, validity and the
 /// `replaced_by` / `supersedes` links stay, so the chain around it is not broken.
 pub(crate) fn scrub(row: &mut MemoryRow) {
@@ -114,6 +118,7 @@ pub(crate) fn scrub(row: &mut MemoryRow) {
     row.category = None;
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const VERSION: i64 = 2;
 
 pub(crate) const DDL: &str = "
@@ -198,6 +203,7 @@ CREATE INDEX relations_target ON relations(target);
 CREATE INDEX memories_episode ON memories(scope, episode);
 ";
 
+#[cfg(not(target_family = "wasm"))]
 /// From schema 1: the memory gains a title and a category (old rows have neither; the log's
 /// snapshots read them as absent), and the tables above appear.
 pub(crate) const V1_TO_V2: &str = "

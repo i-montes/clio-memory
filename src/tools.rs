@@ -18,12 +18,13 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::agent::memory::{
-    BLOCKS, HELD_BY_BLOCK, clean_text, embed_newest, embed_pending, explain, kind_label,
-    origin_label,
-};
+use crate::agent::memory::{BLOCKS, HELD_BY_BLOCK, clean_text, explain, kind_label, origin_label};
+#[cfg(not(target_family = "wasm"))]
+use crate::agent::memory::{embed_newest, embed_pending};
 use crate::agent::{Draft, EmbedModel, Memory, Place, preview};
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
+#[cfg(not(target_family = "wasm"))]
+use crate::clock::SystemClock;
 use crate::secrets::find_secret;
 use crate::{Category, MemoryId, MemoryRow, MemoryType, OpId, OpKind, Origin, Outcome};
 
@@ -204,12 +205,14 @@ fn args_of(name: &str) -> Option<Args> {
 /// One agent's session with the memory: where the file is, the project it
 /// writes to, who signs, and what it has spent.
 pub struct Session {
+    #[cfg_attr(target_family = "wasm", allow(dead_code))] // the file, never in the hive
     data: PathBuf,
     project: Option<String>,
     actor: String,
     model: Arc<EmbedModel>,
     clock: Arc<dyn Clock>,
     /// When this session last told the sleep the memory is in use (`sleep::mark_used`).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))] // the file, never in the hive
     marked: i64,
     /// The daemon's: after a write computes its own vectors, the rest goes to this.
     backlog: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -220,6 +223,7 @@ pub struct Session {
 
 /// The memory one call works on: opened for it (the file), or the session's own (the hive).
 enum Opened<'a> {
+    #[cfg_attr(target_family = "wasm", allow(dead_code))] // the file, never in the hive
     Own(Box<Memory>),
     Shared(&'a Memory),
 }
@@ -235,6 +239,7 @@ impl std::ops::Deref for Opened<'_> {
 }
 
 impl Session {
+    #[cfg(not(target_family = "wasm"))]
     pub fn new(data: PathBuf, project: Option<String>, actor: String) -> Self {
         Self {
             data,
@@ -250,10 +255,21 @@ impl Session {
 
     /// A session over `memory`, which is already open for writing (the hive), as `actor`, in
     /// `project`: the same answers as over the file, with the vectors left to the caller.
-    pub fn over(memory: Memory, project: Option<String>, actor: String) -> Self {
+    pub fn over(
+        memory: Memory,
+        project: Option<String>,
+        actor: String,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
+            data: PathBuf::new(),
+            project,
+            actor,
+            model: EmbedModel::none(),
+            clock,
+            marked: 0,
+            backlog: None,
             engine: Some(memory),
-            ..Self::new(PathBuf::new(), project, actor)
         }
     }
 
@@ -288,6 +304,7 @@ impl Session {
     pub fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         // A read is a use too: the sleep waits for it (at most one mark a minute).
         let now = self.clock.now();
+        #[cfg(not(target_family = "wasm"))]
         if self.engine.is_none() && now - self.marked >= 60 {
             crate::sleep::mark_used(&self.data, now);
             self.marked = now;
@@ -351,7 +368,10 @@ impl Session {
         if self.engine.is_some() {
             return Ok(0);
         }
-        embed_pending(&self.data, &self.model)
+        #[cfg(not(target_family = "wasm"))]
+        return embed_pending(&self.data, &self.model);
+        #[cfg(target_family = "wasm")]
+        Ok(0)
     }
 
     /// Whether its model was loaded (or tried to): then `finish` loads nothing.
@@ -363,6 +383,9 @@ impl Session {
         if let Some(m) = &self.engine {
             return Ok(Opened::Shared(m));
         }
+        #[cfg(target_family = "wasm")]
+        return Err(NOT_READABLE.into());
+        #[cfg(not(target_family = "wasm"))]
         Memory::open_write(
             &self.data,
             &self.model,
@@ -377,6 +400,9 @@ impl Session {
         if let Some(m) = &self.engine {
             return Ok(Some(Opened::Shared(m)));
         }
+        #[cfg(target_family = "wasm")]
+        return Ok(None);
+        #[cfg(not(target_family = "wasm"))]
         Ok(Memory::open_read(
             &self.data,
             &self.model,
@@ -472,10 +498,13 @@ impl Session {
         };
         // Last night's sleep goes first, outside the frame: it is the sleep's own words (ids and
         // reasons), never memory text.
+        #[cfg(not(target_family = "wasm"))]
         let morning = (name == "memory_context" && self.engine.is_none())
             .then(|| crate::sleep::last_report(&self.data))
             .flatten()
             .and_then(|r| crate::sleep::morning_line(&r, self.clock.now()));
+        #[cfg(target_family = "wasm")]
+        let morning: Option<String> = None;
         let answer = match morning {
             Some(line) => format!("{}\n{answer}", cut(&line, 600)),
             None => answer,
@@ -587,9 +616,19 @@ impl Session {
     /// so. A failure to compute them does not undo the save: what
     /// is left waits for the next write, the end of the session, or `clio-memory run-jobs`.
     fn with_vectors(&self, answer: String) -> String {
-        if self.engine.is_some() {
+        if self.engine.is_some() || cfg!(target_family = "wasm") {
             return answer;
         }
+        self.compute_vectors(answer)
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn compute_vectors(&self, answer: String) -> String {
+        answer
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn compute_vectors(&self, answer: String) -> String {
         // `get`, not `is_present`: a model that fails to load is no model, as the writer saw it.
         if !matches!(self.model.get(), Ok(Some(_))) {
             return format!(

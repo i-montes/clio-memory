@@ -374,8 +374,12 @@ fn same_script(project: Option<&str>) {
     );
     let engine = Engine::over_sql(Box::new(MemHost::new()), Arc::new(SystemClock)).unwrap();
     let memory = agent::Memory::over_engine(engine, project, "mcp:claude-code").unwrap();
-    let mut hive =
-        tools::Session::over(memory, project.map(str::to_owned), "mcp:claude-code".into());
+    let mut hive = tools::Session::over(
+        memory,
+        project.map(str::to_owned),
+        "mcp:claude-code".into(),
+        Arc::new(SystemClock),
+    );
     let calls: Vec<(&str, serde_json::Value)> = vec![
         ("memory_context", serde_json::json!({})),
         ("memory_search", serde_json::json!({"query": "postgres"})),

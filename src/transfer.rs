@@ -5,7 +5,9 @@ use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+#[cfg(not(target_family = "wasm"))]
+use crate::error::Error;
+use crate::error::Result;
 
 use crate::model::{
     ActorId, ActorKind, Block, BlockId, DecisionRecord, ExportSummary, MemoryId, MemoryType,
@@ -14,6 +16,7 @@ use crate::model::{
 
 /// Semver of the file format. A reader accepts the same major version and not a newer minor.
 pub const EXPORT_FORMAT_VERSION: &str = "1.1.0";
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const EXPORT_FORMAT: &str = "clio-memory-export";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,6 +180,7 @@ pub(crate) struct LooseMemory {
     pub source: Option<String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Accepts the same major version and not a newer minor (the patch never matters), and the schema
 /// this build writes or an older one (schema 2 only added fields and records an older export does
 /// not have); never a newer one.

@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use clio_memory::agent::memory::DB_FILE;
 use clio_memory::cloud::http::curl_call;
-use clio_memory::cloud::{self, Answer, Config, PROTOCOL, Pass, WORKER_VERSION};
+use clio_memory::cloud::join::{self, Brought, SET_ASIDE};
+use clio_memory::cloud::remote::Remote;
+use clio_memory::cloud::{self, Answer, Config, HIVE_PROTOCOL, PROTOCOL, Pass, WORKER_VERSION};
 use clio_memory::setup::agents::Env;
 use clio_memory::setup::cloud::{self as wrangler, Wrangler};
 use clio_memory::setup::plan::Step;
@@ -88,6 +90,15 @@ fn curl_of(env: &Env) -> PathBuf {
     env.program("curl").unwrap_or_else(|| "curl".into())
 }
 
+/// `CLIO_HIVE=1`: `setup cloud` deploys the hive and joins it (delivery 2). See `hive-worker` in
+/// Cargo.toml for why it is gated.
+fn hive_wanted() -> bool {
+    std::env::var_os("CLIO_HIVE").is_some_and(|v| v == "1")
+}
+
+/// What D1 names as its writer once the hive copies into it (`COPY_AS` in cloud/hive/js/worker.js).
+const HIVE_WRITER: &str = "colmena";
+
 /// What `ask_state` says of a 401.
 const REFUSED_KEY: &str = "la nube no acepta la clave";
 
@@ -160,7 +171,17 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     };
     match &saved {
         Some(cfg) => match ask_state(&curl, cfg, 30) {
-            Ok(state) if version_of(&state).is_some_and(|v| v >= WORKER_VERSION) => {
+            Ok(state) if cfg.hive => {
+                step(
+                    screen,
+                    "Worker",
+                    Ok(format!("la colmena ya responde en {}", cfg.url)),
+                )?;
+                return finish_hive(screen, env, &curl, cfg.clone(), &state);
+            }
+            Ok(state)
+                if !hive_wanted() && version_of(&state).is_some_and(|v| v >= WORKER_VERSION) =>
+            {
                 step(screen, "Worker", Ok(format!("ya responde en {}", cfg.url)))?;
                 return finish(screen, data, &curl, cfg.clone(), &state);
             }
@@ -236,6 +257,13 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                     (None, None) => true,
                     (None, Some(writer)) => *writer == device,
                 };
+            if !ours && head.writer.as_deref() == Some(HIVE_WRITER) {
+                return fail(
+                    screen,
+                    "base",
+                    "esta cuenta ya tiene una colmena: no se desplegó nada. Para unir este equipo: `clio-memory cloud link` en un equipo que ya está en ella, y aquí `CLIO_HIVE=1 clio-memory setup cloud --url URL --token-stdin`",
+                );
+            }
             if !ours {
                 let name = wrangler::NAME;
                 return match (&saved, head.writer) {
@@ -301,7 +329,12 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             Err(e) => return fail(screen, "Worker", e),
         },
     };
-    let printed = match wrangler::deploy(&w, &id, &token) {
+    let deployed = if hive_wanted() {
+        wrangler::deploy_hive(&w, &id, &token)
+    } else {
+        wrangler::deploy(&w, &id, &token)
+    };
+    let printed = match deployed {
         Ok(url) => {
             step(screen, "Worker", Ok(format!("desplegado en {url}")))?;
             url
@@ -316,9 +349,10 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
         token,
         device,
         account: w.account.clone(),
-        hive: false,
+        hive: hive_wanted(),
     };
     match ask_state(&curl, &cfg, 30) {
+        Ok(state) if cfg.hive => finish_hive(screen, env, &curl, cfg, &state),
         Ok(state) => finish(screen, data, &curl, cfg, &state),
         Err(e) => {
             // kept: a run again finds its token, and only waits for the Worker to answer
@@ -367,10 +401,11 @@ pub fn join(
         token,
         device,
         account: None,
-        hive: false,
+        hive: hive_wanted(),
     };
     let curl = curl_of(env);
     match ask_state(&curl, &cfg, 30) {
+        Ok(state) if cfg.hive => finish_hive(screen, env, &curl, cfg, &state),
         Ok(state) => finish(screen, &env.data, &curl, cfg, &state),
         Err(e) => fail(screen, "nube", format!("{e}: no se guardó nada")),
     }
@@ -447,6 +482,99 @@ fn finish(
         Ok(format!("conectada: {} como «{}»", cfg.url, cfg.device)),
     )?;
     first_upload(screen, data, curl, &cfg)?;
+    Ok(cfg)
+}
+
+/// A hive that answered: `cloud.json` says so, and this machine's own memory goes up into it
+/// (`cloud::join`). The file is set aside only once all of it is there.
+fn finish_hive(
+    screen: &mut dyn Screen,
+    env: &Env,
+    curl: &Path,
+    cfg: Config,
+    state: &Value,
+) -> Result<Config, String> {
+    const WHAT: &str = "memoria propia";
+    let data = &env.data;
+    if state["protocol"].as_u64() != Some(u64::from(HIVE_PROTOCOL)) {
+        return fail(
+            screen,
+            "nube",
+            format!(
+                "{} no es una colmena (protocolo {}): `CLIO_HIVE=1 clio-memory setup cloud` la despliega",
+                cfg.url, state["protocol"]
+            ),
+        );
+    }
+    if let Err(e) = cloud::save(data, &cfg) {
+        return fail(screen, "nube", e);
+    }
+    step(
+        screen,
+        "nube",
+        Ok(format!("en la colmena: {} como «{}»", cfg.url, cfg.device)),
+    )?;
+    screen.note("Subiendo la memoria de este equipo a la colmena…");
+    let model = clio_memory::agent::EmbedModel::of_home(&env.home);
+    let embedder = model
+        .get()
+        .ok()
+        .flatten()
+        .filter(|e| e.model_id() == clio_memory::GRANITE_Q8_ID);
+    let remote = Remote::joining(cfg.clone(), curl.to_path_buf());
+    let vectors = |n: usize| match n {
+        0 => String::new(),
+        n => format!(" y {n} vectores"),
+    };
+    match join::bring(&remote, data, embedder.as_deref()) {
+        Ok((Brought::Nothing, _)) => step(
+            screen,
+            WHAT,
+            Ok("no había: lo que guardes va a la colmena".into()),
+        )?,
+        Ok((Brought::Restored(n), v)) => step(
+            screen,
+            WHAT,
+            Ok(format!(
+                "subieron {n} operaciones con su historia{}; el archivo quedó como {SET_ASIDE}",
+                vectors(v)
+            )),
+        )?,
+        Ok((Brought::Saved { saved, left }, v)) => {
+            let secrets = left.iter().filter(|w| w.contains("secreto")).count();
+            if secrets < left.len() {
+                let first = left.iter().find(|w| !w.contains("secreto"));
+                return fail(
+                    screen,
+                    WHAT,
+                    format!(
+                        "subieron {saved}, y {} no ({}): el archivo sigue en su lugar; vuelve a correrlo (lo ya subido no se repite)",
+                        left.len() - secrets,
+                        first.map_or("", String::as_str)
+                    ),
+                );
+            }
+            let kept = match secrets {
+                0 => String::new(),
+                n => format!(", {n} con algo que parece un secreto se quedaron fuera"),
+            };
+            step(
+                screen,
+                WHAT,
+                Ok(format!(
+                    "subieron {saved} memorias{}{kept}; el archivo quedó como {SET_ASIDE}",
+                    vectors(v)
+                )),
+            )?
+        }
+        Err(e) => {
+            return fail(
+                screen,
+                WHAT,
+                format!("{e}: el archivo de este equipo sigue en su lugar"),
+            );
+        }
+    };
     Ok(cfg)
 }
 
@@ -966,6 +1094,14 @@ fn configured(data: &Path) -> Result<Config, String> {
 pub fn check(env: &Env) -> Result<Vec<String>, String> {
     let cfg = configured(&env.data)?;
     let state = ask_state(&curl_of(env), &cfg, 30)?;
+    if cfg.hive {
+        return Ok(vec![format!(
+            "colmena: {} responde · protocolo {} · última operación {}",
+            cfg.url,
+            state["protocol"],
+            crate::output::from_cloud(&state["seq"].to_string())
+        )]);
+    }
     let version = version_of(&state).unwrap_or_default();
     let older = if version < WORKER_VERSION {
         format!(" (este binario trae la v{WORKER_VERSION}: `clio-memory setup cloud` la despliega)")
@@ -1044,6 +1180,13 @@ pub fn status(data: &Path) -> Result<Vec<String>, String> {
             ]);
         }
     };
+    if cfg.hive {
+        return Ok(vec![
+            "nube: la memoria está en la colmena (cada llamada va a ella)".into(),
+            format!("url: {}", cfg.url),
+            format!("equipo: {}", cfg.device),
+        ]);
+    }
     let st = cloud::state(data);
     let now = clio_memory::Clock::now(&clio_memory::SystemClock);
     let mut lines = vec![

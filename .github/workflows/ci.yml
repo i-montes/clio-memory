@@ -36,7 +36,8 @@ jobs:
       - run: node --test 'cloud/*.test.mjs'
       - run: cargo fmt --all --check
       # --all-features builds the engine's telemetry and the vector model too.
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      # Every feature but hive-worker, which needs the hive built first (cloud/hive/package.sh).
+      - run: cargo clippy --locked --all-targets --features telemetry,model2vec,granite -- -D warnings
       - run: cargo test --locked --all-features --no-fail-fast
       # The library as Clio takes it: without the binary's parts (`cli`).
       - run: cargo clippy --locked --lib --no-default-features --features model2vec,granite,telemetry -- -D warnings

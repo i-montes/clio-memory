@@ -19,6 +19,10 @@ model2vec = ["dep:model2vec-rs"]
 # Granite Embedding 311M (quantized) through the ONNX Runtime installed on the machine (loaded at
 # run time: nothing is downloaded at build time), on the CPU.
 granite = ["dep:ort", "dep:tokenizers"]
+# The hive's Worker inside the binary (`setup cloud` with CLIO_HIVE=1): needs cloud/hive/dist/,
+# made by cloud/hive/package.sh. `shortcut: not in the release builds until deliveries 3 and 4
+# land with it.`
+hive-worker = []
 
 [dependencies]
 # No `hf-hub`: this crate never downloads models; it only reads a local directory.

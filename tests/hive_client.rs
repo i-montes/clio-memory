@@ -230,3 +230,133 @@ fn against_a_hive_in_wrangler_dev() {
     assert!(!found.contains("solo por texto"), "{found}");
     assert!(!dir.path().join("memory.db").exists());
 }
+
+/// A fake hive at `seq` for joining (`GET` included); what it was sent, in order.
+fn joining(
+    seq: i64,
+    answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
+) -> (Remote, Seen) {
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    let remote = Remote::with_call(
+        cfg(),
+        Box::new(move |_, method, path, body| {
+            if method == "GET" {
+                return Ok((200, json!({"protocol": 2, "seq": seq}).to_string()));
+            }
+            let body: Value = serde_json::from_str(body.unwrap_or("null")).unwrap();
+            log.lock().unwrap().push((path.to_owned(), body.clone()));
+            let (s, v) = answer(path, &body);
+            Ok((s, v.to_string()))
+        }),
+    );
+    (remote, seen)
+}
+
+/// A memory of this machine with two memories in project `demo`, the first pinned.
+fn own_memory() -> tempfile::TempDir {
+    use clio_memory::agent::{Draft, Memory, Place};
+    let dir = tempfile::tempdir().unwrap();
+    let m =
+        Memory::open_write(dir.path(), &EmbedModel::none(), Some("demo"), "mcp:claude").unwrap();
+    for text in [
+        "Elegimos Postgres 16 para pedidos",
+        "Docker tiene que estar encendido",
+    ] {
+        let draft = Draft::plain(text, clio_memory::MemoryType::Semantic);
+        m.save(&draft, "mcp:claude", Place::Project, false).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_first_machine_brings_its_whole_log_and_sets_its_file_aside() {
+    use clio_memory::cloud::join::{Brought, SET_ASIDE, bring};
+    let dir = own_memory();
+    let (remote, seen) = joining(0, |path, body| match path {
+        "/v1/import" if body["last"] == true => (200, json!({"operations": 2, "seq": 2})),
+        "/v1/import" => (200, json!({"pieces": 1})),
+        _ => (200, json!({"stored": 0, "embed": []})),
+    });
+    let e = HashEmbedder::new(GRANITE_Q8_ID, 384);
+    assert_eq!(
+        bring(&remote, dir.path(), Some(&e)).unwrap(),
+        (Brought::Restored(2), 0)
+    );
+    let seen = seen.lock().unwrap();
+    let (path, import) = &seen[0];
+    assert_eq!(path, "/v1/import");
+    assert_eq!(
+        (&import["piece"], &import["last"]),
+        (&json!(0), &json!(true))
+    );
+    let text = import["text"].as_str().unwrap();
+    assert!(text.starts_with(r#"{"type":"header""#), "{text}");
+    assert!(text.contains("Postgres 16"));
+    assert_eq!(seen[1].0, "/v1/vectors");
+    assert!(!dir.path().join("memory.db").exists());
+    assert!(dir.path().join(SET_ASIDE).exists());
+}
+
+#[test]
+fn a_later_machine_saves_each_memory_and_keeps_its_file_if_one_was_refused() {
+    use clio_memory::cloud::join::{Brought, SET_ASIDE, bring};
+    let dir = own_memory();
+    let (remote, seen) = joining(9, |_, body| {
+        if body["args"]["text"].as_str().unwrap().contains("Docker") {
+            (
+                200,
+                json!({"error": "cuota agotada", "embed": [], "seq": 9}),
+            )
+        } else {
+            (200, json!({"answer": "saved m10", "embed": [], "seq": 10}))
+        }
+    });
+    let (brought, _) = bring(&remote, dir.path(), None).unwrap();
+    assert_eq!(
+        brought,
+        Brought::Saved {
+            saved: 1,
+            left: vec!["m2: cuota agotada".into()]
+        }
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let (path, call) = &seen[0];
+        assert_eq!(path, "/v1/call");
+        assert_eq!(call["tool"], "memory_save");
+        assert_eq!(
+            (&call["actor"], &call["project"]),
+            (&json!("mcp:claude"), &json!("demo"))
+        );
+        assert_eq!(call["args"]["kind"], "semantic");
+    }
+    assert!(dir.path().join("memory.db").exists(), "kept: m2 is not up");
+
+    // a run again, where only what looks like a secret is refused: the file goes aside
+    let (remote, _) = joining(10, |_, body| {
+        if body["args"]["text"].as_str().unwrap().contains("Docker") {
+            (
+                200,
+                json!({"error": "rechazado: parece una clave o un secreto", "embed": [], "seq": 10}),
+            )
+        } else {
+            (
+                200,
+                json!({"answer": "ya la conocía (m10)", "embed": [], "seq": 10}),
+            )
+        }
+    });
+    bring(&remote, dir.path(), None).unwrap();
+    assert!(dir.path().join(SET_ASIDE).exists());
+}
+
+#[test]
+fn joining_stops_when_the_hive_is_out_of_reach() {
+    use clio_memory::cloud::join::bring;
+    let dir = own_memory();
+    let remote = Remote::with_call(cfg(), Box::new(|_, _, _, _| Err("curl: timeout".into())));
+    assert_eq!(bring(&remote, dir.path(), None).unwrap_err(), OFFLINE);
+    assert!(dir.path().join("memory.db").exists());
+}

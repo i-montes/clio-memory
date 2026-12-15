@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::cloud::{DATABASE_ID_PLACEHOLDER, WORKER_FILES};
+use crate::cloud::{DATABASE_ID_PLACEHOLDER, HIVE_FILES, WORKER_FILES};
 
 /// The name of the database and of the Worker in the person's account.
 pub const NAME: &str = "clio-memory";
@@ -51,6 +51,14 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(database_id: Option<&str>) -> Result<Self, String> {
+        let files: Vec<(&str, &[u8])> = WORKER_FILES
+            .iter()
+            .map(|(name, text)| (*name, text.as_bytes()))
+            .collect();
+        Self::with(&files, database_id)
+    }
+
+    fn with(files: &[(&str, &[u8])], database_id: Option<&str>) -> Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
@@ -70,10 +78,20 @@ impl Scratch {
             .map_err(|e| format!("{}: {e}", dir.display()))?;
         let scratch = Scratch(dir);
         if let Some(id) = database_id {
-            for (name, text) in WORKER_FILES {
-                let text = text.replace(DATABASE_ID_PLACEHOLDER, id);
+            for (name, bytes) in files {
                 let path = scratch.0.join(name);
-                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                let bytes = if name.ends_with(".jsonc") {
+                    String::from_utf8_lossy(bytes)
+                        .replace(DATABASE_ID_PLACEHOLDER, id)
+                        .into_bytes()
+                } else {
+                    bytes.to_vec()
+                };
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("{}: {e}", parent.display()))?;
+                }
+                std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
         Ok(scratch)
@@ -262,7 +280,19 @@ pub fn d1_head(w: &Wrangler, database_id: &str) -> Result<D1Head, String> {
 /// (`CREATE … IF NOT EXISTS`), `deploy`, then the token as the secret `CLIO_TOKEN`. Its address:
 /// the first `https://….workers.dev` `deploy` printed.
 pub fn deploy(w: &Wrangler, database_id: &str, token: &str) -> Result<String, String> {
-    let dir = Scratch::new(Some(database_id))?;
+    deploy_in(w, &Scratch::new(Some(database_id))?, token)
+}
+
+/// `deploy`, with the hive (delivery 2) in place of the Worker of delivery 1, under the same
+/// name: its Durable Object keeps the memory, and the database stays its readable copy.
+pub fn deploy_hive(w: &Wrangler, database_id: &str, token: &str) -> Result<String, String> {
+    let files = HIVE_FILES.ok_or(
+        "este clio-memory no trae la colmena: compílalo con `--features hive-worker` (cloud/hive/package.sh primero)",
+    )?;
+    deploy_in(w, &Scratch::with(&files, Some(database_id))?, token)
+}
+
+fn deploy_in(w: &Wrangler, dir: &Scratch, token: &str) -> Result<String, String> {
     w.run(
         &dir.0,
         &[

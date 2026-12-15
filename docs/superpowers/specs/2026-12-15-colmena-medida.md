@@ -2,7 +2,21 @@
 
 Fecha: 2026-12-15 · Plan: [2026-12-15-colmena-1-prototipo.md](../plans/2026-12-15-colmena-1-prototipo.md) · Diseño: [2026-12-14-colmena-design.md](2026-12-14-colmena-design.md)
 
-## Veredicto
+## Después: la búsqueda, más barata (2026-12-15, PR siguiente)
+
+En nativo, la búsqueda se iba así (ms por búsqueda, sobre SQLite en memoria):
+
+| Fase | Antes | Después |
+|---|---|---|
+| Cobertura: cuántas palabras de la consulta tiene cada candidato | 3,5 | 1,6 |
+| Búsqueda por texto en SQL | 2,0 | 2,0 |
+| Vectores | 0,5 | 0,5 |
+| Usos y señales | 0,2 | 0,2 |
+| **Total** | **6,2** | **4,3** |
+
+La cobertura ahora raiza cada palabra distinta una sola vez por búsqueda, solo busca las palabras de la consulta y deja de leer un candidato apenas alcanza la cobertura pedida. El resultado es el mismo: lo prueba `coverage_answers_as_counting_the_query_in_the_text_tokens`. Dentro del Durable Object, la búsqueda pasó de 9–10 ms a **7 ms** con 200 memorias, y de 11–12 a **8 ms** con 400. Cabe bajo los 10 ms con un 20 % de margen. Lo siguiente que más pesa es la búsqueda por texto en SQL, que trae 50 candidatos completos por lugar.
+
+## Veredicto (antes del arreglo)
 
 | Medida | Meta (plan gratis) | Resultado | ¿Cabe? |
 |---|---|---|---|

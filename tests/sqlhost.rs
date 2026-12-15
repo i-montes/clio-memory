@@ -466,7 +466,8 @@ fn same_script(project: Option<&str>) {
         );
     }
     // And the same log: the hive's export is the file's, but for the header and the uses (the
-    // file counts them later, through jobs) and the seconds of the clock.
+    // file counts them later, through jobs), the seconds of the clock and the trace ids (random,
+    // with the telemetry feature).
     let export = |e: &Engine| {
         let mut out = Vec::new();
         e.export(&mut out).unwrap();
@@ -474,7 +475,10 @@ fn same_script(project: Option<&str>) {
         times
             .lines()
             .filter(|l| !l.contains(r#""type":"header""#) && !l.contains(r#""type":"usage""#))
-            .map(str::to_owned)
+            .map(|l| match l.find(r#""trace_id":""#) {
+                Some(at) => format!("{}\"trace_id\":\"…\"}}", &l[..at]),
+                None => l.to_owned(),
+            })
             .collect::<Vec<_>>()
     };
     let on_file = Engine::open(

@@ -173,8 +173,15 @@ fn ask(sock: &Path, line: &str) -> std::io::Result<Value> {
         .and_then(|s| s.parse().ok())
         .filter(|&s| s > 0)
         .unwrap_or(ANSWER_TIMEOUT);
-    stream.set_read_timeout(Some(Duration::from_secs(secs)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(secs)))?;
+    // macOS refuses these with EINVAL when the daemon already closed (it was leaving): nothing
+    // was sent yet, so it is a daemon that is not there.
+    let gone = |_| std::io::Error::from(ErrorKind::ConnectionRefused);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(secs)))
+        .map_err(gone)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(secs)))
+        .map_err(gone)?;
     stream.write_all(line.as_bytes())?;
     stream.write_all(b"\n")?;
     let mut answer = String::new();

@@ -18,6 +18,7 @@ fn link(f: &Fixture, cloud: &DevCloud, device: &str) -> Config {
         token: cloud.token.clone(),
         device: device.into(),
         account: None,
+        hive: false,
     };
     save(f._dir.path(), &cfg).unwrap();
     cfg

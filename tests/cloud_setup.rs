@@ -284,6 +284,7 @@ fn link_at(data: &std::path::Path, url: &str) -> Vec<u8> {
             token: "ab".repeat(32),
             device: "portatil".into(),
             account: None,
+            hive: false,
         },
     )
     .unwrap();

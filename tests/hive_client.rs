@@ -1,0 +1,231 @@
+//! A machine joined to the hive: the tools go to `POST /v1/call`, and this machine computes the
+//! vectors. A fake hive answers and records each request.
+#![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use clio_memory::agent::EmbedModel;
+use clio_memory::cloud::Config;
+use clio_memory::cloud::remote::{OFFLINE, Remote};
+use clio_memory::tools::Session;
+use clio_memory::{Embedder, GRANITE_Q8_ID};
+use common::HashEmbedder;
+use serde_json::{Value, json};
+
+type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+fn cfg() -> Config {
+    Config {
+        url: "https://colmena.test".into(),
+        token: "ab".repeat(32),
+        device: "portatil".into(),
+        account: None,
+        hive: true,
+    }
+}
+
+/// A session over a fake hive that answers `answer(path, body)`; what it was sent, in order.
+fn session(
+    model: Option<&str>,
+    answer: impl Fn(&str, &Value) -> Result<(u16, Value), String> + Send + Sync + 'static,
+) -> (Session, Seen, tempfile::TempDir) {
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    let remote = Remote::with_call(
+        cfg(),
+        Box::new(move |_, method, path, body| {
+            assert_eq!(method, "POST");
+            let body: Value = serde_json::from_str(body.unwrap_or("null")).unwrap();
+            log.lock().unwrap().push((path.to_owned(), body.clone()));
+            answer(path, &body).map(|(s, v)| (s, v.to_string()))
+        }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(
+        dir.path().to_path_buf(),
+        Some("demo".into()),
+        "mcp:claude".into(),
+    )
+    .with_remote(remote);
+    if let Some(id) = model {
+        s = s.with_model(EmbedModel::from_embedder(Arc::new(HashEmbedder::new(
+            id, 384,
+        ))));
+    }
+    (s, seen, dir)
+}
+
+#[test]
+fn a_save_goes_to_the_hive_and_its_vector_follows() {
+    let (mut s, seen, dir) = session(Some(GRANITE_Q8_ID), |path, _| {
+        Ok((
+            200,
+            match path {
+                "/v1/call" => {
+                    json!({"answer": "saved m7", "embed": [[7, "uno dos"]], "twin": 7, "seq": 3})
+                }
+                _ => json!({"stored": 1, "note": " · muy parecida a m2", "embed": [], "seq": 3}),
+            },
+        ))
+    });
+    let answer = s
+        .call(
+            "memory_save",
+            &json!({"text": "uno dos", "kind": "semantic"}),
+        )
+        .unwrap();
+    assert_eq!(answer, "saved m7 · muy parecida a m2");
+    let seen = seen.lock().unwrap();
+    let (path, call) = &seen[0];
+    assert_eq!(path, "/v1/call");
+    assert_eq!(call["tool"], "memory_save");
+    assert_eq!(call["args"], json!({"text": "uno dos", "kind": "semantic"}));
+    assert_eq!(
+        (&call["actor"], &call["project"], &call["model"]),
+        (&json!("mcp:claude"), &json!("demo"), &json!(GRANITE_Q8_ID))
+    );
+    let (path, vectors) = &seen[1];
+    assert_eq!(path, "/v1/vectors");
+    assert_eq!(vectors["twin"], 7);
+    let expected = HashEmbedder::new(GRANITE_Q8_ID, 384)
+        .embed(&["uno dos"])
+        .unwrap();
+    assert_eq!(vectors["vectors"], json!([[7, expected[0]]]));
+    assert_eq!(seen.len(), 2);
+    // Nothing was written here: the hive is the memory.
+    assert!(!dir.path().join("memory.db").exists());
+}
+
+#[test]
+fn a_search_sends_the_vector_of_the_query_the_hive_runs() {
+    let (mut s, seen, _dir) = session(Some(GRANITE_Q8_ID), |_, _| {
+        Ok((
+            200,
+            json!({"answer": "nothing relevant in memory", "embed": [], "seq": 1}),
+        ))
+    });
+    s.call("memory_search", &json!({"query": "  dónde   vive "}))
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    let query = clio_memory::agent::memory::clean_text("  dónde   vive ");
+    let expected = HashEmbedder::new(GRANITE_Q8_ID, 384)
+        .embed(&[&query])
+        .unwrap();
+    assert_eq!(seen[0].1["vector"], json!(expected[0]));
+}
+
+#[test]
+fn without_the_hives_model_a_write_says_so_and_sends_no_vectors() {
+    for (model, note) in [
+        (None, "sin modelo de vectores"),
+        (Some("potion@256"), "no tiene el modelo de la colmena"),
+    ] {
+        let (mut s, seen, _dir) = session(model, |_, _| {
+            Ok((
+                200,
+                json!({"answer": "saved m1", "embed": [[1, "x"]], "twin": 1, "seq": 1}),
+            ))
+        });
+        let answer = s
+            .call("memory_save", &json!({"text": "x", "kind": "semantic"}))
+            .unwrap();
+        assert!(
+            answer.starts_with("saved m1 · ") && answer.contains(note),
+            "{answer}"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].1.get("model").is_none());
+    }
+}
+
+#[test]
+fn the_hives_refusal_and_silence_come_back_as_errors() {
+    let (mut s, _, _dir) = session(None, |_, _| {
+        Ok((200, json!({"error": "no puedo leer m9", "seq": 1})))
+    });
+    assert_eq!(
+        s.call("memory_get", &json!({"id": 9})).unwrap_err(),
+        "no puedo leer m9"
+    );
+    let (mut s, _, _dir) = session(None, |_, _| Err("curl: (28) timeout".into()));
+    assert_eq!(s.call("memory_context", &json!({})).unwrap_err(), OFFLINE);
+    let (mut s, _, _dir) = session(None, |_, _| {
+        Ok((426, json!({"error": "protocol", "protocol": 3})))
+    });
+    assert!(
+        s.call("memory_context", &json!({}))
+            .unwrap_err()
+            .contains("actualiza")
+    );
+}
+
+#[test]
+fn the_project_is_answered_here() {
+    let (mut s, seen, _dir) = session(None, |_, _| panic!("no call"));
+    assert_eq!(
+        s.call("memory_current_project", &json!({})).unwrap(),
+        "demo"
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_machine_joined_to_the_hive_reads_it_from_cloud_json() {
+    let dir = tempfile::tempdir().unwrap();
+    clio_memory::cloud::save(dir.path(), &cfg()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("cloud.json")).unwrap();
+    assert!(text.contains("\"hive\": true"), "{text}");
+    let clio_memory::cloud::Answer::Yes(read) = clio_memory::cloud::load(dir.path()).unwrap()
+    else {
+        panic!("no config");
+    };
+    assert!(read.hive);
+    // Nothing goes up from the local file: the pass does not touch the network.
+    let pass = clio_memory::cloud::sync(dir.path(), &|_, _, _, _| panic!("no call"));
+    assert!(matches!(pass, clio_memory::cloud::Pass::Nothing));
+}
+
+/// Against a real hive: `wrangler dev` in `cloud/hive` with `--var CLIO_TOKEN:local-dev-token`,
+/// then `CLIO_HIVE_URL=http://127.0.0.1:8799 cargo test --test hive_client -- --ignored`.
+#[test]
+#[ignore = "needs a hive in wrangler dev"]
+fn against_a_hive_in_wrangler_dev() {
+    let url = std::env::var("CLIO_HIVE_URL").unwrap();
+    let remote = Remote::new(Config {
+        url,
+        token: "local-dev-token".into(),
+        ..cfg()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let model = EmbedModel::from_embedder(Arc::new(HashEmbedder::new(GRANITE_Q8_ID, 384)));
+    let mut s = Session::new(
+        dir.path().to_path_buf(),
+        Some("cliente".into()),
+        "mcp:prueba".into(),
+    )
+    .with_remote(remote)
+    .with_model(model);
+    let unique = format!("{:?}", std::time::SystemTime::now());
+    let text = format!("La colmena guarda el vector que calcula este equipo {unique}");
+    let saved = s
+        .call("memory_save", &json!({"text": text, "kind": "semantic"}))
+        .unwrap();
+    assert!(saved.starts_with("saved: it is memory now"), "{saved}");
+    let again = s
+        .call(
+            "memory_save",
+            &json!({"text": format!("{text} otra vez"), "kind": "semantic"}),
+        )
+        .unwrap();
+    assert!(
+        again.contains("muy parecida a m"),
+        "the twin needs the vectors: {again}"
+    );
+    let found = s.call("memory_search", &json!({"query": text})).unwrap();
+    assert!(found.contains(&unique), "{found}");
+    assert!(!found.contains("solo por texto"), "{found}");
+    assert!(!dir.path().join("memory.db").exists());
+}

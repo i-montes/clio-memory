@@ -222,6 +222,9 @@ pub struct Session {
     /// In the hive: the memory the last save made, whose twin is looked for once its vector
     /// arrives (`twin_note`).
     twin_due: Option<MemoryId>,
+    /// On a machine joined to the hive: every call but `memory_current_project` goes to it.
+    #[cfg(not(target_family = "wasm"))]
+    remote: Option<crate::cloud::remote::Remote>,
 }
 
 /// The memory one call works on: opened for it (the file), or the session's own (the hive).
@@ -244,6 +247,12 @@ impl std::ops::Deref for Opened<'_> {
 impl Session {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(data: PathBuf, project: Option<String>, actor: String) -> Self {
+        let remote = match crate::cloud::load(&data) {
+            Ok(crate::cloud::Answer::Yes(cfg)) if cfg.hive => {
+                Some(crate::cloud::remote::Remote::new(cfg))
+            }
+            _ => None,
+        };
         Self {
             data,
             project,
@@ -254,6 +263,7 @@ impl Session {
             backlog: None,
             engine: None,
             twin_due: None,
+            remote,
         }
     }
 
@@ -275,6 +285,8 @@ impl Session {
             backlog: None,
             engine: Some(memory),
             twin_due: None,
+            #[cfg(not(target_family = "wasm"))]
+            remote: None,
         }
     }
 
@@ -304,6 +316,14 @@ impl Session {
         self
     }
 
+    /// Over this hive instead of the one `cloud.json` names (tests).
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn with_remote(mut self, remote: crate::cloud::remote::Remote) -> Self {
+        self.remote = Some(remote);
+        self
+    }
+
     /// With another clock (tests).
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -316,7 +336,7 @@ impl Session {
         // A read is a use too: the sleep waits for it (at most one mark a minute).
         let now = self.clock.now();
         #[cfg(not(target_family = "wasm"))]
-        if self.engine.is_none() && now - self.marked >= 60 {
+        if self.engine.is_none() && self.remote.is_none() && now - self.marked >= 60 {
             crate::sleep::mark_used(&self.data, now);
             self.marked = now;
         }
@@ -328,6 +348,12 @@ impl Session {
         self.twin_due = None;
         let spec = args_of(name).ok_or_else(|| format!("{name}: unknown tool"))?;
         let args = check(name, spec, args)?;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(remote) = &self.remote
+            && name != "memory_current_project"
+        {
+            return self.over_the_hive(remote, name, &args);
+        }
         match name {
             "memory_search" | "memory_get" | "memory_timeline" | "memory_context" => {
                 self.read(name, &args)
@@ -377,6 +403,10 @@ impl Session {
     /// The end of the session: whatever is still waiting for a vector is computed, once more,
     /// before the model is let go. How many vectors were stored.
     pub fn finish(&self) -> Result<usize, String> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.remote.is_some() {
+            return Ok(0);
+        }
         if self.engine.is_some() {
             return Ok(0);
         }
@@ -440,11 +470,7 @@ impl Session {
         };
         let (rows, abstained, note) = match name {
             "memory_search" => {
-                let typed = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let query: String = clean_text(typed).chars().take(MAX_QUERY_CHARS).collect();
+                let query = query_of(args);
                 if query.is_empty() {
                     return Err("the query is empty".into());
                 }
@@ -647,9 +673,7 @@ impl Session {
     fn compute_vectors(&self, answer: String) -> String {
         // `get`, not `is_present`: a model that fails to load is no model, as the writer saw it.
         if !matches!(self.model.get(), Ok(Some(_))) {
-            return format!(
-                "{answer} · sin modelo de vectores: la búsqueda es solo por texto (`clio-memory setup model`)"
-            );
+            return format!("{answer}{NO_MODEL}");
         }
         let done = match &self.backlog {
             Some(rest) => {
@@ -666,6 +690,44 @@ impl Session {
             eprintln!("clio-memory: vectores pendientes: {why}");
         }
         answer
+    }
+
+    /// A call on a machine joined to the hive: the hive answers, and this machine computes the
+    /// vectors (the query's, and those of what the call wrote) when it has the hive's model.
+    #[cfg(not(target_family = "wasm"))]
+    fn over_the_hive(
+        &self,
+        remote: &crate::cloud::remote::Remote,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<String, String> {
+        let writes = matches!(
+            name,
+            "memory_save" | "memory_update" | "memory_session_summary" | "memory_consolidate"
+        );
+        // The text the hive searches with, as `Memory::search_all` cleans it, for its vector.
+        let query = (name == "memory_search")
+            .then(|| clean_text(&query_of(args)))
+            .filter(|q| q.chars().any(char::is_alphanumeric));
+        // Loaded only where a vector is needed: a search, and what a write leaves.
+        let model = if writes || query.is_some() {
+            self.model.get().ok().flatten()
+        } else {
+            None
+        };
+        let hive_model = model
+            .as_deref()
+            .filter(|e| e.model_id() == crate::GRANITE_Q8_ID);
+        let who = crate::cloud::remote::Caller {
+            project: self.project.as_deref(),
+            actor: &self.actor,
+        };
+        let answer = remote.call(&who, hive_model, name, args, query.as_deref())?;
+        Ok(match (writes, &model, hive_model) {
+            (true, None, _) => format!("{answer}{NO_MODEL}"),
+            (true, Some(_), None) => format!("{answer}{OTHER_MODEL}"),
+            _ => answer,
+        })
     }
 
     fn change(&mut self, name: &str, args: &Map<String, Value>) -> Result<String, String> {
@@ -720,6 +782,23 @@ fn check(name: &str, spec: Args, args: &Value) -> Result<Map<String, Value>, Str
         return Err(format!("{name}: `{k}` is required"));
     }
     Ok(map)
+}
+
+/// What a write adds when there is no vector model.
+#[cfg(not(target_family = "wasm"))]
+const NO_MODEL: &str =
+    " · sin modelo de vectores: la búsqueda es solo por texto (`clio-memory setup model`)";
+/// What a write over the hive adds when this machine's model is not the hive's.
+#[cfg(not(target_family = "wasm"))]
+const OTHER_MODEL: &str = " · este equipo no tiene el modelo de la colmena (Granite): lo que guarda se busca solo por texto (`clio-memory setup model`)";
+
+/// The search text: cleaned, at most `MAX_QUERY_CHARS`.
+fn query_of(args: &Map<String, Value>) -> String {
+    let typed = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    clean_text(typed).chars().take(MAX_QUERY_CHARS).collect()
 }
 
 fn positive(args: &Map<String, Value>, key: &str) -> Result<i64, String> {

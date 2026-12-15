@@ -316,6 +316,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
         token,
         device,
         account: w.account.clone(),
+        hive: false,
     };
     match ask_state(&curl, &cfg, 30) {
         Ok(state) => finish(screen, data, &curl, cfg, &state),
@@ -366,6 +367,7 @@ pub fn join(
         token,
         device,
         account: None,
+        hive: false,
     };
     let curl = curl_of(env);
     match ask_state(&curl, &cfg, 30) {
@@ -704,6 +706,7 @@ pub fn restore(
         token,
         device: String::new(),
         account: None,
+        hive: false,
     };
     let call = curl_call(curl_of(env), 60);
     let fetched = match r::fetch(&cfg, &*call) {

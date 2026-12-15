@@ -1253,6 +1253,7 @@ mod tests {
             token: "ab".repeat(32),
             device: "portatil".into(),
             account: None,
+            hive: false,
         };
         cloud::save(&env.data, &cfg).expect("cloud.json");
         let deploys = || {
@@ -1450,6 +1451,7 @@ mod tests {
                 token: dev.token.clone(),
                 device: writer.into(),
                 account: None,
+                hive: false,
             };
             cloud::save(dir, &cfg).expect("cloud.json");
             DeviceA {

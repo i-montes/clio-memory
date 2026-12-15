@@ -10,6 +10,8 @@ use crate::temis::{check_url_of, remove_file, write_private};
 
 pub const PROTOCOL: u32 = 1;
 pub const WORKER_VERSION: u32 = 1;
+/// What the hive speaks (delivery 2): one engine in the cloud answers every tool call.
+pub const HIVE_PROTOCOL: u32 = 2;
 
 #[derive(Clone, PartialEq)]
 pub struct Config {
@@ -20,6 +22,9 @@ pub struct Config {
     /// several): a deploy again runs there without asking. `None` with one account, or for a
     /// device that joined with the link code.
     pub account: Option<String>,
+    /// The cloud is the hive: every tool call goes to it (`cloud::Remote`), and nothing is
+    /// uploaded from the local file. Absent in a `cloud.json` of delivery 1.
+    pub hive: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -29,6 +34,7 @@ impl std::fmt::Debug for Config {
             .field("token", &"…")
             .field("device", &self.device)
             .field("account", &self.account)
+            .field("hive", &self.hive)
             .finish()
     }
 }
@@ -80,6 +86,7 @@ fn parse(text: &str) -> Result<Answer, String> {
             token: field("token").ok_or_else(|| fail(&"falta token"))?,
             device: field("device").ok_or_else(|| fail(&"falta device"))?,
             account: field("account"),
+            hive: v.get("hive").and_then(Value::as_bool).unwrap_or(false),
         })),
         _ => Err(fail(&"answer no es \"yes\" ni \"no\"")),
     }
@@ -100,6 +107,9 @@ pub fn save(data: &Path, cfg: &Config) -> Result<(), String> {
     // absent rather than null: a file without an account reads, and hashes, as before
     if let Some(account) = &cfg.account {
         value["account"] = json!(account);
+    }
+    if cfg.hive {
+        value["hive"] = json!(true);
     }
     write_private(data, &config_path(data), &value)?;
     if another {

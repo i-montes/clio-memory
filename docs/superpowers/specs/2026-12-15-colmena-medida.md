@@ -1,0 +1,75 @@
+# La colmena, entrega 1: el prototipo medido
+
+Fecha: 2026-12-15 · Plan: [2026-12-15-colmena-1-prototipo.md](../plans/2026-12-15-colmena-1-prototipo.md) · Diseño: [2026-12-14-colmena-design.md](2026-12-14-colmena-design.md)
+
+## Veredicto
+
+| Medida | Meta (plan gratis) | Resultado | ¿Cabe? |
+|---|---|---|---|
+| Tamaño comprimido | < 3 MB | **548 KB** (18 %) | Sí, de sobra |
+| `memory_save` | < 10 ms | 1–2 ms | Sí |
+| `memory_context` | < 10 ms | 2–3 ms | Sí |
+| `memory_search` | < 10 ms | **9–10 ms con 200 memorias, 11–12 ms con 400** | **Justo en el límite, o pasado** |
+| Filas leídas por día | < 5 M | unos 2,6 M en la mezcla de abajo (4,2 M si todo fueran búsquedas) | Sí |
+| Filas escritas por día | < 100 000 | unas 14 000 | Sí |
+| Peticiones por día | 100 000 (Worker y Durable Object) | 3000 de cada uno | Sí |
+| Duración del Durable Object | 13 000 GB-s por día | 10 800 como máximo, aunque esté activo las 24 horas (128 MB) | Sí |
+
+Todo cabe salvo la CPU de la búsqueda, que queda en el borde. Dos cosas no se pueden saber sin Cloudflare de verdad:
+
+1. **Si el límite de 10 ms aplica dentro de un Durable Object en el plan gratis.** La documentación no lo aclara: la página de límites de los Durable Objects da 30 s de CPU por petición, sin cifra aparte para el plan gratis, y la de Workers da 10 ms en el plan gratis. Este documento asume lo más estricto, 10 ms.
+2. **Cuánto más rápida es la CPU de Cloudflare que la de este servidor.** Las medidas se tomaron en un servidor con 4 núcleos ARM Neoverse-N1.
+
+## Cómo se midió
+
+- **El prototipo** está en `cloud/engine/`. El motor de clio-memory, compilado a `wasm32-unknown-unknown`, corre dentro de un Durable Object con SQLite (`Engine::over_sql` sobre `ctx.storage.sql`). Nunca se desplegó.
+- **El tamaño** sale de `wrangler deploy --dry-run` (wrangler 4.169.1): 1496 KB sin comprimir, 548 KB con gzip.
+- **La CPU** se midió con `wrangler dev`, que corre workerd, el motor de Cloudflare, en este servidor, con `node cloud/engine/bench/measure.mjs`:
+  1. siembra 200 memorias sintéticas y reemplaza 70;
+  2. hace 200 búsquedas y 200 contextos;
+  3. hace 200 guardados más, hasta llegar a 400 activas;
+  4. repite las búsquedas y los contextos.
+- **Las cifras de CPU** son el tiempo dentro del Durable Object (`performance.now()` alrededor de la llamada al motor, con resolución de 1 ms en local). Las medidas desde afuera suman 12–14 ms del proxy local de `wrangler dev` a cada llamada, así que no sirven para esto.
+- **La memoria real**, leída en solo lectura, solo aportó su tamaño: 189 activas, 70 reemplazadas, textos de unos 800 caracteres (p95: 1218) y vectores de 384 dimensiones. Nada de su contenido entró al repositorio.
+- **Las memorias sintéticas** usan 60 palabras comunes y 3000 raras (30 % de las palabras). Cada búsqueda lleva cuatro palabras de una memoria y el vector de esa memoria con ruido. Unas 170 de cada 200 búsquedas traen resultados por vector.
+- **La mezcla del día** son 10 agentes × 300 llamadas: la mitad búsquedas, 20 % contextos y 30 % guardados.
+
+| Llamada | p50 | p95 | Filas leídas | Filas escritas | Sentencias SQL |
+|---|---|---|---|---|---|
+| `memory_search`, 200 activas | 9 ms | 10 ms | 518 | 3 | 19 |
+| `memory_context`, 200 activas | 2 ms | 2 ms | 250 | 0 | 14 |
+| `memory_save`, de 200 a 400 | 1 ms | 2 ms | 23 | 10 | 16 |
+| `memory_search`, 400 activas | 11 ms | 12 ms | 1411 | 3 | 19 |
+| `memory_context`, 400 activas | 2 ms | 3 ms | 810 | 0 | 14 |
+
+## Dónde se va el tiempo de la búsqueda
+
+- **No es WASM.** La misma búsqueda en nativo, sobre SQLite en memoria (`tests/sqlhost.rs`, `native_search_time`), tarda 6,3 ms (p50) en este servidor. WASM y el puente a JavaScript la multiplican por 1,7, aproximadamente.
+- **Unos 2,6 ms de esos 6,3 son SQL**, y casi todos son la búsqueda por texto: un OR de las palabras de la consulta, ordenado por bm25 y con un pozo de 50 candidatos completos por lugar (proyecto, personal, lecciones).
+- **El resto es el motor:** por cada candidato vuelve a raizar el texto para medir cuántas palabras de la consulta cubre, junta los resultados por texto y por vector, y recorta al presupuesto. Memorizar las raíces durante una consulta solo ahorró 0,5 ms, así que se descartó.
+- **Las palabras comunes encarecen la búsqueda:** una consulta solo con palabras raras tarda 2–3 ms.
+- **Ya está corregido en el prototipo:**
+  - los usos y las señales de cada candidato se piden en una sentencia por lote, no en una por memoria (de 113 sentencias a 19);
+  - los vectores se leen una vez y quedan en la memoria del Durable Object, que vive entre peticiones;
+  - la copia se vacía en cada escritura de vectores (lo prueba `a_vector_stored_after_a_search_is_seen_by_the_next`).
+
+## Lo que encontró el prototipo y la entrega 2 debe resolver
+
+- **La búsqueda tiene que bajar de unos 6 ms en este servidor** para tener margen bajo 10 ms en el plan gratis. Se puede probar a pedirle a la búsqueda por texto solo ids y puntaje, y traer completos únicamente los que sobreviven; o achicar el pozo. Ambas cosas aceleran también el motor local.
+- **El motor necesita recibir el vector de una memoria dada.** El prototipo usa `embed_pending(1)` (la memoria recién guardada), porque `embed_pending` falla el lote entero si una memoria vieja no tiene vector.
+- **Los trabajos en cola no corren en la nube.** Cada búsqueda encola un `Touch` (3 filas escritas) que nadie aplica. Hay que correrlos al final de la petición o con una alarma del Durable Object.
+- **`SqlHostStore` cubre solo lo que tocan guardar, buscar y el contexto.** El resto contesta `Unsupported`. Falta decidir si se completa o si el almacén de archivo pasa a escribirse sobre `SqlHost`, para tener un solo SQL.
+- **Comprobado en workerd:**
+  - el FTS5 con `unicode61 remove_diacritics 2` funciona: «cancion» encuentra «canción»;
+  - `transactionSync` deshace lo escrito cuando el motor devuelve un error;
+  - los parámetros `:nombre` se ligan por posición.
+- **workers-rs no expone `transactionSync`**, por eso el prototipo usa `wasm-bindgen` directo con un JS de 15 líneas (`cloud/engine/js/host.js`), en vez de `worker` y `worker-build`. Así hay menos dependencias y el rollback queda garantizado.
+
+## Lo que hay que decidir
+
+La búsqueda pasa los 10 ms por poco en este servidor. Hay dos caminos, que no se excluyen:
+
+1. **Medir en Cloudflare de verdad** desplegando este prototipo una vez en la cuenta de Iván. Esto lo hace la persona, con su sesión de Wrangler: `cd cloud/engine && npx wrangler@4.169.1 deploy`, luego `node bench/measure.mjs https://…`, mirar «CPU time» en el panel de Cloudflare y borrar el Worker. El prototipo no tiene token, así que debe borrarse al terminar.
+2. **Empezar la entrega 2 por la búsqueda:** bajarla a menos de 6 ms en este servidor antes de construir el resto de la colmena.
+
+Recomendación: la 2 primero. El arreglo sirve igual con o sin colmena, y el despliegue de prueba se puede hacer después, con un número más holgado.

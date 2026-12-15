@@ -12,6 +12,15 @@
 
 **Orden acordado (2026-12-15):** colmena entrega 1 → entrega 2 → compatibilidad con Windows → entregas 3 a 6. Windows va después de la 2 para no adaptar dos veces la parte local.
 
+## Cómo salió (2026-12-15)
+
+Resultado en [`2026-12-15-colmena-medida.md`](../specs/2026-12-15-colmena-medida.md). En qué se apartó la ejecución de este plan:
+
+- **Task 4:** sin `worker` ni `worker-build`, porque workers-rs no expone `transactionSync`. Se usan `wasm-bindgen` y `js-sys` directo, con `cloud/engine/js/host.js` y `cloud/engine/js/worker.js`, y se compila con `cloud/engine/build.sh`.
+- **Task 5:** un solo script, `bench/measure.mjs`, siembra y mide.
+- **El SQL compartido** (columnas, visibilidad, esquema) pasó a `src/sql.rs`, para que los dos almacenes no puedan divergir.
+- **La prueba de enteros fuera de ±2⁵³** quedó en el crate del Durable Object, que es donde se hace esa conversión.
+
 ## Global Constraints
 
 - **Ninguna dependencia nueva en el crate `clio-memory`.** `worker`, `wasm-bindgen` y compañía viven solo en `cloud/engine/`, con su propio `Cargo.lock`. `cargo deny` y `cargo audit` del crate principal no cambian.

@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -12,13 +13,12 @@ use crate::model::{
     Stats, Tombstone,
 };
 use crate::sql::{
-    Candidate, DDL, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, dec, enc, nearest_sql, prefixed,
-    visibility,
+    Candidate, DDL, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, dec, enc, prefixed, visibility,
 };
 use crate::stem::{fts_query, stem_text};
 use crate::store::{NewDecision, NewJob, Store};
 use crate::transfer::ExportRecord;
-use crate::vector::{VectorIndex, dot, to_blob};
+use crate::vector::{VectorIndex, dot_f32, to_blob};
 
 /// A value going into or coming out of SQL.
 #[derive(Debug, Clone, PartialEq)]
@@ -199,13 +199,26 @@ fn todo(method: &'static str) -> Error {
 
 pub struct SqlHostStore {
     host: Box<dyn SqlHost>,
+    /// The vectors of one model, decoded: a Durable Object lives on between requests, so a search
+    /// reads them once, not on every call. Only this store writes `vectors` (the host is the only
+    /// writer), and every write of it empties the copy. Visibility is never cached.
+    vectors: Mutex<Option<VecCopy>>,
+}
+
+struct VecCopy {
+    model: String,
+    dim: usize,
+    by_id: HashMap<i64, Vec<f32>>,
 }
 
 impl SqlHostStore {
     /// Creates the schema when the database has none.
     // shortcut: no schema version (a Durable Object has no PRAGMA user_version); delivery 2 stores one.
     pub fn new(host: Box<dyn SqlHost>) -> Result<Self> {
-        let store = Self { host };
+        let store = Self {
+            host,
+            vectors: Mutex::new(None),
+        };
         let found = store.scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
             &[],
@@ -388,6 +401,10 @@ impl SqlHostStore {
         Ok(id)
     }
 
+    fn forget_vectors(&self) {
+        *self.vectors.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     fn spend_wrong_in(&self, memory: MemoryId) -> Result<()> {
         self.host.execute(
             "UPDATE feedback SET spent = 1 WHERE memory = ?1 AND signal = 'Wrong' AND spent = 0",
@@ -395,6 +412,11 @@ impl SqlHostStore {
         )?;
         Ok(())
     }
+}
+
+/// Ids as a JSON array, for `json_each`.
+fn id_list(ids: &[MemoryId]) -> String {
+    serde_json::to_string(&ids.iter().map(|m| m.0).collect::<Vec<_>>()).unwrap_or_default()
 }
 
 /// Opts bound in the order their names first appear in `visibility`.
@@ -407,7 +429,6 @@ fn visibility_params(opts: &SearchOpts) -> [SqlValue; 3] {
 }
 
 impl VectorIndex for SqlHostStore {
-    // shortcut: reads every vector on each search (one row each); keep a copy in the Durable Object if the measure asks for it.
     fn nearest(
         &self,
         scope: ScopeId,
@@ -419,16 +440,52 @@ impl VectorIndex for SqlHostStore {
         if k == 0 {
             return Ok(Vec::new());
         }
-        let mut params: Vec<SqlValue> = vec![model.into(), query.len().into(), scope.0.into()];
-        params.extend(visibility_params(opts));
-        let mut best: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
-        for r in self.rows(&nearest_sql(opts), &params)? {
-            let c = Cols(&r);
-            let blob = c.blob(1)?;
-            if blob.len() != query.len() * 4 {
-                continue;
+        let dim = query.len();
+        let mut copy = self.vectors.lock().unwrap_or_else(PoisonError::into_inner);
+        if !copy
+            .as_ref()
+            .is_some_and(|c| c.model == model && c.dim == dim)
+        {
+            let mut by_id = HashMap::new();
+            for r in self.rows(
+                "SELECT memory, vec FROM vectors WHERE model = ?1 AND dim = ?2",
+                p![model, dim],
+            )? {
+                let c = Cols(&r);
+                let blob = c.blob(1)?;
+                if blob.len() == dim * 4 {
+                    let v = blob
+                        .chunks_exact(4)
+                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                        .collect();
+                    by_id.insert(c.i64(0)?, v);
+                }
             }
-            let candidate = Candidate::new(MemoryId(c.i64(0)?), dot(blob, query));
+            *copy = Some(VecCopy {
+                model: model.to_owned(),
+                dim,
+                by_id,
+            });
+        }
+        let Some(copy) = copy.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut params: Vec<SqlValue> = vec![scope.0.into()];
+        params.extend(visibility_params(opts));
+        let visible = self.rows(
+            &format!(
+                "SELECT m.id FROM memories m WHERE m.scope = :scope AND {}",
+                visibility(opts)
+            ),
+            &params,
+        )?;
+        let mut best: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
+        for r in visible {
+            let id = Cols(&r).i64(0)?;
+            let Some(v) = copy.by_id.get(&id) else {
+                continue;
+            };
+            let candidate = Candidate::new(MemoryId(id), dot_f32(v, query));
             if best.len() < k {
                 best.push(Reverse(candidate));
             } else if best.peek().is_some_and(|worst| candidate > worst.0) {
@@ -848,19 +905,19 @@ impl Store for SqlHostStore {
             .unwrap_or((0, 0)))
     }
 
+    // One statement for the whole batch: each statement crosses into the host, and a recall
+    // asks this for every candidate.
     fn feedback_counts_many(&self, ids: &[MemoryId]) -> Result<HashMap<MemoryId, (u32, u32)>> {
         let mut out = HashMap::new();
-        for id in ids {
-            let r = self
-                .first(
-                    "SELECT COALESCE(SUM(signal = 'Useful'), 0), COALESCE(SUM(signal = 'Wrong' AND spent = 0), 0)
-                     FROM feedback WHERE memory = ?1",
-                    p![id.0],
-                )?
-                .unwrap_or_default();
-            let (useful, wrong) = (Cols(&r).u32(0)?, Cols(&r).u32(1)?);
+        for r in self.rows(
+            "SELECT memory, SUM(signal = 'Useful'), SUM(signal = 'Wrong' AND spent = 0)
+             FROM feedback WHERE memory IN (SELECT value FROM json_each(?1)) GROUP BY memory",
+            p![id_list(ids)],
+        )? {
+            let c = Cols(&r);
+            let (useful, wrong) = (c.u32(1)?, c.u32(2)?);
             if useful + wrong > 0 {
-                out.insert(*id, (useful, wrong));
+                out.insert(MemoryId(c.i64(0)?), (useful, wrong));
             }
         }
         Ok(out)
@@ -925,13 +982,13 @@ impl Store for SqlHostStore {
     }
 
     fn usage_counts(&self, ids: &[MemoryId]) -> Result<HashMap<MemoryId, u32>> {
-        let mut out = HashMap::new();
-        for id in ids {
-            if let Some(r) = self.first("SELECT uses FROM usage WHERE memory = ?1", p![id.0])? {
-                out.insert(*id, Cols(&r).u32(0)?);
-            }
-        }
-        Ok(out)
+        self.rows(
+            "SELECT memory, uses FROM usage WHERE memory IN (SELECT value FROM json_each(?1))",
+            p![id_list(ids)],
+        )?
+        .iter()
+        .map(|r| Ok((MemoryId(Cols(r).i64(0)?), Cols(r).u32(1)?)))
+        .collect()
     }
 
     fn decisions(&self, _scope: ScopeId, _from: i64, _to: i64) -> Result<Vec<DecisionRecord>> {
@@ -1052,6 +1109,7 @@ impl Store for SqlHostStore {
     }
 
     fn put_vectors(&self, model: &str, dim: usize, vectors: &[(MemoryId, Vec<f32>)]) -> Result<()> {
+        self.forget_vectors();
         self.tx(|| {
             for (id, v) in vectors {
                 let changed = self.host.execute(
@@ -1068,6 +1126,7 @@ impl Store for SqlHostStore {
     }
 
     fn mark_unembeddable(&self, model: &str, memories: &[MemoryId]) -> Result<()> {
+        self.forget_vectors();
         self.tx(|| {
             for id in memories {
                 self.host.execute(

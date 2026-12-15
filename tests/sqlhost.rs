@@ -257,3 +257,98 @@ fn the_engine_over_sql_answers_like_over_the_file() {
         ids(sql.engine.review_due(sql.scope).unwrap())
     );
 }
+
+#[test]
+fn a_vector_stored_after_a_search_is_seen_by_the_next() {
+    let o = over(MemHost::new(), Some(embedder()));
+    o.engine.propose(prop(o.scope, o.person, TEXTS[0])).unwrap();
+    o.engine.embed_pending(10).unwrap();
+    let vector_hits = |q: &str| {
+        o.engine
+            .recall(o.scope, q, &RecallOpts::default())
+            .unwrap()
+            .hits
+            .into_iter()
+            .filter(|h| h.vector.is_some())
+            .map(|h| h.memory.id)
+            .collect::<Vec<_>>()
+    };
+    let _ = vector_hits(TEXTS[4]); // loads the copy of the vectors
+    let later = o.engine.propose(prop(o.scope, o.person, TEXTS[4])).unwrap();
+    o.engine.embed_pending(10).unwrap();
+    assert!(vector_hits(TEXTS[4]).contains(&later.memory));
+}
+
+/// The measured search of the hive prototype, natively (cloud/engine/bench/measure.mjs does it in
+/// a Durable Object): how much of its time is the engine and how much is WASM and the host.
+#[test]
+#[ignore = "a measurement: cargo test --release --test sqlhost native_search_time -- --ignored --nocapture"]
+fn native_search_time() {
+    let words: Vec<String> = (0..60)
+        .map(|i| format!("comun{i}"))
+        .chain((0..3000).map(|i| format!("raro{i}x")))
+        .collect();
+    let mut seed = 42u64;
+    let mut rand = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 33) as usize % n
+    };
+    let mut text = |len: usize| {
+        let mut s = String::new();
+        while s.len() < len {
+            let w = if rand(10) < 3 {
+                60 + rand(3000)
+            } else {
+                rand(60)
+            };
+            s.push_str(&words[w]);
+            s.push(' ');
+        }
+        s
+    };
+    let embedder: Arc<dyn Embedder> = Arc::new(HashEmbedder::new("m", 384));
+    for (name, engine) in [
+        ("file", fixture_with(embedder.clone()).engine),
+        (
+            "sqlhost",
+            over(MemHost::new(), Some(embedder.clone())).engine,
+        ),
+    ] {
+        let scopes: Vec<ScopeId> = (0..3)
+            .map(|i| engine.create_scope(&format!("s{i}"), "es").unwrap())
+            .collect();
+        let agent = engine
+            .register_actor(
+                "a",
+                ActorKind::Agent,
+                Quota {
+                    max: u32::MAX,
+                    window_secs: 3600,
+                },
+            )
+            .unwrap();
+        let mut queries = Vec::new();
+        for _ in 0..400 {
+            let t = text(800);
+            queries.push(t.split(' ').skip(10).take(4).collect::<Vec<_>>().join(" "));
+            engine.propose(prop(scopes[0], agent, &t)).unwrap();
+        }
+        engine.embed_pending(1000).unwrap();
+        let mut ms: Vec<f64> = queries
+            .iter()
+            .take(200)
+            .map(|q| {
+                let t = std::time::Instant::now();
+                engine
+                    .recall_many(&scopes, q, &RecallOpts::default())
+                    .unwrap();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        println!(
+            "{name}: search p50 {:.2} ms, p95 {:.2} ms",
+            ms[100], ms[190]
+        );
+    }
+}

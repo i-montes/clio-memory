@@ -47,11 +47,14 @@ jobs:
       # TEMPORARY (Windows bring-up): does the daemon start, and what does its log say?
       - name: the daemon on Windows
         if: always() && matrix.os == 'windows-latest'
+        timeout-minutes: 3
         run: |
           d="$USERPROFILE/clio-diag"; mkdir -p "$d"
           export CLIO_MEMORY_DATA="$(cygpath -w "$d")"
           exe=target/debug/clio-memory.exe
-          "$exe" m save "diagnóstico del demonio en windows" || echo "save exit $?"
+          # $(…) waits for the pipe to close: it hangs if the daemon inherited it
+          out=$("$exe" m save "diagnóstico del demonio en windows") || echo "save exit $?"
+          echo "$out"
           sleep 3; ls -la "$d"
           echo "--- daemon.log"; cat "$d/daemon.log" || true
           echo "--- daemon.port"; cat "$d/daemon.port" || true

@@ -93,8 +93,8 @@ pub fn request(data: &Path, launch: Option<&Launch>, body: &Value) -> Result<Val
     start_and_ask(launch, data, &sock, &line, false)
 }
 
-/// Starts the daemon and asks until it answers, for up to 3 seconds. It is started again every
-/// 250 ms: a daemon that is leaving may still hold the lock, and one launched then steps aside.
+/// Starts the daemon and asks until it answers, for up to 3 seconds (6 on Windows, where it starts
+/// through PowerShell). It is started again every 250 ms (2 s on Windows): a daemon that is leaving may still hold the lock, and one launched then steps aside.
 /// A request that reached a daemon and got no answer (`dropped`: it already happened once) is
 /// sent again only once: that daemon may have done part of it.
 fn start_and_ask(
@@ -110,13 +110,13 @@ fn start_and_ask(
     loop {
         if Instant::now() >= next {
             spawn(launch, data)?;
-            next += Duration::from_millis(250);
+            next += Duration::from_millis(if cfg!(windows) { 2000 } else { 250 });
         }
         match ask(sock, line) {
             Err(e)
                 if nobody(&e)
                     && (not_there(&e) || !dropped)
-                    && start.elapsed() < Duration::from_secs(3) =>
+                    && start.elapsed() < Duration::from_secs(if cfg!(windows) { 6 } else { 3 }) =>
             {
                 dropped |= !not_there(&e);
                 std::thread::sleep(Duration::from_millis(25));
@@ -271,39 +271,48 @@ fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
         .ok_or_else(|| "no se pudo lanzar el demonio".to_owned())
 }
 
-/// Starts the daemon detached, with no console and in its own process group (what `sh`'s `&` and
-/// the process group do on Unix). Windows leaves no zombie behind.
+/// Starts the daemon detached through PowerShell's `Start-Process`, which goes through the shell
+/// and so hands the daemon none of this process's handles. A plain spawn would give it every
+/// inheritable handle there is, among them the pipes this process was started with: whoever reads
+/// them (an agent's shell, an MCP client) would then wait for the daemon to leave, not for us.
+/// Not waited for: PowerShell takes a second or more to start.
+// shortcut: the daemon's errors go nowhere on Windows (no daemon.log); give it a hidden
+// subcommand that opens its own log if they are needed.
 #[cfg(windows)]
 fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = daemon_exe(launch)?;
-    let log = data.join("daemon.log");
-    let log = crate::platform::private_open_options()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .map_err(|e| format!("no se pudo lanzar el demonio: {}: {e}", log.display()))?;
-    std::process::Command::new(exe)
-        .arg("--db")
-        .arg(data.join(crate::agent::memory::DB_FILE))
-        .arg("daemon")
+    let db = data.join(crate::agent::memory::DB_FILE);
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(start_process(&exe, &db, &std::env::temp_dir()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(log)
+        .stderr(Stdio::null())
         .envs(launch.env.iter().map(|(k, v)| (k, v)))
         // Without it the daemon runs itself again as a child (no `exec` on Windows): one process.
         .env(crate::privacy::ORT_TELEMETRY_VAR, "1")
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
-        // It outlives its client, and a working folder cannot be deleted on Windows: the data
-        // folder must stay deletable (`uninstall --data`, a test's), so the system's temp folder.
-        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(drop)
         .map_err(|e| format!("no se pudo lanzar el demonio: {e}"))
+}
+
+/// The PowerShell line that starts `exe --db db daemon`, hidden, working in `cwd` (it outlives its
+/// client, and Windows cannot delete a folder a process works in: never the data folder).
+/// `-ArgumentList` goes as one string with the paths in double quotes: PowerShell 5.1 joins a list
+/// without quoting.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn start_process(exe: &Path, db: &Path, cwd: &Path) -> String {
+    let ps = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    format!(
+        "Start-Process -WindowStyle Hidden -FilePath {} -WorkingDirectory {} -ArgumentList {}",
+        ps(&exe.to_string_lossy()),
+        ps(&cwd.to_string_lossy()),
+        ps(&format!("--db \"{}\" daemon", db.display()))
+    )
 }
 
 /// Vectors from the daemon of a data folder, for a host program that would rather not load its
@@ -404,5 +413,23 @@ impl crate::Embedder for RemoteEmbedder {
             }
             done => done.map_err(|why| crate::Error::Embedding(format!("demonio: {why}"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_process_line_quotes_paths_for_powershell() {
+        let line = start_process(
+            Path::new(r"C:\Users\Ana María\bin\clio-memory.exe"),
+            Path::new(r"C:\Users\O'Neil\data\memory.db"),
+            Path::new(r"C:\Temp"),
+        );
+        assert_eq!(
+            line,
+            r#"Start-Process -WindowStyle Hidden -FilePath 'C:\Users\Ana María\bin\clio-memory.exe' -WorkingDirectory 'C:\Temp' -ArgumentList '--db "C:\Users\O''Neil\data\memory.db" daemon'"#
+        );
     }
 }

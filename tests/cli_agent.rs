@@ -205,7 +205,16 @@ fn it_goes_through_the_daemon_when_there_is_one() {
     let t = Dirs::with_daemon();
     let out = t.m(&["save", "Qué:", "el", "demonio", "guarda", "esto"]);
     assert!(out.stdout.starts_with("saved"), "{out:?}");
-    assert!(t.data.join("daemon.sock").exists(), "{out:?}");
+    assert!(
+        t.data
+            .join(if cfg!(windows) {
+                "daemon.port"
+            } else {
+                "daemon.sock"
+            })
+            .exists(),
+        "{out:?}"
+    );
     assert!(!out.stderr.contains("sin demonio"), "{out:?}");
     let got = t.m(&["search", "demonio"]);
     assert_eq!(got.code, 0, "{got:?}");

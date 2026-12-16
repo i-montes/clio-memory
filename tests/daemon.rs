@@ -4,6 +4,13 @@
 
 mod common;
 
+/// Where the daemon is found: its socket, or on Windows the file with its port and key.
+const SOCK: &str = if cfg!(windows) {
+    "daemon.port"
+} else {
+    "daemon.sock"
+};
+
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -100,7 +107,7 @@ fn a_client_starts_the_daemon_and_the_next_one_finds_it() {
     assert!(first["pid"].as_u64().is_some(), "{first}");
     assert_eq!(first["pid"], second["pid"]);
     assert_eq!(first["resident"], true, "it keeps its model: {first}");
-    assert!(f.data.join("daemon.sock").exists());
+    assert!(f.data.join(SOCK).exists());
 }
 
 #[test]

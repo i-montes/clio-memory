@@ -411,23 +411,35 @@ mod tests {
     #[test]
     fn after_falling_back_it_tries_the_daemon_again_and_lets_its_session_go() {
         use std::io::BufReader;
-        use std::os::unix::net::UnixListener;
+        // On Unix, a short path: a socket's has a limit.
+        let tmp = if cfg!(unix) {
+            "/tmp".into()
+        } else {
+            std::env::temp_dir()
+        };
         let dir = tempfile::Builder::new()
             .prefix("cm")
-            .tempdir_in("/tmp")
+            .tempdir_in(tmp)
             .unwrap();
         let data = dir.path().to_path_buf();
         let home = data.join("home");
         std::fs::create_dir(&home).unwrap();
-        let listener = UnixListener::bind(data.join("daemon.sock")).unwrap();
+        let sock = crate::daemon::socket_path(&data, None).unwrap();
+        let (listener, key) = crate::daemon::listen(&sock).unwrap();
         // A refusal (the call falls back), then an answer: the retry's.
         let daemon = std::thread::spawn(move || {
             let refused = json!({"ok": false, "error": "protocol", "text": "otro protocolo"});
             let answered = json!({"ok": true, "text": "del demonio"});
             for answer in [refused.clone(), answered.clone(), refused, answered] {
                 let (conn, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&conn);
                 let mut line = String::new();
-                BufReader::new(&conn).read_line(&mut line).unwrap();
+                if let Some(key) = &key {
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim_end(), key);
+                    line.clear();
+                }
+                reader.read_line(&mut line).unwrap();
                 // Never a shared session: the daemon refuses a call without both.
                 let req: Value = serde_json::from_str(&line).unwrap();
                 for field in ["client", "session"] {

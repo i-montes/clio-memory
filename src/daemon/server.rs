@@ -1,14 +1,13 @@
 //! The daemon's process: the lock that makes it one per data folder, the socket, and leaving.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::{After, Daemon, proto, socket_path};
+use super::client::connect;
+use super::{After, Conn, Daemon, proto, socket_path};
 use crate::SystemClock;
 use crate::agent::memory::{EmbedModel, embed_pending};
 
@@ -37,7 +36,7 @@ pub fn serve(data: &Path, home: &Path, idle: Duration) -> Result<(), String> {
     };
     tidy_log(&data.join("daemon.log"));
     let sock = socket_path(data, std::env::var_os("CLIO_MEMORY_SOCK").as_deref())?;
-    let listener = bind_private(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
+    let (listener, key) = listen(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
     let model = daemon_model(home);
     let daemon = Daemon::new(
         data.to_path_buf(),
@@ -68,7 +67,7 @@ pub fn serve(data: &Path, home: &Path, idle: Duration) -> Result<(), String> {
                 // socket file is gone), the requests in progress finish and the process ends
                 // here: the lock goes with it, and the next daemon computes what is pending.
                 if leaving.load(Ordering::SeqCst)
-                    && UnixStream::connect(&sock).is_err()
+                    && connect(&sock).is_err()
                     && !done.load(Ordering::SeqCst)
                 {
                     // Again after the vectors: a request taken meanwhile is not cut.
@@ -96,8 +95,8 @@ pub fn serve(data: &Path, home: &Path, idle: Duration) -> Result<(), String> {
                     in_flight.fetch_add(1, Ordering::SeqCst);
                     s.spawn(|| {
                         let _counted = Counted(&in_flight);
-                        if answer(&daemon, conn, &leaving) == After::Exit {
-                            drop(UnixStream::connect(&sock));
+                        if answer(&daemon, conn, &leaving, key.as_deref()) == After::Exit {
+                            drop(connect(&sock));
                         }
                     });
                 }
@@ -123,12 +122,49 @@ pub fn serve(data: &Path, home: &Path, idle: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// Listens at `sock`, and the key each client must send first: none on Unix, where the socket's
+/// 0600 lets nobody else connect.
+#[cfg(unix)]
+pub(crate) fn listen(
+    sock: &Path,
+) -> std::io::Result<(std::os::unix::net::UnixListener, Option<String>)> {
+    Ok((bind_private(sock)?, None))
+}
+
+/// Listens on a port of 127.0.0.1 the system picks, and writes it with a new key to `sock`
+/// (`daemon.port`): written privately under a temporary name and moved into place (over a
+/// leftover file). Any local user can connect; only one who read that file gets an answer.
+#[cfg(windows)]
+pub(crate) fn listen(sock: &Path) -> std::io::Result<(std::net::TcpListener, Option<String>)> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let key = crate::cloud::new_token().map_err(std::io::Error::other)?;
+    let port = listener.local_addr()?.port();
+    let mut tmp = sock.as_os_str().to_owned();
+    tmp.push(format!(".{}", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp);
+    // Ours, left by a crash of a process with this pid.
+    let _ = std::fs::remove_file(&tmp);
+    let written = (|| {
+        let mut file = crate::platform::create_private_file(&tmp).map_err(std::io::Error::other)?;
+        writeln!(file, "{}", serde_json::json!({"port": port, "key": key}))?;
+        drop(file);
+        std::fs::rename(&tmp, sock)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map(|()| (listener, Some(key)))
+}
+
 /// Listens on `sock`, never open to others: bound in a fresh private folder beside it, made 0600
 /// and moved into place (over a leftover file).
 /// shortcut: the temporary path is up to 10 bytes longer than `sock` for a short file name; a
 /// path near the limit with one may not bind, then name the socket longer.
-fn bind_private(sock: &Path) -> std::io::Result<UnixListener> {
+#[cfg(unix)]
+fn bind_private(sock: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
     use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     let dir = sock
         .parent()
         .unwrap_or(Path::new("/"))
@@ -157,13 +193,29 @@ impl Drop for Counted<'_> {
     }
 }
 
-/// Reads one request line from `conn`, answers it and closes. On `After::Exit` it marks
-/// `leaving` before answering, so the client's next request already finds the daemon gone.
-fn answer(daemon: &Daemon, conn: UnixStream, leaving: &AtomicBool) -> After {
+/// Reads one request line from `conn`, answers it and closes. With a `key`, the line before it
+/// must be that key, or it closes without a word. On `After::Exit` it marks `leaving` before
+/// answering, so the client's next request already finds the daemon gone.
+fn answer(daemon: &Daemon, conn: Conn, leaving: &AtomicBool, key: Option<&str>) -> After {
     let _ = conn.set_read_timeout(Some(IO_TIMEOUT));
     let _ = conn.set_write_timeout(Some(IO_TIMEOUT));
+    let mut reader = BufReader::new(&conn);
+    if let Some(key) = key {
+        let mut theirs = Vec::new();
+        let read = Read::by_ref(&mut reader)
+            .take(key.len() as u64 + 1)
+            .read_until(b'\n', &mut theirs);
+        if read.is_err()
+            || !same_key(
+                theirs.strip_suffix(b"\n").unwrap_or(&theirs),
+                key.as_bytes(),
+            )
+        {
+            return After::Continue;
+        }
+    }
     let mut line = Vec::new();
-    let mut reader = BufReader::new(&conn).take(proto::MAX_LINE as u64 + 1);
+    let mut reader = reader.take(proto::MAX_LINE as u64 + 1);
     if reader.read_until(b'\n', &mut line).is_err() || line.is_empty() {
         return After::Continue;
     }
@@ -183,6 +235,11 @@ fn answer(daemon: &Daemon, conn: UnixStream, leaving: &AtomicBool) -> After {
     after
 }
 
+/// Whether `a` is `b`, in a time that does not say how much of it matched.
+fn same_key(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
 /// The daemon keeps its model for its whole life: its exit, not an idle release, gives the memory
 /// back (a reload peaks near 1 GB).
 fn daemon_model(home: &Path) -> Arc<EmbedModel> {
@@ -195,7 +252,11 @@ fn tidy_log(log: &Path) {
     let Ok(file) = std::fs::OpenOptions::new().write(true).open(log) else {
         return;
     };
-    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     if file.metadata().is_ok_and(|m| m.len() > MAX_LOG) {
         let _ = file.set_len(0);
     }
@@ -208,5 +269,74 @@ mod tests {
     #[test]
     fn the_daemon_never_releases_its_model() {
         assert!(daemon_model(Path::new("/nonexistent")).is_resident());
+    }
+
+    /// Both ends of one connection, as `connect` and `listen` give them.
+    #[cfg(unix)]
+    fn pair() -> (Conn, Conn) {
+        Conn::pair().unwrap()
+    }
+
+    #[cfg(windows)]
+    fn pair() -> (Conn, Conn) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Conn::connect(l.local_addr().unwrap()).unwrap();
+        (client, l.accept().unwrap().0)
+    }
+
+    #[test]
+    fn only_a_client_with_the_key_gets_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let daemon = Daemon::new(
+            data.clone(),
+            data.clone(),
+            Arc::new(SystemClock),
+            EmbedModel::none(),
+        );
+        let key = "k".repeat(64);
+        let status = serde_json::json!({
+            "v": proto::PROTOCOL, "bin": super::super::VERSION,
+            "data": data.to_string_lossy(), "op": "status",
+        });
+        let ask = |first: Option<&str>| {
+            let (mut client, conn) = pair();
+            if let Some(first) = first {
+                writeln!(client, "{first}").unwrap();
+            }
+            writeln!(client, "{status}").unwrap();
+            answer(&daemon, conn, &AtomicBool::new(false), Some(&key));
+            let mut got = String::new();
+            // A daemon that closes with the request unread may reset the connection.
+            let _ = client.read_to_string(&mut got);
+            got
+        };
+        assert_eq!(ask(None), "", "no key");
+        assert_eq!(ask(Some(&"x".repeat(64))), "", "another key");
+        assert_eq!(ask(Some(&key[1..])), "", "part of the key");
+        assert_eq!(ask(Some(&format!("{key}x"))), "", "the key and more");
+        let got: serde_json::Value = serde_json::from_str(&ask(Some(&key))).unwrap();
+        assert_eq!(got["ok"], true, "{got}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn daemon_port_leads_a_client_to_the_daemon_with_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("daemon.port");
+        let (listener, key) = listen(&sock).unwrap();
+        let key = key.unwrap();
+        assert_eq!(key.len(), 64);
+        let client = connect(&sock).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&conn).read_line(&mut line).unwrap();
+        assert_eq!(line, format!("{key}\n"));
+        drop(client);
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(
+            connect(&sock).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 }

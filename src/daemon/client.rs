@@ -2,13 +2,12 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{VERSION, proto};
+use super::{Conn, VERSION, proto};
 
 /// Room for the path of a Unix socket, with margin under the system's (104 bytes on macOS).
 const MAX_SOCKET_PATH: usize = 100;
@@ -32,15 +31,18 @@ pub struct Launch {
 }
 
 /// Where the daemon of `data` listens: `CLIO_MEMORY_SOCK` (given as `sock_env`) or
-/// `<data>/daemon.sock`.
+/// `<data>/daemon.sock`. On Windows it is the file that says where (`<data>/daemon.port`: the
+/// port and the key).
 pub fn socket_path(data: &Path, sock_env: Option<&OsStr>) -> Result<PathBuf, String> {
     let path = match sock_env.filter(|s| !s.is_empty()) {
         Some(s) if Path::new(s).is_absolute() => PathBuf::from(s),
         Some(_) => return Err("CLIO_MEMORY_SOCK debe ser una ruta absoluta".into()),
+        None if cfg!(windows) => data.join("daemon.port"),
         None => data.join("daemon.sock"),
     };
     let len = path.as_os_str().len();
-    if len > MAX_SOCKET_PATH {
+    // Only a Unix socket's path has a limit.
+    if cfg!(unix) && len > MAX_SOCKET_PATH {
         return Err(format!(
             "la ruta del socket es demasiado larga ({len} bytes): pon CLIO_MEMORY_SOCK"
         ));
@@ -158,16 +160,44 @@ fn no_daemon(sock: &Path, e: &std::io::Error) -> String {
     }
 }
 
-/// One request line out, one answer line back.
-fn ask(sock: &Path, line: &str) -> std::io::Result<Value> {
-    let mut stream = UnixStream::connect(sock).map_err(|e| {
+/// A connection to the daemon listening at `sock`.
+#[cfg(unix)]
+pub(super) fn connect(sock: &Path) -> std::io::Result<Conn> {
+    Conn::connect(sock).map_err(|e| {
         // A leftover file that is not a socket: Linux says ECONNREFUSED, macOS ENOTSOCK.
         use std::os::unix::fs::FileTypeExt;
         match std::fs::symlink_metadata(sock) {
             Ok(m) if !m.file_type().is_socket() => ErrorKind::ConnectionRefused.into(),
             _ => e,
         }
-    })?;
+    })
+}
+
+/// A connection to the daemon whose port and key are in `sock` (`daemon.port`), the key already
+/// sent: no file is no daemon (`NotFound`), and one that does not lead to it is refused.
+/// shortcut: after a crash, a stale `daemon.port` whose port another local process took gets the
+/// key (useless: each daemon makes its own) and one request; have the daemon prove it knows the
+/// key first if requests ever carry what another user must not read.
+#[cfg(windows)]
+pub(super) fn connect(sock: &Path) -> std::io::Result<Conn> {
+    let refused = || std::io::Error::from(ErrorKind::ConnectionRefused);
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(sock)?).map_err(|_| refused())?;
+    let port = file["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+    let (Some(port), Some(key)) = (port, file["key"].as_str()) else {
+        return Err(refused());
+    };
+    let mut stream = Conn::connect((std::net::Ipv4Addr::LOCALHOST, port))?;
+    // Nothing of the request was sent yet: a daemon that closed is one that is not there.
+    stream
+        .write_all(format!("{key}\n").as_bytes())
+        .map_err(|_| refused())?;
+    Ok(stream)
+}
+
+/// One request line out, one answer line back.
+fn ask(sock: &Path, line: &str) -> std::io::Result<Value> {
+    let mut stream = connect(sock)?;
     let secs = std::env::var("CLIO_MEMORY_DAEMON_TIMEOUT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -205,17 +235,24 @@ pub fn decide(data: &Path, launch: Option<&Launch>, body: &Value) -> Result<Valu
     }
 }
 
+/// The program to launch: a relative path is the client's, not the daemon's working folder's; a
+/// bare name is still looked up in the `PATH`.
+fn daemon_exe(launch: &Launch) -> Result<PathBuf, String> {
+    match launch.exe.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            std::path::absolute(&launch.exe).map_err(|e| format!("{}: {e}", launch.exe.display()))
+        }
+        _ => Ok(launch.exe.clone()),
+    }
+}
+
 /// Starts the daemon detached: `sh` backgrounds it and leaves, so init adopts it (no zombie under
 /// a long-lived client), and its own process group keeps an agent that kills its children's
 /// group from taking it down.
+#[cfg(unix)]
 fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    // A relative path is the client's, not "/"'s; a bare name is still looked up in the `PATH`.
-    let exe = match launch.exe.parent() {
-        Some(p) if !p.as_os_str().is_empty() => std::path::absolute(&launch.exe)
-            .map_err(|e| format!("{}: {e}", launch.exe.display()))?,
-        _ => launch.exe.clone(),
-    };
+    let exe = daemon_exe(launch)?;
     let status = std::process::Command::new("sh")
         .arg("-c")
         .arg(r#""$0" --db "$1" daemon </dev/null >/dev/null 2>>"$2" &"#)
@@ -232,6 +269,39 @@ fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
         .success()
         .then_some(())
         .ok_or_else(|| "no se pudo lanzar el demonio".to_owned())
+}
+
+/// Starts the daemon detached, with no console and in its own process group (what `sh`'s `&` and
+/// the process group do on Unix). Windows leaves no zombie behind.
+#[cfg(windows)]
+fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = daemon_exe(launch)?;
+    let log = data.join("daemon.log");
+    let log = crate::platform::private_open_options()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("no se pudo lanzar el demonio: {}: {e}", log.display()))?;
+    std::process::Command::new(exe)
+        .arg("--db")
+        .arg(data.join(crate::agent::memory::DB_FILE))
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        // It outlives its client, and a working folder cannot be deleted on Windows: the data
+        // folder must stay deletable (`uninstall --data`, a test's), so the system's temp folder.
+        .current_dir(std::env::temp_dir())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("no se pudo lanzar el demonio: {e}"))
 }
 
 /// Vectors from the daemon of a data folder, for a host program that would rather not load its

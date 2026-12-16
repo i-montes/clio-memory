@@ -38,20 +38,6 @@ pub fn config_path(data: &Path) -> PathBuf {
     data.join("temis.json")
 }
 
-/// Where Temis is when no file says: the server whose key Clio's vault keeps.
-pub const DEFAULT_URL: &str = "https://api.imontes.dev/temis";
-/// Clio's vault keeps the key as this secret, for this tool towards the URL's server
-/// (`clio vault put temis --dest jev:api.imontes.dev`).
-#[cfg(unix)]
-const VAULT_SECRET: &str = "temis";
-#[cfg(unix)]
-const VAULT_TOOL: &str = "jev";
-/// Clio's gateway socket, under `XDG_RUNTIME_DIR`.
-const VAULT_SOCKET: &str = "clio/vault-gateway.sock";
-/// A vault that does not answer in this long is no vault: the sleep goes on with the file.
-#[cfg(unix)]
-const VAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
 fn var(env: &dyn Fn(&str) -> Option<String>, k: &str) -> Option<String> {
     env(k)
         .map(|v| v.trim().to_owned())
@@ -85,79 +71,20 @@ fn env_pair(env: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
     Some((check_url(&url, false).ok()?, token))
 }
 
-/// Whether the person pointed at a server of their own: both variables, or a file whose URL is not
-/// `DEFAULT_URL`. Such a server wins over the local model.
+/// Whether the person pointed at a server of their own: both variables, or a file. Such a server
+/// wins over the local model.
 pub fn is_explicit(data: &Path, env: &dyn Fn(&str) -> Option<String>) -> bool {
-    env_pair(env).is_some() || file_config(data).is_some_and(|c| c.url != DEFAULT_URL)
+    env_pair(env).is_some() || file_config(data).is_some()
 }
 
-/// The configuration, first that is there: both variables; the key from Clio's vault (for the
-/// file's URL, or `DEFAULT_URL` with no file); the file.
+/// The configuration, first that is there: both variables; the file.
 pub fn load(data: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<Config> {
     let file = file_config(data);
-    let model = file
-        .as_ref()
-        .map_or_else(|| DEFAULT_MODEL.into(), |c| c.model.clone());
-    if let Some((url, token)) = env_pair(env) {
-        return Some(Config { url, token, model });
-    }
-    let url = file.as_ref().map_or(DEFAULT_URL, |c| c.url.as_str());
-    let vault = var(env, "XDG_RUNTIME_DIR")
-        .and_then(|run| from_vault(&Path::new(&run).join(VAULT_SOCKET), host_of(url)?));
-    match vault {
-        Some(token) => Some(Config {
-            url: url.to_owned(),
-            token,
-            model,
-        }),
-        None => file,
-    }
-}
-
-/// The server of a checked URL, without its port.
-fn host_of(url: &str) -> Option<&str> {
-    let authority = url.split_once("://")?.1.split('/').next()?;
-    let host = match authority.rsplit_once(':') {
-        Some((h, port))
-            if !authority.ends_with(']') && port.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            h
-        }
-        _ => authority,
+    let Some((url, token)) = env_pair(env) else {
+        return file;
     };
-    (!host.is_empty()).then_some(host)
-}
-
-/// The key Clio's vault gives Jev's tool towards `domain` (one JSON line each way, as
-/// `clio-vault`'s client speaks), or `None`: no vault, locked, refused, slow or unreadable. No
-/// error leaves here, so none can carry the key.
-#[cfg(unix)]
-fn from_vault(socket: &Path, domain: &str) -> Option<String> {
-    use std::io::{BufRead, BufReader, Read};
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
-    stream.set_read_timeout(Some(VAULT_WAIT)).ok()?;
-    stream.set_write_timeout(Some(VAULT_WAIT)).ok()?;
-    let ask = json!({"op": "resolve", "name": VAULT_SECRET, "tool": VAULT_TOOL,
-                     "domain": domain, "trace_id": ""});
-    writeln!(stream, "{ask}")
-        .and_then(|()| stream.flush())
-        .ok()?;
-    let mut line = String::new();
-    BufReader::new(stream.take(64 * 1024))
-        .read_line(&mut line)
-        .ok()?;
-    let v: Value = serde_json::from_str(&line).ok()?;
-    if v["ok"] != true {
-        return None;
-    }
-    let token = v["data"]["value"].as_str()?.trim();
-    (!token.is_empty()).then(|| token.to_owned())
-}
-
-/// No Clio on Windows, so no vault (its socket is a Unix one): Temis goes on without it.
-#[cfg(windows)]
-fn from_vault(_socket: &Path, _domain: &str) -> Option<String> {
-    None
+    let model = file.map_or_else(|| DEFAULT_MODEL.into(), |c| c.model);
+    Some(Config { url, token, model })
 }
 
 /// What the hosts use: a server the person named (`is_explicit`) as today; else the local Temis

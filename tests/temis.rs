@@ -427,14 +427,9 @@ fn a_curl_that_fails_says_so_without_the_token() {
 }
 
 /// Runs the test `name` again in a child without the variables `from_data` reads from the real
-/// environment (the URL and the token, and `XDG_RUNTIME_DIR`: Clio's real vault may be running and
-/// hold the key); true when it did, and the caller returns.
+/// environment (the URL and the token); true when it did, and the caller returns.
 fn rerun_clean(name: &str) -> bool {
-    let vars = [
-        "CLIO_MEMORY_TEMIS_URL",
-        "CLIO_MEMORY_TEMIS_TOKEN",
-        "XDG_RUNTIME_DIR",
-    ];
+    let vars = ["CLIO_MEMORY_TEMIS_URL", "CLIO_MEMORY_TEMIS_TOKEN"];
     if !vars.iter().any(|v| std::env::var_os(v).is_some()) {
         return false;
     }
@@ -478,8 +473,8 @@ fn without_the_model_the_judge_is_the_configured_one() {
     assert!(err.contains("curl"), "{err}");
 }
 
-/// A model that does not load leaves the configured judge; a server of the person's own wins even
-/// over a model that would.
+/// A model that does not load is no judge; a server of the person's own wins even over a model
+/// that would.
 #[cfg(feature = "granite")]
 #[test]
 fn a_model_that_does_not_load_leaves_the_configured_one() {
@@ -489,122 +484,11 @@ fn a_model_that_does_not_load_leaves_the_configured_one() {
     let (data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     fake_model(home.path());
     assert!(from_data(data.path(), home.path()).is_none());
-    // The key's server (no variables, no vault here): the model was tried, did not load, and the
-    // file is the judge.
+    // A server of the person's own: the model is not even tried.
     let mut c = cfg();
-    c.url = DEFAULT_URL.into();
-    save(data.path(), &c).unwrap();
-    let t = from_data(data.path(), home.path()).unwrap();
-    assert!(!t.is_local());
-    // The same with a server of the person's own: not even tried.
     c.url = "http://127.0.0.1:9/temis".into();
     save(data.path(), &c).unwrap();
     let t = from_data(data.path(), home.path()).unwrap();
     assert!(!t.is_local());
     assert!(t.health().unwrap_err().contains("curl"));
-}
-
-/// A vault on `<run>/clio/vault-gateway.sock` that reads one request and answers `reply` (or, with
-/// `None`, holds the connection without answering). The request it read comes back on join.
-#[cfg(unix)]
-fn fake_vault(run: &Path, reply: Option<String>) -> std::thread::JoinHandle<String> {
-    use std::io::{BufRead, BufReader, Write};
-    std::fs::create_dir_all(run.join("clio")).unwrap();
-    let listener =
-        std::os::unix::net::UnixListener::bind(run.join("clio/vault-gateway.sock")).unwrap();
-    std::thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(s.try_clone().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        match reply {
-            Some(r) => writeln!(s, "{r}").unwrap(),
-            None => std::thread::sleep(std::time::Duration::from_secs(4)),
-        }
-        line
-    })
-}
-
-#[test]
-#[cfg(unix)]
-fn the_vault_key_wins_over_the_file_and_the_variables_over_both() {
-    let dir = tempfile::tempdir().unwrap();
-    let (run, data) = (dir.path().join("run"), dir.path().join("data"));
-    let run_s = run.to_str().unwrap().to_owned();
-    let answer = json!({"ok": true, "data": {"value": "from-vault"}}).to_string();
-
-    // No file: the vault's key, for the default URL.
-    let vault = fake_vault(&run, Some(answer.clone()));
-    let got = load(&data, &env(&[("XDG_RUNTIME_DIR", run_s.as_str())])).unwrap();
-    assert_eq!(
-        (got.url.as_str(), got.token.as_str(), got.model.as_str()),
-        (DEFAULT_URL, "from-vault", "temis-latest")
-    );
-    let asked: serde_json::Value = serde_json::from_str(&vault.join().unwrap()).unwrap();
-    assert_eq!(
-        asked,
-        json!({"op": "resolve", "name": "temis", "tool": "jev",
-               "domain": "api.imontes.dev", "trace_id": ""})
-    );
-
-    // With a file: the vault's key for the file's URL (its server, without the port).
-    std::fs::remove_file(run.join("clio/vault-gateway.sock")).unwrap();
-    let file = Config {
-        url: "https://h:8443/temis".into(),
-        ..cfg()
-    };
-    save(&data, &file).unwrap();
-    let vault = fake_vault(&run, Some(answer.clone()));
-    let got = load(&data, &env(&[("XDG_RUNTIME_DIR", run_s.as_str())])).unwrap();
-    assert_eq!(
-        (got.url.as_str(), got.token.as_str()),
-        ("https://h:8443/temis", "from-vault")
-    );
-    assert!(vault.join().unwrap().contains(r#""domain":"h""#));
-
-    // Both variables win over the vault.
-    let both = [
-        ("CLIO_MEMORY_TEMIS_URL", "https://v/t"),
-        ("CLIO_MEMORY_TEMIS_TOKEN", "from-env"),
-        ("XDG_RUNTIME_DIR", run_s.as_str()),
-    ];
-    assert_eq!(load(&data, &env(&both)).unwrap().token, "from-env");
-}
-
-#[test]
-#[cfg(unix)]
-fn a_vault_that_refuses_is_silent_or_absent_leaves_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let (run, data) = (dir.path().join("run"), dir.path().join("data"));
-    let run_s = run.to_str().unwrap().to_owned();
-    save(&data, &cfg()).unwrap();
-    let from_file = |e: &[(&str, &str)]| load(&data, &env(e)).unwrap().token;
-
-    // No vault at all, and no runtime folder.
-    assert_eq!(from_file(&[("XDG_RUNTIME_DIR", run_s.as_str())]), token());
-    assert_eq!(from_file(&[]), token());
-
-    for reply in [
-        json!({"ok": false, "error": "Locked"}).to_string(),
-        json!({"ok": false, "error": "denied: wrong destination"}).to_string(),
-        json!({"ok": true, "data": {"value": "  "}}).to_string(),
-        "not json".to_owned(),
-    ] {
-        let vault = fake_vault(&run, Some(reply));
-        assert_eq!(from_file(&[("XDG_RUNTIME_DIR", run_s.as_str())]), token());
-        vault.join().unwrap();
-        std::fs::remove_file(run.join("clio/vault-gateway.sock")).unwrap();
-    }
-
-    // One that never answers is given up on after a short wait.
-    let vault = fake_vault(&run, None);
-    let t = std::time::Instant::now();
-    assert_eq!(from_file(&[("XDG_RUNTIME_DIR", run_s.as_str())]), token());
-    assert!(
-        t.elapsed() < std::time::Duration::from_secs(4),
-        "{:?}",
-        t.elapsed()
-    );
-    vault.join().unwrap();
 }

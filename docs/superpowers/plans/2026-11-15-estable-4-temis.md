@@ -16,7 +16,7 @@
 - TDD con verificación por mutación anotada en el commit. Antes de cada commit, las cuatro órdenes de comprobación de los planes anteriores.
 - `unsafe_code = "forbid"`, `unwrap_used = "deny"`. Ninguna dependencia nueva.
 - **Las pruebas nunca llaman a Temis ni a la red:** un `Post` falso o un `curl` falso en un `PATH` de prueba. El token real no aparece en ningún archivo del repositorio, mensaje de commit, registro ni informe.
-- Contrato de Temis, verificado el 2026-11-15 contra `https://api.imontes.dev/temis` (`temis-2.4.0`):
+- Contrato de Temis, verificado el 2026-11-15 contra `<servidor de Temis>` (`temis-2.4.0`):
   - `POST <url>/v1/decide`, cabeceras `Content-Type: application/json` y `Authorization: Bearer <token>`.
   - Cuerpo: `{"model":"<modelo>","state":{…},"questions":{…}}`.
   - Respuesta 200: `{"model":"temis-2.4.0","answers":{"<id>":{"type":"noul","noul":0.79}},"usage":{…}}`; para `choice`: `{"type":"choice","choice":"conflicts_with","confidence":0.97,"probabilities":{…}}`.
@@ -366,4 +366,4 @@ git commit -m "chore: release v0.12.0"
 gh pr create --title "v0.12.0: el sueño decide con Temis" --body "…"
 ```
 
-El cuerpo del PR dice cómo se activa (`clio-memory setup temis --url https://api.imontes.dev/temis`, con el token por la entrada estándar), y lo que queda para Clio: pasar `clio_memory::temis::from_data(&datos)` a `run_judged` en `clio memory sleep`, y, si quiere que sus propias decisiones (guardia, lugar, relación) las tome Temis en vez de Jev, admitir la URL de Temis en su adaptador.
+El cuerpo del PR dice cómo se activa (`clio-memory setup temis --url <servidor de Temis>`, con el token por la entrada estándar), y lo que queda para Clio: pasar `clio_memory::temis::from_data(&datos)` a `run_judged` en `clio memory sleep`, y, si quiere que sus propias decisiones (guardia, lugar, relación) las tome Temis en vez de Jev, admitir la URL de Temis en su adaptador.

@@ -253,18 +253,19 @@ pub(crate) fn data_of(db: &std::path::Path) -> &std::path::Path {
 
 /// What `sleep::overdue` found (the days since the last complete sleep) as doctor's FAIL line.
 fn overdue_line(days: i64) -> String {
-    overdue_line_on(days, cfg!(target_os = "macos"))
+    overdue_line_on(days, std::env::consts::OS)
 }
 
-/// The same line with the command that shows the timer: launchd on macOS, systemd elsewhere.
-fn overdue_line_on(days: i64, macos: bool) -> String {
-    let status = if macos {
-        format!("launchctl list {}", clio_memory::setup::SLEEP_LABEL)
-    } else {
-        format!(
+/// The same line with the command that shows the timer of `os`: launchd on macOS, the Task
+/// Scheduler on Windows, systemd elsewhere.
+fn overdue_line_on(days: i64, os: &str) -> String {
+    let status = match os {
+        "macos" => format!("launchctl list {}", clio_memory::setup::SLEEP_LABEL),
+        "windows" => format!("schtasks /Query /TN {}", clio_memory::setup::SLEEP_UNIT),
+        _ => format!(
             "systemctl --user status {}.timer",
             clio_memory::setup::SLEEP_UNIT
-        )
+        ),
     };
     format!(
         "FAIL sueño: no corre desde hace {days} días y hay cambios sin revisar (¿está el timer? {status})"
@@ -580,8 +581,10 @@ mod tests {
     #[test]
     fn the_overdue_hint_names_the_timer_of_the_platform() {
         assert!(
-            overdue_line_on(4, false).ends_with("systemctl --user status clio-memory-sleep.timer)")
+            overdue_line_on(4, "linux")
+                .ends_with("systemctl --user status clio-memory-sleep.timer)")
         );
-        assert!(overdue_line_on(4, true).ends_with("launchctl list com.clio-memory.sleep)"));
+        assert!(overdue_line_on(4, "macos").ends_with("launchctl list com.clio-memory.sleep)"));
+        assert!(overdue_line_on(4, "windows").ends_with("schtasks /Query /TN clio-memory-sleep)"));
     }
 }

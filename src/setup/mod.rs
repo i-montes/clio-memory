@@ -318,8 +318,8 @@ fn command_line(cmd: &Command) -> String {
         .join(" ")
 }
 
-/// The name of the sleep's unit (systemd) and the stem of its job (launchd), whoever installs it:
-/// the last installation decides the binary.
+/// The name of the sleep's unit (systemd), its task (Windows) and the stem of its job (launchd),
+/// whoever installs it: the last installation decides the binary.
 pub const SLEEP_UNIT: &str = "clio-memory-sleep";
 pub const SLEEP_LABEL: &str = "com.clio-memory.sleep";
 
@@ -360,8 +360,95 @@ pub fn launchd_plist(exe: &Path, args: &[&str]) -> String {
     )
 }
 
+/// The Task Scheduler's command (Windows) that runs `exe args` every half hour while the person
+/// is logged in (no `/RU`): the same as systemd's `--user` timer and launchd's agent.
+// shortcut: schtasks' defaults keep the task from starting on battery and `/TR` holds 261
+// characters; create it from an XML (`/XML file`) if laptops miss their sleep or a path is longer.
+pub fn schtasks_create(exe: &Path, args: &[&str]) -> Vec<String> {
+    [
+        "schtasks", "/Create", "/SC", "MINUTE", "/MO", "30", "/TN", SLEEP_UNIT, "/TR",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([task_line(exe, args), "/F".into()])
+    .collect()
+}
+
+/// `"exe" args` as the task runs it, each argument with spaces in quotes.
+fn task_line(exe: &Path, args: &[&str]) -> String {
+    let arg = |a: &&str| {
+        if a.is_empty() || a.contains(' ') {
+            format!("\"{a}\"")
+        } else {
+            a.to_string()
+        }
+    };
+    std::iter::once(format!("\"{}\"", exe.display()))
+        .chain(args.iter().map(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The sleep's task as `schtasks /Query /XML` prints it, if there is one.
+fn scheduled_task() -> Option<String> {
+    let out = Command::new("schtasks")
+        .args(["/Query", "/TN", SLEEP_UNIT, "/XML"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let b = out.stdout;
+    // It may come as UTF-16 (what its XML declares) or in the console's code page.
+    Some(if b.starts_with(&[0xFF, 0xFE]) || b.get(1) == Some(&0) {
+        let units: Vec<u16> = b
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&b).into_owned()
+    })
+}
+
+/// The program (without its quotes) and the arguments a task's XML runs.
+fn task_command(xml: &str) -> Option<(String, String)> {
+    let tag = |name: &str| {
+        let start = xml.find(&format!("<{name}>"))? + name.len() + 2;
+        let end = start + xml[start..].find(&format!("</{name}>"))?;
+        Some(
+            xml[start..end]
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        )
+    };
+    let program = tag("Command")?.trim().trim_matches('"').to_owned();
+    Some((
+        program,
+        tag("Arguments").unwrap_or_default().trim().to_owned(),
+    ))
+}
+
+/// Whether a task's XML runs `clio-memory sleep` (any `clio-memory`).
+fn task_is_clio_memorys(xml: &str) -> bool {
+    task_command(xml).is_some_and(|(program, arguments)| {
+        let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+        arguments == "sleep"
+            && (name.eq_ignore_ascii_case("clio-memory.exe") || name == "clio-memory")
+    })
+}
+
 /// Whether the sleep for `exe args` is already installed exactly so.
 pub fn sleep_installed(home: &Path, exe: &Path, args: &[&str]) -> bool {
+    if cfg!(windows) {
+        let want = task_line(exe, args);
+        return scheduled_task()
+            .and_then(|xml| task_command(&xml))
+            .is_some_and(|(program, arguments)| {
+                format!("\"{program}\" {arguments}").trim_end() == want
+            });
+    }
     let same = |p: PathBuf, text: &str| std::fs::read_to_string(p).is_ok_and(|t| t == text);
     if cfg!(target_os = "macos") {
         return same(
@@ -378,6 +465,9 @@ pub fn sleep_installed(home: &Path, exe: &Path, args: &[&str]) -> bool {
 
 /// Whether some sleep is installed, whatever it runs.
 pub fn sleep_present(home: &Path) -> bool {
+    if cfg!(windows) {
+        return scheduled_task().is_some();
+    }
     if cfg!(target_os = "macos") {
         return home
             .join("Library/LaunchAgents")
@@ -392,6 +482,9 @@ pub fn sleep_present(home: &Path) -> bool {
 /// Whether the sleep installed is a `clio-memory sleep`, of this binary or of another
 /// `clio-memory` (an older install): not Clio's `clio memory sleep` nor anything else.
 pub(crate) fn sleep_is_clio_memorys(home: &Path) -> bool {
+    if cfg!(windows) {
+        return scheduled_task().is_some_and(|xml| task_is_clio_memorys(&xml));
+    }
     if cfg!(target_os = "macos") {
         let plist = home
             .join("Library/LaunchAgents")
@@ -431,7 +524,7 @@ pub fn ensure_sleep(env: &Env) -> Result<String, String> {
         })
 }
 
-/// Runs a service manager command (`systemctl --user …`, `launchctl …`).
+/// Runs a service manager command (`systemctl --user …`, `launchctl …`, `schtasks …`).
 pub fn service_command(args: &[&str]) -> Result<(), String> {
     let (program, rest) = args.split_first().ok_or("orden vacía")?;
     let out = Command::new(program)
@@ -450,13 +543,19 @@ pub fn service_command(args: &[&str]) -> Result<(), String> {
 }
 
 /// Installs the nightly sleep for `exe args` and turns it on; `run` executes the service
-/// manager's commands. Returns the timer (or the launchd job) it wrote.
+/// manager's commands. Returns the timer (or the launchd job) it wrote; on Windows, the task's
+/// name in the Task Scheduler (`\clio-memory-sleep`), which keeps it with no file.
 pub fn install_sleep(
     home: &Path,
     exe: &Path,
     args: &[&str],
     run: &dyn Fn(&[&str]) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        let create = schtasks_create(exe, args);
+        run(&create.iter().map(String::as_str).collect::<Vec<_>>())?;
+        return Ok(PathBuf::from(format!("\\{SLEEP_UNIT}")));
+    }
     if cfg!(target_os = "macos") {
         let plist = home
             .join("Library/LaunchAgents")
@@ -468,7 +567,7 @@ pub fn install_sleep(
         return Ok(plist);
     }
     if !cfg!(target_os = "linux") {
-        return Err("este sistema no tiene un timer conocido (solo Linux y macOS)".into());
+        return Err("este sistema no tiene un timer conocido (solo Linux, macOS y Windows)".into());
     }
     let dir = home.join(".config/systemd/user");
     let (service, timer) = sleep_units(exe, args);
@@ -495,6 +594,13 @@ pub fn remove_sleep(
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", p.display())),
         _ => Ok(()),
     };
+    if cfg!(windows) {
+        // A task already gone counts as removed; one still there says why it was not.
+        return match run(&["schtasks", "/Delete", "/TN", SLEEP_UNIT, "/F"]) {
+            Err(e) if scheduled_task().is_some() => Err(e),
+            _ => Ok(()),
+        };
+    }
     if cfg!(target_os = "macos") {
         let plist = home
             .join("Library/LaunchAgents")
@@ -881,5 +987,64 @@ mod busy_tests {
         });
         assert!(r.is_err());
         assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod schtasks_tests {
+    use super::{schtasks_create, task_command, task_is_clio_memorys};
+    use std::path::Path;
+
+    #[test]
+    fn the_sleep_task_runs_every_half_hour_with_the_path_in_quotes() {
+        let exe = Path::new(r"C:\Users\Ana María\.local\bin\clio-memory.exe");
+        assert_eq!(
+            schtasks_create(exe, &["sleep"]),
+            [
+                "schtasks",
+                "/Create",
+                "/SC",
+                "MINUTE",
+                "/MO",
+                "30",
+                "/TN",
+                "clio-memory-sleep",
+                "/TR",
+                r#""C:\Users\Ana María\.local\bin\clio-memory.exe" sleep"#,
+                "/F",
+            ]
+        );
+        assert!(schtasks_create(exe, &["a b"])[9].ends_with(r#".exe" "a b""#));
+    }
+
+    #[test]
+    fn the_sleep_task_xml_says_whose_sleep_it_is() {
+        let xml = |command: &str, arguments: &str| {
+            format!(
+                "<Task><Actions Context=\"Author\"><Exec><Command>{command}</Command><Arguments>{arguments}</Arguments></Exec></Actions></Task>"
+            )
+        };
+        let ours = xml(r#""C:\Program Files\A &amp; B\clio-memory.exe""#, "sleep");
+        assert_eq!(
+            task_command(&ours),
+            Some((
+                r"C:\Program Files\A & B\clio-memory.exe".to_owned(),
+                "sleep".to_owned()
+            ))
+        );
+        assert!(task_is_clio_memorys(&ours));
+        assert!(task_is_clio_memorys(&xml(
+            r"C:\bin\CLIO-MEMORY.EXE",
+            "sleep"
+        )));
+        assert!(!task_is_clio_memorys(&xml(
+            r"C:\bin\clio.exe",
+            "memory sleep"
+        )));
+        assert!(!task_is_clio_memorys(&xml(
+            r"C:\bin\clio-memory.exe",
+            "doctor"
+        )));
+        assert!(!task_is_clio_memorys("<Task></Task>"));
     }
 }

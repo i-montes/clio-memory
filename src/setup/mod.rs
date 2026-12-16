@@ -40,22 +40,20 @@ pub const CLAUDE_MD_LINE: &str = INSTRUCTIONS_LINE;
 /// The installer `update` runs again: the one published with the latest release. A release is
 /// immutable, so this is the installer of the same release as the binary it downloads, not
 /// whatever `main` holds at that moment.
+#[cfg(not(windows))]
 pub const INSTALLER_URL: &str =
     "https://github.com/i-montes/clio-memory/releases/latest/download/install.sh";
+/// On Windows, the PowerShell installer of that same release.
+#[cfg(windows)]
+pub const INSTALLER_URL: &str =
+    "https://github.com/i-montes/clio-memory/releases/latest/download/install.ps1";
 
 /// `update`: runs the installer at `url`, which brings the latest release (its sha256 checked,
 /// and its attestation when `gh` can) and hands over to `setup --yes`: what is connected stays,
 /// and the skill is brought up to date. The script is fetched whole before it runs, so a cut
 /// download runs nothing.
 pub fn update(url: &str) -> Result<(), String> {
-    let status = Command::new("sh")
-        .args([
-            "-c",
-            r#"s=$(curl -q -fsSL --proto-redir =https --retry 3 "$1") || exit 90; shift; sh -c "$s" sh "$@""#,
-            "sh",
-            url,
-            "--yes",
-        ])
+    let status = installer(url)
         .status()
         .map_err(|e| format!("no se pudo correr el instalador: {e}"))?;
     match status.code() {
@@ -65,6 +63,35 @@ pub fn update(url: &str) -> Result<(), String> {
         )),
         _ => Err(format!("el instalador falló ({status})")),
     }
+}
+
+/// `install.sh` under `sh`, the script fetched with `curl` (exit 90 when it cannot be).
+#[cfg(not(windows))]
+fn installer(url: &str) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        r#"s=$(curl -q -fsSL --proto-redir =https --retry 3 "$1") || exit 90; shift; sh -c "$s" sh "$@""#,
+        "sh",
+        url,
+        "--yes",
+    ]);
+    cmd
+}
+
+/// `install.ps1` under Windows PowerShell (every Windows 10 and 11 has it), fetched with the
+/// `curl.exe` Windows brings so a redirect cannot leave https, the same as `install.sh`. No double
+/// quotes in the command: powershell.exe's own parsing of them is unreliable.
+#[cfg(windows)]
+fn installer(url: &str) -> Command {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
+        .arg(format!(
+            "$s = curl.exe -q -fsSL --proto-redir =https --retry 3 '{}'; if ($LASTEXITCODE) {{ exit 90 }}; \
+             & ([scriptblock]::Create(($s -join [char]10))) --yes; exit $LASTEXITCODE",
+            url.replace('\'', "''")
+        ));
+    cmd
 }
 
 /// One file of a model: where it is in the repository, its name on disk, its sha256 and its size in
@@ -642,6 +669,14 @@ const ORT_MACOS_ARM64: Archive = ort(
     ),
     "c89c6b07d6c8c426957890fc4aead8a32b007d29e6ee481714a27b798a10f238",
 );
+// Microsoft's own Windows zip of 1.31.1, mirrored unchanged: `<top>/lib/onnxruntime.dll`.
+const ORT_WINDOWS_X64: Archive = ort(
+    concat!(
+        "https://github.com/i-montes/clio-memory/releases/download/onnxruntime-1.31.1/",
+        "onnxruntime-win-x64-1.31.1.zip"
+    ),
+    "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c",
+);
 
 /// What this system needs to run Granite: the CPU runtime. A system without a published runtime
 /// gets nothing (the static model, or text). There is no GPU runtime: one query is a short text
@@ -651,6 +686,7 @@ pub fn runtime_for(os: &str, arch: &str) -> Vec<&'static Archive> {
         ("linux", "x86_64") => vec![&ORT_LINUX_X64],
         ("linux", "aarch64") => vec![&ORT_LINUX_AARCH64],
         ("macos", "aarch64") => vec![&ORT_MACOS_ARM64],
+        ("windows", "x86_64") => vec![&ORT_WINDOWS_X64],
         _ => Vec::new(),
     }
 }
@@ -827,9 +863,12 @@ pub fn curl_get_watching(
     Err(format!("no se pudo descargar {url}: {}", why.trim()))
 }
 
-/// Unpacks a `.tgz` or `.tar.xz` into `into`, without its top folder, with the system's `tar`.
+/// Unpacks a `.tgz`, `.tar.xz` or (on Windows, whose `tar.exe` is bsdtar) `.zip` into `into`,
+/// without its top folder, with the system's `tar`. Debug databases stay out: Microsoft's Windows
+/// zip carries a 429 MB `onnxruntime.pdb` nothing loads.
 pub fn tar_unpack(file: &Path, into: &Path) -> Result<(), String> {
     let ok = Command::new("tar")
+        .arg("--exclude=*.pdb")
         .arg("-xf")
         .arg(file)
         .args(["--strip-components=1", "-C"])

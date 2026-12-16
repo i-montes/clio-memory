@@ -388,13 +388,11 @@ pub fn overdue(data: &Path, now: i64) -> Option<i64> {
 /// `<db>.sleep.lock`: two sleeps never overlap (two installations, a manual run). `None` when
 /// another holds it.
 fn sleep_lock(db: &Path) -> Result<Option<std::fs::File>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let mut name = db.as_os_str().to_owned();
     name.push(".sleep.lock");
-    let file = std::fs::OpenOptions::new()
+    let file = crate::platform::private_open_options()
         .create(true)
         .append(true)
-        .mode(0o600)
         .open(PathBuf::from(&name))
         .map_err(|e| format!("{}: {e}", PathBuf::from(&name).display()))?;
     match file.try_lock() {

@@ -59,7 +59,6 @@ impl Scratch {
     }
 
     fn with(files: &[(&str, &[u8])], database_id: Option<&str>) -> Result<Self, String> {
-        use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         let nanos = std::time::SystemTime::now()
@@ -72,8 +71,7 @@ impl Scratch {
             N.fetch_add(1, Ordering::Relaxed)
         ));
         // not recursive: a folder already there (someone else's) is an error, never reused
-        std::fs::DirBuilder::new()
-            .mode(0o700)
+        crate::platform::private_dir_builder()
             .create(&dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
         let scratch = Scratch(dir);

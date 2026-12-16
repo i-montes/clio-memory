@@ -1,7 +1,6 @@
 //! `<data>/cloud.json` (0600, like `temis.json`) and the link code `<url>#<token>` that carries
 //! the URL and the token to another machine. The token never goes into a message or a `Debug`.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -135,10 +134,7 @@ pub fn check_url(url: &str, allow_http: bool) -> Result<String, String> {
 
 /// 32 bytes from the system's random source, in hex.
 pub fn new_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    let bytes = crate::platform::random_bytes().map_err(|e| format!("random: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

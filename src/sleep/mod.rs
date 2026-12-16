@@ -394,6 +394,7 @@ fn sleep_lock(db: &Path) -> Result<Option<std::fs::File>, String> {
     let file = crate::platform::private_open_options()
         .create(true)
         .write(true)
+        .truncate(false)
         .open(PathBuf::from(&name))
         .map_err(|e| format!("{}: {e}", PathBuf::from(&name).display()))?;
     match file.try_lock() {

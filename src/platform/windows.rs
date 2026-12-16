@@ -96,7 +96,11 @@ pub fn lock(path: &Path) -> Result<File> {
 
 /// The lock file, opened for writing: Windows refuses a lock on a handle that only appends.
 fn lock_file(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new().create(true).write(true).open(path)
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
 }
 
 /// Options for a private file: the profile folder's ACL is what keeps it private.

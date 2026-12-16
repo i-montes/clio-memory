@@ -111,8 +111,8 @@ fn add_is_idempotent() {
     let r = rig();
     let env = r.env();
     for agent in AgentId::ALL {
-        // Antigravity shares Gemini's file, which has the line by now.
-        let shared = agent == AgentId::Antigravity;
+        // Antigravity shares Gemini's file, Claude Desktop Claude Code's: it has the line by now.
+        let shared = matches!(agent, AgentId::Antigravity | AgentId::ClaudeDesktop);
         assert_eq!(has_instructions(&env, agent), shared, "{agent:?}");
         let first = add_instructions(&env, agent).unwrap();
         assert_eq!(first.is_some(), !shared, "{agent:?}");

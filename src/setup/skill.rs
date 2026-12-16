@@ -44,7 +44,12 @@ impl SkillDir {
     /// The agents that read this folder.
     pub fn readers(self) -> &'static [AgentId] {
         match self {
-            SkillDir::Claude => &[AgentId::ClaudeCode, AgentId::OpenCode],
+            // Claude Desktop: its Code tab (the chat takes skills only from the claude.ai account)
+            SkillDir::Claude => &[
+                AgentId::ClaudeCode,
+                AgentId::OpenCode,
+                AgentId::ClaudeDesktop,
+            ],
             SkillDir::OpenCode => &[AgentId::OpenCode],
             SkillDir::Agents => &[AgentId::OpenCode, AgentId::Codex, AgentId::Gemini],
             SkillDir::Antigravity => &[AgentId::Antigravity],

@@ -287,6 +287,12 @@ fn by_mcp(env: &Env, agent: AgentId, state: &McpState, was: bool) -> Result<Stri
             }
         }
     };
+    // It reads its config only when it starts.
+    let said = if agent == AgentId::ClaudeDesktop && *state != McpState::Ours {
+        format!("{said} (reinicia Claude Desktop para que lo vea)")
+    } else {
+        said
+    };
     modes::set(&env.data, agent, Some(Mode::Mcp))?;
     revoke_rule(env, agent, was)?;
     Ok(said)

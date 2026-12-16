@@ -20,7 +20,8 @@ use super::{INSTRUCTIONS_LINE, OLD_INSTRUCTIONS_LINES, write_keeping_mode, write
 /// The file `agent`'s line goes in.
 pub fn instructions_file(env: &Env, agent: AgentId) -> PathBuf {
     match agent {
-        AgentId::ClaudeCode => env.home.join(".claude/CLAUDE.md"),
+        // Claude Desktop's Code tab reads Claude Code's
+        AgentId::ClaudeCode | AgentId::ClaudeDesktop => env.home.join(".claude/CLAUDE.md"),
         AgentId::Codex => {
             let dir = codex_dir(env);
             // Codex reads the override instead of `AGENTS.md` when it has something in it.
@@ -131,6 +132,8 @@ pub fn remove_instructions(
     let shared_with = match agent {
         AgentId::Gemini => Some(AgentId::Antigravity),
         AgentId::Antigravity => Some(AgentId::Gemini),
+        AgentId::ClaudeCode => Some(AgentId::ClaudeDesktop),
+        AgentId::ClaudeDesktop => Some(AgentId::ClaudeCode),
         _ => None,
     };
     if shared_with.is_some_and(|other| still.contains(&other)) {

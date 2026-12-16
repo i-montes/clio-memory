@@ -34,7 +34,9 @@ impl Mode {
 pub fn default_mode(agent: AgentId) -> Mode {
     match agent {
         AgentId::ClaudeCode | AgentId::OpenCode => Mode::Skill,
-        AgentId::Codex | AgentId::Gemini | AgentId::Antigravity => Mode::Mcp,
+        AgentId::Codex | AgentId::Gemini | AgentId::Antigravity | AgentId::ClaudeDesktop => {
+            Mode::Mcp
+        }
     }
 }
 
@@ -48,6 +50,10 @@ pub fn resolve(
     noted: &BTreeMap<AgentId, Mode>,
     agent: AgentId,
 ) -> (Mode, Option<String>) {
+    // Its chat runs no commands: the skill way cannot reach it.
+    if agent == AgentId::ClaudeDesktop {
+        return (Mode::Mcp, None);
+    }
     if let Some(mode) = chosen.or_else(|| noted.get(&agent).copied()) {
         return (mode, None);
     }

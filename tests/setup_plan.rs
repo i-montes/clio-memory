@@ -45,6 +45,7 @@ fn rig_with(codex_fails: bool) -> Rig {
     let codex_home = t.path().join("codex home");
     std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
     std::fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    std::fs::create_dir_all(clio_memory::setup::agents::claude_desktop_dir(&home)).unwrap();
     std::fs::create_dir_all(&codex_home).unwrap();
     fake_claude_mcp(&bin);
     fake_codex(&bin, codex_fails);
@@ -175,7 +176,13 @@ fn one_failing_agent_does_not_stop_the_rest() {
     );
     assert_eq!(
         connected(&r.env()),
-        vec![ClaudeCode, OpenCode, Gemini, Antigravity]
+        vec![
+            ClaudeCode,
+            OpenCode,
+            Gemini,
+            Antigravity,
+            AgentId::ClaudeDesktop
+        ]
     );
     // Nothing of Codex's beyond the failed step: no line in its AGENTS.md.
     assert!(!has_instructions(&r.env(), Codex));
@@ -486,7 +493,7 @@ fn the_report_says_each_agents_state() {
         .into_iter()
         .map(|(a, health, text)| (a, (health, text)))
         .collect();
-    assert_eq!(report.len(), 5, "{report:?}");
+    assert_eq!(report.len(), 6, "{report:?}");
     assert_eq!(
         report[&ClaudeCode],
         (Health::Ok, "conectado (MCP)".to_owned())

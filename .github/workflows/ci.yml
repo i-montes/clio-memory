@@ -20,8 +20,12 @@ jobs:
       # One OS failing must not hide the other's result: a cancelled job verified nothing.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # The same shell on Windows too (Git Bash): PowerShell may eat the `--` before clippy's flags.
+    defaults:
+      run:
+        shell: bash
     env:
       # The cloud's end-to-end tests run the Worker under Node (cloud/dev-server.mjs): here they
       # fail without it instead of being skipped.

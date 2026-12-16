@@ -369,6 +369,24 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
             Ok(None) => format!("info demonio: {}", crate::not_running()),
             Err(e) => format!("FAIL demonio: {}", clean(e)),
         });
+        if cfg!(windows) {
+            line(
+                "info archivos: en Windows la memoria la protege la carpeta del perfil (no hay permisos por archivo)",
+            );
+            // ONNX Runtime's DLL needs the Visual C++ runtime, which not every Windows has.
+            let vc = std::env::var_os("SystemRoot").map(|r| {
+                std::path::Path::new(&r)
+                    .join("System32")
+                    .join("msvcp140.dll")
+            });
+            if machine.is_some_and(|env| clio_memory::setup::runtime_library(&env.home).is_file())
+                && vc.is_some_and(|p| !p.is_file())
+            {
+                line(
+                    "--   modelo: Granite necesita el Visual C++ Redistributable (https://aka.ms/vs/17/release/vc_redist.x64.exe)",
+                );
+            }
+        }
         // What is set, not whether Temis answers: `setup temis --check` calls it, `doctor` never.
         let env = |k: &str| std::env::var(k).ok();
         let local = !clio_memory::temis::is_explicit(data_of(&cli.db), &env)

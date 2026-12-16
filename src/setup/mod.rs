@@ -778,7 +778,8 @@ const ORT_MACOS_ARM64: Archive = ort(
 // Microsoft's own Windows zip of 1.31.1, mirrored unchanged: `<top>/lib/onnxruntime.dll`.
 const ORT_WINDOWS_X64: Archive = ort(
     concat!(
-        "https://github.com/i-montes/clio-memory/releases/download/onnxruntime-1.31.1/",
+        // its own release: `onnxruntime-1.31.1` is immutable
+        "https://github.com/i-montes/clio-memory/releases/download/onnxruntime-1.31.1-windows/",
         "onnxruntime-win-x64-1.31.1.zip"
     ),
     "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c",

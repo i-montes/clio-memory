@@ -25,6 +25,12 @@ use clio_memory::setup::agents::{AgentId, Env};
 
 fn main() -> ExitCode {
     let _ = clio_memory::private_runtime();
+    // install.ps1 renames a running binary aside (Windows locks it); gone once that one has left.
+    if cfg!(windows)
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = std::fs::remove_file(exe.with_file_name("clio-memory.old.exe"));
+    }
     match args::parse(std::env::args().skip(1)) {
         Ok(args::Parsed::Help) => {
             output::line(args::USAGE);

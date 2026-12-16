@@ -149,7 +149,7 @@ fn cli_disconnect(
 }
 
 fn program(env: &Env, name: &str) -> Result<PathBuf, String> {
-    env.program(name)
+    crate::platform::program(env.path.iter().cloned(), name)
         .ok_or_else(|| format!("no se encontró `{name}` en el PATH"))
 }
 

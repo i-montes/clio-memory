@@ -42,11 +42,14 @@ pub fn config_path(data: &Path) -> PathBuf {
 pub const DEFAULT_URL: &str = "https://api.imontes.dev/temis";
 /// Clio's vault keeps the key as this secret, for this tool towards the URL's server
 /// (`clio vault put temis --dest jev:api.imontes.dev`).
+#[cfg(unix)]
 const VAULT_SECRET: &str = "temis";
+#[cfg(unix)]
 const VAULT_TOOL: &str = "jev";
 /// Clio's gateway socket, under `XDG_RUNTIME_DIR`.
 const VAULT_SOCKET: &str = "clio/vault-gateway.sock";
 /// A vault that does not answer in this long is no vault: the sleep goes on with the file.
+#[cfg(unix)]
 const VAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn var(env: &dyn Fn(&str) -> Option<String>, k: &str) -> Option<String> {
@@ -128,6 +131,7 @@ fn host_of(url: &str) -> Option<&str> {
 /// The key Clio's vault gives Jev's tool towards `domain` (one JSON line each way, as
 /// `clio-vault`'s client speaks), or `None`: no vault, locked, refused, slow or unreadable. No
 /// error leaves here, so none can carry the key.
+#[cfg(unix)]
 fn from_vault(socket: &Path, domain: &str) -> Option<String> {
     use std::io::{BufRead, BufReader, Read};
     let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
@@ -148,6 +152,12 @@ fn from_vault(socket: &Path, domain: &str) -> Option<String> {
     }
     let token = v["data"]["value"].as_str()?.trim();
     (!token.is_empty()).then(|| token.to_owned())
+}
+
+/// No Clio on Windows, so no vault (its socket is a Unix one): Temis goes on without it.
+#[cfg(windows)]
+fn from_vault(_socket: &Path, _domain: &str) -> Option<String> {
+    None
 }
 
 /// What the hosts use: a server the person named (`is_explicit`) as today; else the local Temis

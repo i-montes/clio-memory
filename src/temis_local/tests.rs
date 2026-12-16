@@ -274,7 +274,8 @@ fn model_dir() -> Option<PathBuf> {
 }
 
 // A file that is not the one `setup` verified (corrupt, swapped) is refused at load: one byte of
-// `config.json` is enough.
+// `config.json` is enough. Unix only: Windows lets few users make symlinks.
+#[cfg(unix)]
 #[test]
 fn a_changed_file_is_refused_at_load() {
     let Some(m) = model_dir() else { return };
@@ -293,7 +294,8 @@ fn a_changed_file_is_refused_at_load() {
 }
 
 // The model is checked each time it is read, the first request's and after it left memory: one
-// swapped in between is refused at the next request, never run.
+// swapped in between is refused at the next request, never run. Unix only, like the one above.
+#[cfg(unix)]
 #[test]
 fn a_model_changed_after_load_is_refused_when_read() {
     let Some(m) = model_dir() else { return };

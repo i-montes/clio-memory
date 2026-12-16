@@ -21,6 +21,7 @@ pub fn private_runtime() -> Result<(), String> {
 
 /// Replaces this process by `exe` with the same arguments and the variable set. Comes back, with
 /// the reason, only if it could not.
+#[cfg(unix)]
 fn run_again(exe: &std::path::Path) -> String {
     use std::os::unix::process::CommandExt;
     std::process::Command::new(exe)
@@ -28,6 +29,21 @@ fn run_again(exe: &std::path::Path) -> String {
         .env(ORT_TELEMETRY_VAR, "1")
         .exec()
         .to_string()
+}
+
+/// Windows has no `exec`: runs `exe` as a child with the same arguments, standard input, output
+/// and error and the variable set, and exits with its code. Comes back, with the reason, only if
+/// it could not start it.
+#[cfg(windows)]
+fn run_again(exe: &std::path::Path) -> String {
+    match std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env(ORT_TELEMETRY_VAR, "1")
+        .status()
+    {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => e.to_string(),
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # clio-memory en Windows
 
-Fecha: 2026-12-16 · Estado: **borrador, para aprobar** · Va entre la entrega 2 y la 3 de [la colmena](2026-12-14-colmena-design.md), según el orden acordado el 2026-12-15. La razón de ese orden: la entrega 3 agrega más trabajo al demonio y a la copia local, y así esa parte local se escribe una sola vez para los tres sistemas.
+Fecha: 2026-12-16 · Estado: **aprobado** (Iván, 2026-12-16; plan en `docs/superpowers/plans/2026-12-16-windows.md`) · Va entre la entrega 2 y la 3 de [la colmena](2026-12-14-colmena-design.md), según el orden acordado el 2026-12-15. La razón de ese orden: la entrega 3 agrega más trabajo al demonio y a la copia local, y así esa parte local se escribe una sola vez para los tres sistemas.
 
 ## Intención
 

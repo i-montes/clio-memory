@@ -3,6 +3,9 @@
 //! temporary home, with fake `claude`, `codex` and `gemini` and the folders of OpenCode and
 //! Antigravity.
 
+// Unix only: the programs it fakes (claude, codex, curl, wrangler) are `sh` scripts.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;

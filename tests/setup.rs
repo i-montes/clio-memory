@@ -2,6 +2,9 @@
 //! `clio-memory setup`: Claude Code through its own command line (a fake `claude` here, which
 //! records what it was asked), and the vector model through a fake download.
 
+// Unix only: the programs it fakes (claude, codex, curl, wrangler) are `sh` scripts.
+#![cfg(unix)]
+
 mod common;
 
 #[cfg(unix)]

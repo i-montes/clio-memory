@@ -295,6 +295,8 @@ fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(log)
         .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        // Without it the daemon runs itself again as a child (no `exec` on Windows): one process.
+        .env(crate::privacy::ORT_TELEMETRY_VAR, "1")
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
         // It outlives its client, and a working folder cannot be deleted on Windows: the data
         // folder must stay deletable (`uninstall --data`, a test's), so the system's temp folder.

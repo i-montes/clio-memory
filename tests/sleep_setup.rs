@@ -238,6 +238,7 @@ fn cli_sleep_dry_run_prints_and_writes_nothing() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn doctor_says_when_it_last_slept() {
     let t = tempfile::tempdir().unwrap();
     let mut s = Session::new(t.path().to_path_buf(), None, "mcp:prueba".into());

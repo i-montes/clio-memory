@@ -178,6 +178,7 @@ fn a_dead_socket_file_is_replaced() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_socket_path_that_is_too_long_is_said() {
     let long = Path::new("/tmp").join("x".repeat(115));
     let err = socket_path(&long, None).unwrap_err();
@@ -219,6 +220,7 @@ fn it_leaves_when_its_data_folder_is_gone() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_daemon_whose_socket_file_is_deleted_leaves_and_another_takes_over() {
     let f = folder("30");
     let a = f.status()["pid"].as_u64().unwrap();
@@ -674,6 +676,7 @@ fn a_relative_exe_is_found_from_the_clients_folder() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_daemon_that_cannot_start_points_at_its_log() {
     let f = folder("30");
     let launch = Launch {
@@ -813,6 +816,7 @@ fn eventually(done: impl Fn() -> bool) -> bool {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn the_daemon_uploads_shortly_after_a_write() {
     let (f, bin) = linked("", "1000");
     // two writes inside the delay: one pass, later, carries both
@@ -834,6 +838,7 @@ fn the_daemon_uploads_shortly_after_a_write() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn the_daemon_answers_before_it_uploads() {
     let (f, bin) = linked(TWO_SECONDS_A_CALL, "0");
     f.status();
@@ -850,6 +855,7 @@ fn the_daemon_answers_before_it_uploads() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_write_during_a_pass_goes_up_after_it() {
     // 2 s a call: the first pass runs from 2 s to 8 s and reads the memory at 4 s
     let (f, bin) = linked(TWO_SECONDS_A_CALL, "2000");

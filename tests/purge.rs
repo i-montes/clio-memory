@@ -644,6 +644,7 @@ fn purge_erases_the_title_and_the_category_from_every_snapshot() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn purge_says_whether_the_cloud_got_it() {
     let refused = "la nube no aceptó el cambio: unauthorized (clio-memory doctor lo explica)";
     let displaced = "aviso: la nube no recibe lo de este equipo: ahora escribe «sobremesa» (clio-memory doctor lo explica)";
@@ -698,6 +699,7 @@ fn purge_says_whether_the_cloud_got_it() {
 
 // Another pass holds the cloud's lock: the purge is not offline, it goes up with the next pass.
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn purge_while_another_pass_uploads_says_the_next_takes_it() {
     let t = short_dir();
     let (data, bin) = (t.path().join("data"), t.path().join("bin"));

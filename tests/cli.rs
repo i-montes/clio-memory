@@ -90,6 +90,7 @@ fn populated() -> Fixture {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn no_command_or_unknown_command_exits_2_with_usage() {
     let f = populated();
     let o = run(None, &[]);
@@ -2953,6 +2954,7 @@ impl Cloudy {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_persons_write_uploads_before_it_ends() {
     let c = cloudy();
     fakes::fake_cloud_curl(&c.bin, "");
@@ -2965,6 +2967,7 @@ fn a_persons_write_uploads_before_it_ends() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_write_ends_well_with_the_cloud_down() {
     let (down, off) = (cloudy(), cloudy());
     fakes::fake_cloud_curl(
@@ -3031,6 +3034,7 @@ fn a_displaced_device_says_so_on_every_write() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn mcp_without_a_daemon_uploads_when_its_input_ends() {
     use std::io::Write;
     let c = cloudy();
@@ -3095,6 +3099,7 @@ fn now_secs() -> i64 {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn doctor_says_where_the_cloud_stands() {
     let c = cloudy();
     for text in ["vive en Medellín", "usa cargo test"] {

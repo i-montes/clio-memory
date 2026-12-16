@@ -44,6 +44,19 @@ jobs:
       # Windows lints the code, not the tests: those gated to Unix leave helpers unused there.
       - run: cargo clippy --locked ${{ matrix.os == 'windows-latest' && '--lib --bins' || '--all-targets' }} --features telemetry,model2vec,granite -- -D warnings
       - run: cargo test --locked --features telemetry,model2vec,granite --no-fail-fast
+      # TEMPORARY (Windows bring-up): does the daemon start, and what does its log say?
+      - name: the daemon on Windows
+        if: always() && matrix.os == 'windows-latest'
+        run: |
+          d="$USERPROFILE/clio-diag"; mkdir -p "$d"
+          export CLIO_MEMORY_DATA="$(cygpath -w "$d")"
+          exe=target/debug/clio-memory.exe
+          "$exe" m save "diagnóstico del demonio en windows" || echo "save exit $?"
+          sleep 3; ls -la "$d"
+          echo "--- daemon.log"; cat "$d/daemon.log" || true
+          echo "--- daemon.port"; cat "$d/daemon.port" || true
+          "$exe" m search diagnóstico || echo "search exit $?"
+          echo "--- daemon.log"; cat "$d/daemon.log" || true
       # The library as Clio takes it: without the binary's parts (`cli`).
       - run: cargo clippy --locked --lib --no-default-features --features model2vec,granite,telemetry -- -D warnings
       # The engine core as the hive's Durable Object takes it (docs/superpowers/specs/2026-12-14-colmena-design.md).

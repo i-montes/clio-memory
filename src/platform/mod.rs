@@ -11,6 +11,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+mod program;
+pub use program::*;
+
 #[cfg(not(any(unix, windows)))]
 compile_error!(
     "clio-memory has no platform module for this OS; see docs/superpowers/specs/2026-12-16-windows-design.md"

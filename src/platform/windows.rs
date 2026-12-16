@@ -78,7 +78,7 @@ pub fn try_lock_writer(db_path: &Path) -> Result<WriterLock> {
 /// Takes an exclusive, non-blocking lock on `path` (created if missing), held while the file is
 /// open; `None` when another process holds it.
 pub fn try_lock(path: &Path) -> Result<Option<File>> {
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let file = lock_file(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -89,9 +89,14 @@ pub fn try_lock(path: &Path) -> Result<Option<File>> {
 /// Takes an exclusive lock on `path` (created if missing), waiting for whoever holds it; held
 /// while the file is open.
 pub fn lock(path: &Path) -> Result<File> {
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let file = lock_file(path)?;
     file.lock()?;
     Ok(file)
+}
+
+/// The lock file, opened for writing: Windows refuses a lock on a handle that only appends.
+fn lock_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().create(true).write(true).open(path)
 }
 
 /// Options for a private file: the profile folder's ACL is what keeps it private.

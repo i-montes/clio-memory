@@ -390,9 +390,10 @@ pub fn overdue(data: &Path, now: i64) -> Option<i64> {
 fn sleep_lock(db: &Path) -> Result<Option<std::fs::File>, String> {
     let mut name = db.as_os_str().to_owned();
     name.push(".sleep.lock");
+    // write, not append: Windows refuses a lock on a handle that only appends
     let file = crate::platform::private_open_options()
         .create(true)
-        .append(true)
+        .write(true)
         .open(PathBuf::from(&name))
         .map_err(|e| format!("{}: {e}", PathBuf::from(&name).display()))?;
     match file.try_lock() {

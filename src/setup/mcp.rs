@@ -1,7 +1,7 @@
 //! The `clio-memory` MCP server in each agent's configuration.
 //!
 //! Claude Code, Codex and Gemini CLI are driven through their own command line (`mcp add` and
-//! `mcp remove`); OpenCode and Antigravity have none, so their JSON config is edited, touching
+//! `mcp remove`); OpenCode, Antigravity and Claude Desktop have none, so their JSON config is edited, touching
 //! only our key. The server is always the binary's absolute path and `mcp` as separate arguments,
 //! never one string, so a path with spaces stays whole.
 
@@ -63,6 +63,10 @@ pub fn mcp_state(env: &Env, agent: AgentId) -> Result<McpState, String> {
             let entry = json_entry(&antigravity_config(env), "mcpServers")?;
             Ok(entry.map_or(McpState::Absent, |e| command_args_entry(exe, &e)))
         }
+        AgentId::ClaudeDesktop => {
+            let entry = json_entry(&claude_desktop_config(env), "mcpServers")?;
+            Ok(entry.map_or(McpState::Absent, |e| command_args_entry(exe, &e)))
+        }
     }
 }
 
@@ -80,6 +84,11 @@ pub fn mcp_connect(env: &Env, agent: AgentId) -> Result<(), String> {
         ),
         AgentId::Antigravity => json_set(
             &antigravity_config(env),
+            "mcpServers",
+            Some(json!({"command": exe, "args": ["mcp"]})),
+        ),
+        AgentId::ClaudeDesktop => json_set(
+            &claude_desktop_config(env),
             "mcpServers",
             Some(json!({"command": exe, "args": ["mcp"]})),
         ),
@@ -121,6 +130,7 @@ pub fn mcp_disconnect(env: &Env, agent: AgentId) -> Result<(), String> {
     match agent {
         AgentId::OpenCode => json_set(&opencode_config(&env.home), "mcp", None),
         AgentId::Antigravity => json_set(&antigravity_config(env), "mcpServers", None),
+        AgentId::ClaudeDesktop => json_set(&claude_desktop_config(env), "mcpServers", None),
         AgentId::ClaudeCode => cli_disconnect(env, agent, || {
             run_program(&claude(env)?, &["mcp", "remove", "--scope", "user", NAME])
         }),
@@ -177,6 +187,11 @@ fn gemini_settings(env: &Env) -> PathBuf {
 
 fn antigravity_config(env: &Env) -> PathBuf {
     env.home.join(".gemini/config/mcp_config.json")
+}
+
+/// Read by Claude Desktop's chat and its Code tab when the app starts.
+fn claude_desktop_config(env: &Env) -> PathBuf {
+    super::agents::claude_desktop_dir(&env.home).join("claude_desktop_config.json")
 }
 
 /// Whether the agent has the entry switched off: OpenCode's and Codex's `"enabled": false`, the

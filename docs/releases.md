@@ -17,6 +17,10 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.18.1
+
+- **Claude Desktop.** `setup` lo detecta por su carpeta (`%APPDATA%\Claude` en Windows, `~/Library/Application Support/Claude` en macOS) y lo conecta por MCP en `claude_desktop_config.json`, que crea si falta. Eso le da la memoria al chat y a la pestaña Code, que además lee la skill de `~/.claude/skills`, sin tener Claude Code instalado ni editar nada a mano. Hay que reiniciar Claude Desktop después; el paso lo dice. Cowork solo usa las skills de la cuenta de claude.ai: ahí la skill hay que subirla a mano. Detalle en [instalador.md](instalador.md#claude-desktop).
+
 ### v0.18.0
 
 - **Windows x64.** Se instala desde PowerShell con `install.ps1` (la línea está en el README) y funciona como en Linux y macOS:

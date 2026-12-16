@@ -1,12 +1,12 @@
 # Qué toca el instalador en cada agente
 
-clio-memory se conecta a cinco agentes: Claude Code, OpenCode, Codex, Gemini CLI y Antigravity (el IDE y su CLI `agy`). Esta página dice, agente por agente, qué archivos toca, qué comandos corre y qué deja como estaba. Todo sale del código de `src/setup/`; lo que no se pudo comprobar en una máquina real está marcado como «sin verificar».
+clio-memory se conecta a seis agentes: Claude Code, OpenCode, Codex, Gemini CLI, Antigravity (el IDE y su CLI `agy`) y Claude Desktop (su chat y su pestaña Code). Esta página dice, agente por agente, qué archivos toca, qué comandos corre y qué deja como estaba. Todo sale del código de `src/setup/`; lo que no se pudo comprobar en una máquina real está marcado como «sin verificar».
 
 Los comandos que lo hacen:
 
 - `clio-memory setup` es el flujo completo: elige agentes, modelo y línea de instrucciones, y conecta, instala el modelo y el sueño. Es lo que `install.sh` lanza al terminar. Sus banderas están en [Modo sin terminal](#modo-sin-terminal).
 - `clio-memory setup claude-code` conecta solo Claude Code, con el sueño.
-- `clio-memory uninstall` y `clio-memory doctor` conocen a los cinco agentes.
+- `clio-memory uninstall` y `clio-memory doctor` conocen a los seis agentes.
 
 Cómo se baja e instala el binario (`install.sh`) está en [releases.md](releases.md). `clio-memory update` corre el `install.sh` del último release (`https://github.com/i-montes/clio-memory/releases/latest/download/install.sh`), no el de `main`: es el instalador de la misma versión que el binario que baja. La línea de `curl … | sh` de abajo sigue apuntando a `main`.
 
@@ -19,6 +19,7 @@ Cómo se baja e instala el binario (`install.sh`) está en [releases.md](release
 | Codex | `codex` en el `PATH` | `codex mcp add clio-memory -- <bin> mcp` | `~/.codex/AGENTS.md` (o `$CODEX_HOME/AGENTS.md`) |
 | Gemini CLI | `gemini` en el `PATH` | `gemini mcp add -s user clio-memory <bin> mcp` | `~/.gemini/GEMINI.md` |
 | Antigravity | `agy` o `antigravity` en el `PATH`, o la carpeta `~/.gemini/config/` | se edita `~/.gemini/config/mcp_config.json` | `~/.gemini/GEMINI.md` (la misma de Gemini CLI) |
+| Claude Desktop | su carpeta: `%APPDATA%\Claude` (Windows), `~/Library/Application Support/Claude` (macOS), `~/.config/Claude` (Linux) | se edita `claude_desktop_config.json` en esa carpeta (se crea si falta) | `~/.claude/CLAUDE.md` (la misma de Claude Code; la lee su pestaña Code) |
 
 `<bin>` es la ruta absoluta de este binario, y el servidor es siempre `<bin> mcp`. La skill va donde dice [la sección de la skill](#dónde-va-la-skill). El servidor solo se registra si el agente se conecta por MCP (ver [los dos modos](#los-dos-modos)). Detectar un agente nunca lo ejecuta: solo mira el `PATH` y esas carpetas. Si el programa existe pero falla, ese paso queda en ✖ con el motivo y los demás agentes siguen.
 
@@ -33,6 +34,7 @@ Cada agente se conecta por **skill** (sin servidor: el agente corre `clio-memory
 | Codex | MCP | quita nuestro servidor y anota el modo | el servidor; anota el modo |
 | Gemini CLI | MCP | ídem | ídem |
 | Antigravity | MCP | quita nuestra entrada de `mcp_config.json` y anota el modo | la entrada; anota el modo |
+| Claude Desktop | MCP, siempre | — (su chat no corre órdenes: aunque se pida skill, queda por MCP) | la entrada; anota el modo |
 
 En los dos modos, además, la skill y la línea de instrucciones (de `--instructions`) van como siempre.
 
@@ -97,6 +99,13 @@ OpenCode no tiene un comando para registrar un MCP, así que se edita su configu
 - La línea va en `~/.gemini/GEMINI.md`, el mismo archivo de Gemini CLI. Se escribe una vez, y al desconectar uno de los dos la línea se queda mientras el otro siga conectado.
 - Sin verificar: la ruta de `mcp_config.json` y la de la skill salen de la documentación; `agy` no está instalado en la máquina donde se probó.
 
+### Claude Desktop
+
+- Archivo: `claude_desktop_config.json` en la carpeta de la app (tabla de arriba). Entrada: `mcpServers.clio-memory = {"command": "<bin>", "args": ["mcp"]}`. La app crea la carpeta al abrirse la primera vez, pero el archivo solo cuando alguien configura un servidor: `setup` lo crea si falta y no toca nada más de lo que haya.
+- Lo leen el chat y la pestaña Code (que es Claude Code y lee también `~/.claude/skills` y `~/.claude/CLAUDE.md`), y solo al arrancar: el paso dice que hay que reiniciar Claude Desktop.
+- Cowork no lee la skill del disco, solo las de la cuenta de claude.ai: para que la use, hay que subirla en Customize → Skills. La documentación no dice si Cowork usa los servidores MCP locales.
+- Sin verificar: no se probó en una máquina con Claude Desktop. Un informe no oficial dice que la versión de la Microsoft Store lee una copia aparte de `%APPDATA%`; ahí la entrada no se vería.
+
 ## Archivos de otros programas
 
 Los JSON que se editan (`opencode.json`, `mcp_config.json`) se tratan con cuidado:
@@ -126,7 +135,7 @@ La skill es una sola, igual para todos los agentes (`skill/SKILL.md`). Las carpe
 
 | Carpeta | La leen |
 |---|---|
-| `~/.claude/skills/clio-memory/` | Claude Code, OpenCode |
+| `~/.claude/skills/clio-memory/` | Claude Code, OpenCode, Claude Desktop (su pestaña Code) |
 | `~/.config/opencode/skills/clio-memory/` | OpenCode |
 | `~/.agents/skills/clio-memory/` | OpenCode, Codex, Gemini CLI |
 | `~/.gemini/config/skills/clio-memory/` | Antigravity |
@@ -141,7 +150,7 @@ De los conjuntos de carpetas que cubren a todos, se elige el que deja a menos ag
 | Codex y Gemini CLI | `~/.agents/skills` |
 | Claude Code, OpenCode y Codex | `~/.claude/skills` y `~/.agents/skills` |
 | Gemini CLI y Antigravity | `~/.agents/skills` y `~/.gemini/config/skills` |
-| Los cinco | `~/.claude/skills`, `~/.agents/skills` y `~/.gemini/config/skills` |
+| Los seis | `~/.claude/skills`, `~/.agents/skills` y `~/.gemini/config/skills` |
 
 Codex y Gemini CLI solos van a `~/.agents/skills`, y Antigravity solo a `~/.gemini/config/skills`. Gemini CLI también lee `~/.gemini/skills` según su documentación, pero el instalador nunca escribe ahí: lo cubre con `~/.agents/skills` para no repetir la skill.
 
@@ -403,8 +412,9 @@ Qué manda de verdad cada agente se ve en la firma de un recuerdo guardado desde
 | Codex | — | sin verificar |
 | Gemini CLI | — | sin verificar |
 | Antigravity | — | sin verificar |
+| Claude Desktop | — | sin verificar |
 
-Los otros cuatro quedan «sin verificar»: no hay ningún recuerdo guardado desde ellos en esa memoria, y no se corrieron los agentes para generarlo. Para comprobarlo, guarda un recuerdo desde el agente y mira `clio-memory history <id>`.
+Los otros cinco quedan «sin verificar»: no hay ningún recuerdo guardado desde ellos en esa memoria, y no se corrieron los agentes para generarlo. Para comprobarlo, guarda un recuerdo desde el agente y mira `clio-memory history <id>`.
 
 ## La comprobación en cada agente
 

@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
-//! The five agents: where each one reads skills from, how many copies of the skill that takes,
+//! The six agents: where each one reads skills from, how many copies of the skill that takes,
 //! and how an old or foreign copy is treated. Everything runs under a temporary home.
 
 #[cfg(unix)]
@@ -75,7 +75,14 @@ fn agent_keys_and_labels_round_trip() {
     let keys: Vec<&str> = AgentId::ALL.iter().map(|a| a.key()).collect();
     assert_eq!(
         keys,
-        ["claude-code", "opencode", "codex", "gemini", "antigravity"]
+        [
+            "claude-code",
+            "opencode",
+            "codex",
+            "gemini",
+            "antigravity",
+            "claude-desktop"
+        ]
     );
     let labels: Vec<&str> = AgentId::ALL.iter().map(|a| a.label()).collect();
     assert_eq!(
@@ -85,7 +92,8 @@ fn agent_keys_and_labels_round_trip() {
             "OpenCode",
             "Codex",
             "Gemini CLI",
-            "Antigravity"
+            "Antigravity",
+            "Claude Desktop"
         ]
     );
     for a in AgentId::ALL {
@@ -455,4 +463,62 @@ fn another_clio_memory_first_on_the_path_is_found() {
     );
     assert_eq!(shadowing(&env(vec![links, cargo_dir])), None);
     assert_eq!(shadowing(&env(vec![])), None);
+}
+
+/// Found by the folder the app makes on its first start; connected by writing its config (made if
+/// missing) and touching nothing else there; always by MCP, since its chat runs no commands.
+#[test]
+fn claude_desktop_is_found_by_its_folder_and_connected_through_its_config() {
+    use clio_memory::setup::agents::claude_desktop_dir;
+    use clio_memory::setup::mcp::{McpState, mcp_connect, mcp_disconnect, mcp_state};
+    use clio_memory::setup::modes::{Mode, resolve};
+    let t = tempfile::tempdir().unwrap();
+    let svc = |_: &[&str]| -> Result<(), String> { Ok(()) };
+    let env = env_with(t.path(), vec![], None, &svc);
+    assert_eq!(detect(&env), vec![]);
+
+    let dir = claude_desktop_dir(t.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(
+        detect(&env),
+        vec![Found {
+            agent: AgentId::ClaudeDesktop,
+            at: dir.clone()
+        }]
+    );
+    let config = dir.join("claude_desktop_config.json");
+    assert_eq!(
+        mcp_state(&env, AgentId::ClaudeDesktop).unwrap(),
+        McpState::Absent
+    );
+    mcp_connect(&env, AgentId::ClaudeDesktop).unwrap();
+    assert!(config.is_file(), "made when missing");
+    assert_eq!(
+        mcp_state(&env, AgentId::ClaudeDesktop).unwrap(),
+        McpState::Ours
+    );
+
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        json["mcpServers"]["clio-memory"],
+        serde_json::json!({"command": "/x/clio-memory", "args": ["mcp"]})
+    );
+    json["globalShortcut"] = "Ctrl+Space".into();
+    json["mcpServers"]["other"] = serde_json::json!({"command": "other"});
+    std::fs::write(&config, json.to_string()).unwrap();
+    mcp_disconnect(&env, AgentId::ClaudeDesktop).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(json["globalShortcut"], "Ctrl+Space");
+    assert_eq!(json["mcpServers"]["other"]["command"], "other");
+    assert!(json["mcpServers"].get("clio-memory").is_none());
+
+    let chosen = resolve(
+        &env,
+        Some(Mode::Skill),
+        &Default::default(),
+        AgentId::ClaudeDesktop,
+    );
+    assert_eq!(chosen, (Mode::Mcp, None));
 }

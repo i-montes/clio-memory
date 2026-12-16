@@ -1,4 +1,4 @@
-//! The five agents clio-memory connects to, and how each one is found on this machine.
+//! The six agents clio-memory connects to, and how each one is found on this machine.
 //!
 //! Detection is by program on the `PATH` (or a known folder for the agents that keep one), never
 //! by running anything: a program that exists but fails is the connecting step's problem, which
@@ -14,15 +14,18 @@ pub enum AgentId {
     Codex,
     Gemini,
     Antigravity,
+    /// The desktop app: its chat and its Code tab read the same MCP config.
+    ClaudeDesktop,
 }
 
 impl AgentId {
-    pub const ALL: [AgentId; 5] = [
+    pub const ALL: [AgentId; 6] = [
         AgentId::ClaudeCode,
         AgentId::OpenCode,
         AgentId::Codex,
         AgentId::Gemini,
         AgentId::Antigravity,
+        AgentId::ClaudeDesktop,
     ];
 
     /// The name used on the command line (`--agent codex`).
@@ -33,6 +36,7 @@ impl AgentId {
             AgentId::Codex => "codex",
             AgentId::Gemini => "gemini",
             AgentId::Antigravity => "antigravity",
+            AgentId::ClaudeDesktop => "claude-desktop",
         }
     }
 
@@ -44,6 +48,7 @@ impl AgentId {
             AgentId::Codex => "Codex",
             AgentId::Gemini => "Gemini CLI",
             AgentId::Antigravity => "Antigravity",
+            AgentId::ClaudeDesktop => "Claude Desktop",
         }
     }
 
@@ -160,6 +165,18 @@ pub struct Found {
     pub at: PathBuf,
 }
 
+/// Claude Desktop's folder, where its `claude_desktop_config.json` goes (it makes the folder on
+/// its first start, the file only when a server is configured).
+pub fn claude_desktop_dir(home: &std::path::Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join("AppData/Roaming/Claude")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Claude")
+    } else {
+        home.join(".config/Claude")
+    }
+}
+
 /// The agents present on this machine, in the order of `AgentId::ALL`.
 pub fn detect(env: &Env) -> Vec<Found> {
     let folder = |rel: &str| Some(env.home.join(rel)).filter(|p| p.is_dir());
@@ -178,6 +195,9 @@ pub fn detect(env: &Env) -> Vec<Found> {
                     .program("agy")
                     .or_else(|| env.program("antigravity"))
                     .or_else(|| folder(".gemini/config")),
+                AgentId::ClaudeDesktop => {
+                    Some(claude_desktop_dir(&env.home)).filter(|p| p.is_dir())
+                }
             };
             at.map(|at| Found { agent, at })
         })

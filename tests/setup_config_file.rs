@@ -2,6 +2,7 @@
 //! Editing an agent's JSON config: only our key changes, everything else keeps its place, a file
 //! with comments is refused untouched, and permission bits survive.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -12,6 +13,7 @@ fn keys(v: &Value) -> Vec<&str> {
     v.as_object().unwrap().keys().map(String::as_str).collect()
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -74,6 +76,7 @@ fn comments_are_refused_and_nothing_is_written() {
 }
 
 #[test]
+#[cfg(unix)]
 fn mode_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("settings.json");
@@ -86,6 +89,7 @@ fn mode_is_kept() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_new_file_is_private_and_its_folders_are_created() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("a/b/mcp_config.json");
@@ -114,6 +118,7 @@ fn opencode_config_prefers_json_and_falls_back_to_jsonc() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_symlinked_config_is_written_through() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("dotfiles/opencode.json");

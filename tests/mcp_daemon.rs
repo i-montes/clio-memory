@@ -233,7 +233,9 @@ fn a_socket_path_too_long_falls_back() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_daemon_that_refuses_the_request_is_not_an_answer() {
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     let f = folder();
     std::fs::create_dir(&f.data).unwrap();
@@ -261,7 +263,9 @@ fn a_daemon_that_refuses_the_request_is_not_an_answer() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_daemon_that_dies_mid_call_is_replaced_and_the_call_answered() {
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     let f = folder();
     std::fs::create_dir(&f.data).unwrap();
@@ -365,7 +369,9 @@ fn a_relative_data_folder_reaches_its_daemon() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_daemon_that_hangs_is_not_waited_for() {
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     use std::time::{Duration, Instant};
     let f = folder();

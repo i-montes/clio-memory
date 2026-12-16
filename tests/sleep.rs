@@ -400,6 +400,7 @@ fn a_merger_with_no_group_does_not_take_the_turn() {
 }
 
 #[test]
+#[cfg(unix)]
 fn two_sleeps_of_a_day_share_one_report() {
     let n = night();
     let secret = {
@@ -426,6 +427,7 @@ fn two_sleeps_of_a_day_share_one_report() {
     }
     let copy = n.data.join(format!("sleep/memory-{}.db", night_of(NOW)));
     let made = |p: &Path| {
+        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::metadata(p).unwrap();
         (

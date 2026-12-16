@@ -447,7 +447,9 @@ fn unreadable_instructions_file_is_an_error_not_overwritten() {
 }
 
 #[test]
+#[cfg(unix)]
 fn writing_the_line_keeps_the_files_mode() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let r = rig();
     let env = r.env();
@@ -503,6 +505,7 @@ fn codex_removal_takes_the_line_from_both_files() {
 // A file that had only our line (setup created it) does not stay behind empty; one with more
 // keeps the rest, and one that is a link (a dotfiles repository) is emptied, not unlinked.
 #[test]
+#[cfg(unix)]
 fn a_file_left_empty_is_deleted() {
     let r = rig();
     let env = r.env();

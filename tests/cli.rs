@@ -558,7 +558,9 @@ fn run_jobs_will_not_fail_embed_jobs_it_cannot_run() {
 
 // S-23: a backup made from the command line is 0600 and never overwrites
 #[test]
+#[cfg(unix)]
 fn backup_creates_a_private_copy_that_opens() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let (dir, db) = closed(); // has a pending Embed job the backup must not run
     let copy = dir.path().join("copy.db");
@@ -587,7 +589,9 @@ fn backup_creates_a_private_copy_that_opens() {
 
 // S-23: an export made from the command line is 0600
 #[test]
+#[cfg(unix)]
 fn export_then_import_through_the_cli_round_trips() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let (dir, db) = closed();
     let dump = dir.path().join("dump.jsonl");
@@ -994,6 +998,7 @@ fn an_agent_cannot_purge() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_agent_cannot_uninstall_the_data() {
     let m = machine();
     // Isolated like `Machine::run`: should the guard fail, nothing real is uninstalled.
@@ -1096,6 +1101,7 @@ fn without_db_the_default_file_is_used() {
 }
 
 #[test]
+#[cfg(unix)]
 fn without_home_or_clio_memory_data_nothing_is_created_in_the_current_folder() {
     let dir = tempfile::tempdir().unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_clio-memory"))
@@ -1124,7 +1130,9 @@ struct Machine {
     exe: std::path::PathBuf,
 }
 
+#[cfg(unix)]
 fn machine() -> Machine {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let t = short_dir();
     let home = t.path().join("home");
@@ -1199,6 +1207,7 @@ impl Machine {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_data_needs_yes_without_tty() {
     let m = machine();
     let config = m.opencode_connected();
@@ -1214,6 +1223,7 @@ fn uninstall_data_needs_yes_without_tty() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_with_data_and_yes_takes_everything_out() {
     let m = machine();
     let config = m.opencode_connected();
@@ -1245,6 +1255,7 @@ fn uninstall_with_data_and_yes_takes_everything_out() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_without_data_keeps_the_memory_and_takes_the_agents_listed() {
     let m = machine();
     let config = m.opencode_connected();
@@ -1269,7 +1280,9 @@ fn uninstall_without_data_keeps_the_memory_and_takes_the_agents_listed() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_lists_agents() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let m = machine();
     m.opencode_connected();
@@ -1322,6 +1335,7 @@ fn doctor_lists_agents() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_data_deletes_only_the_memorys_files() {
     let m = machine();
     // The memory's own files, and its sleep's folder...
@@ -1365,7 +1379,9 @@ fn uninstall_data_deletes_only_the_memorys_files() {
 /// tools the fakes use), Codex's home in the temporary folder, fake `systemctl` and `launchctl`
 /// for the sleep, and `CLIO_MEMORY_CLAUDE` at a fake `claude` when `claude` is given (else Claude
 /// Code is nowhere: the `PATH` is only `m.bin`).
+#[cfg(unix)]
 fn setup_on(m: &Machine, claude: Option<&Path>, args: &[&str]) -> Output {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     for tool in ["cat", "grep", "rm", "mkdir", "dirname"] {
         let link = m.bin.join(tool);
@@ -1406,6 +1422,7 @@ fn setup_on(m: &Machine, claude: Option<&Path>, args: &[&str]) -> Output {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_yes_connects_found_agents() {
     let m = machine();
     fakes::fake_codex(&m.bin, false);
@@ -1425,6 +1442,7 @@ fn setup_yes_connects_found_agents() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_agents_flag_only_adds() {
     let m = machine();
     let fakes_dir = m.home.parent().unwrap().join("claude-bin");
@@ -1467,6 +1485,7 @@ fn setup_agents_flag_only_adds() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_unknown_agent_is_usage_error() {
     let m = machine();
     let o = setup_on(&m, None, &["setup", "--yes", "--agents", "cursor"]);
@@ -1480,6 +1499,7 @@ fn setup_unknown_agent_is_usage_error() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_requested_but_missing_agent_fails_only_that_step() {
     let m = machine();
     fakes::fake_codex(&m.bin, false);
@@ -1504,6 +1524,7 @@ fn setup_requested_but_missing_agent_fails_only_that_step() {
 
 // install.sh appends `--yes` when there is no terminal, so a person's own `--yes` comes twice.
 #[test]
+#[cfg(unix)]
 fn setup_accepts_repeated_yes_and_from_installer() {
     let m = machine();
     let o = setup_on(
@@ -1530,6 +1551,7 @@ fn setup_accepts_repeated_yes_and_from_installer() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_flags_that_contradict_are_usage_errors() {
     let m = machine();
     for args in [
@@ -1546,6 +1568,7 @@ fn setup_flags_that_contradict_are_usage_errors() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_model_none_with_nothing_installed_says_text_search() {
     let m = machine();
     let o = setup_on(&m, None, &["setup", "--yes", "--model", "none"]);
@@ -1556,7 +1579,9 @@ fn setup_model_none_with_nothing_installed_says_text_search() {
 }
 
 /// A fake `curl` that logs its call, writes part of the file to `-o` and fails.
+#[cfg(unix)]
 fn fake_failing_curl(bin: &Path) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let curl = bin.join("curl");
     std::fs::write(
@@ -1573,6 +1598,7 @@ fn fake_failing_curl(bin: &Path) {
 // `update` runs `setup --yes`: a Granite of before 0.9 (the full model) keeps Granite and brings the
 // quantized model; the full one is only removed once the new one and its runtime are in place.
 #[test]
+#[cfg(unix)]
 fn setup_yes_brings_an_older_granite_up_to_date() {
     let m = machine();
     fake_failing_curl(&m.bin);
@@ -1599,6 +1625,7 @@ fn setup_yes_brings_an_older_granite_up_to_date() {
 
 // A better or equal model already there: the default asks for nothing to be downloaded.
 #[test]
+#[cfg(unix)]
 fn setup_default_model_downloads_nothing_when_a_good_one_is_installed() {
     let m = machine();
     fake_failing_curl(&m.bin);
@@ -1625,6 +1652,7 @@ fn setup_default_model_downloads_nothing_when_a_good_one_is_installed() {
 // A download that breaks: its step says so, nothing half-downloaded stays, the agents are
 // connected anyway, and the exit code is not 0.
 #[test]
+#[cfg(unix)]
 fn setup_failed_download_leaves_no_partial_file_and_the_agents_connected() {
     let m = machine();
     fake_failing_curl(&m.bin);
@@ -1646,7 +1674,9 @@ fn setup_failed_download_leaves_no_partial_file_and_the_agents_connected() {
 // anyway; the exit code is not 0. A reason of several lines (the service manager's) stays one
 // line of output.
 #[test]
+#[cfg(unix)]
 fn setup_a_failing_step_is_one_line_and_the_others_go_on() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let m = machine();
     fakes::fake_codex(&m.bin, false);
@@ -1677,6 +1707,7 @@ fn setup_a_failing_step_is_one_line_and_the_others_go_on() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_refuses_options_given_before_it() {
     let m = machine();
     for (args, name) in [
@@ -1694,6 +1725,7 @@ fn setup_refuses_options_given_before_it() {
 // A plain re-run keeps what was chosen: no agent that was left out is connected, no line is
 // added to an agent that had none, and no model is downloaded.
 #[test]
+#[cfg(unix)]
 fn setup_rerun_without_flags_keeps_what_was_chosen() {
     let m = machine();
     fake_failing_curl(&m.bin);
@@ -1749,6 +1781,7 @@ fn setup_rerun_without_flags_keeps_what_was_chosen() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_rerun_skips_an_agent_that_is_no_longer_installed() {
     let m = machine();
     fake_failing_curl(&m.bin);
@@ -1786,7 +1819,9 @@ fn setup_rerun_skips_an_agent_that_is_no_longer_installed() {
 }
 
 /// A `clio-memory` in `m.bin`, first on the `PATH`: an old `cargo install`.
+#[cfg(unix)]
 fn old_clio_memory_on_the_path(m: &Machine) -> std::path::PathBuf {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let old = m.bin.join("clio-memory");
     std::fs::write(&old, "#!/bin/sh\necho viejo\n").unwrap();
@@ -1795,6 +1830,7 @@ fn old_clio_memory_on_the_path(m: &Machine) -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_names_an_older_clio_memory_that_runs_first() {
     let m = machine();
     let old = old_clio_memory_on_the_path(&m);
@@ -1810,7 +1846,9 @@ fn setup_names_an_older_clio_memory_that_runs_first() {
 
 /// Makes the old `clio-memory` in `m.bin` a `cargo install` (its root is `m.bin`'s parent), with
 /// a `cargo` that logs its arguments and, when `works`, takes the binary away.
+#[cfg(unix)]
 fn as_a_cargo_install(m: &Machine, works: bool) -> std::path::PathBuf {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let root = m.bin.parent().unwrap().to_path_buf();
     std::fs::write(
@@ -1830,6 +1868,7 @@ fn as_a_cargo_install(m: &Machine, works: bool) -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_takes_away_an_older_cargo_install_that_runs_first() {
     let m = machine();
     let old = old_clio_memory_on_the_path(&m);
@@ -1852,6 +1891,7 @@ fn setup_takes_away_an_older_cargo_install_that_runs_first() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_only_warns_when_cargo_cannot_take_the_old_one_away() {
     let m = machine();
     let old = old_clio_memory_on_the_path(&m);
@@ -1868,6 +1908,7 @@ fn setup_only_warns_when_cargo_cannot_take_the_old_one_away() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_leaves_an_older_clio_memory_that_cargo_did_not_install() {
     let m = machine();
     let old = old_clio_memory_on_the_path(&m);
@@ -1887,6 +1928,7 @@ fn setup_leaves_an_older_clio_memory_that_cargo_did_not_install() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_warns_of_an_older_clio_memory_that_runs_first_without_failing() {
     let m = machine();
     let old = old_clio_memory_on_the_path(&m);
@@ -1904,6 +1946,7 @@ fn doctor_warns_of_an_older_clio_memory_that_runs_first_without_failing() {
 /// Claude Code connected by skill and Codex by MCP, by `setup` (each its default); with
 /// `on_path`, this binary is on the `PATH` as `clio-memory`. The fake `claude` lives outside the
 /// `PATH` (`CLIO_MEMORY_CLAUDE`): what it is returned, for the next runs.
+#[cfg(unix)]
 fn claude_by_skill_and_codex_by_mcp(m: &Machine, on_path: bool) -> std::path::PathBuf {
     let claude = fakes::fake_claude_mcp(&m.home.parent().unwrap().join("claude-bin"));
     fakes::fake_codex(&m.bin, false);
@@ -1930,6 +1973,7 @@ fn claude_by_skill_and_codex_by_mcp(m: &Machine, on_path: bool) -> std::path::Pa
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_names_the_way_each_agent_is_connected() {
     let m = machine();
     let claude = claude_by_skill_and_codex_by_mcp(&m, true);
@@ -1947,6 +1991,7 @@ fn doctor_names_the_way_each_agent_is_connected() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_fails_when_the_skill_way_cannot_find_the_binary() {
     let m = machine();
     let claude = claude_by_skill_and_codex_by_mcp(&m, false);
@@ -1979,6 +2024,7 @@ fn doctor_fails_when_the_skill_way_cannot_find_the_binary() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_fails_when_the_skill_is_gone() {
     let m = machine();
     let claude = claude_by_skill_and_codex_by_mcp(&m, true);
@@ -1997,7 +2043,9 @@ fn doctor_fails_when_the_skill_is_gone() {
 // Right after an install nothing has used the memory yet: doctor says so, still checks the
 // agents, and only an agent's FAIL makes it fail.
 #[test]
+#[cfg(unix)]
 fn doctor_before_the_first_memory_is_not_a_failure() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let m = machine();
     std::fs::remove_file(m.data.join("memory.db")).unwrap();
@@ -2135,6 +2183,7 @@ fn gone_soon(pid: u64) -> bool {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_says_whether_the_daemon_runs() {
     let m = machine();
     let o = m.run(&["doctor"]);
@@ -2156,6 +2205,7 @@ fn doctor_says_whether_the_daemon_runs() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_fails_on_a_socket_path_too_long() {
     let m = machine();
     let sock = format!("/tmp/{}", "x".repeat(120));
@@ -2186,6 +2236,7 @@ fn doctor_fails_on_a_socket_path_too_long() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_data_stops_the_daemon_and_takes_its_files() {
     let m = machine();
     let d = Daemon(&m);
@@ -2200,6 +2251,7 @@ fn uninstall_data_stops_the_daemon_and_takes_its_files() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_does_not_wait_for_a_socket_nobody_answers() {
     let m = machine();
     // What a daemon killed with -9 leaves: the socket file, nobody behind it.
@@ -2212,6 +2264,7 @@ fn uninstall_does_not_wait_for_a_socket_nobody_answers() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_ends_by_stopping_an_older_daemon() {
     let m = machine();
     let fakes_dir = m.home.parent().unwrap().join("claude-bin");
@@ -2244,6 +2297,7 @@ fn setup_ends_by_stopping_an_older_daemon() {
 
 /// An older daemon at `sock`: it answers one request `stale` and leaves. If nobody asks within
 /// 10 s, the test fails instead of waiting.
+#[cfg(unix)]
 fn stale_daemon(sock: &Path) -> std::thread::JoinHandle<()> {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
@@ -2269,6 +2323,7 @@ fn stale_daemon(sock: &Path) -> std::thread::JoinHandle<()> {
 
 // The upgrade itself: the daemon of the version before answers `stale` (and leaves), not `ok`.
 #[test]
+#[cfg(unix)]
 fn setup_tells_of_an_older_daemon_that_answers_stale() {
     let m = machine();
     let claude = fakes::fake_claude_mcp(&m.home.parent().unwrap().join("claude-bin"));
@@ -2297,6 +2352,7 @@ fn setup_tells_of_an_older_daemon_that_answers_stale() {
 // The daemon keeps the models it found at start: after `setup model` (even one that failed part
 // way, which may have left a new model or runtime) the next use starts one that sees them.
 #[test]
+#[cfg(unix)]
 fn setup_model_stops_the_daemon() {
     let m = machine();
     fake_failing_curl(&m.bin);
@@ -2315,7 +2371,9 @@ fn temis_token() -> String {
     concat!("un-token-de-prueba-", "de-32-caracteres").to_owned()
 }
 
+#[cfg(unix)]
 fn fake_temis_curl(bin: &Path) -> std::path::PathBuf {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let log = bin.join("temis-curl.log");
     let curl = bin.join("curl");
@@ -2383,7 +2441,9 @@ impl Machine {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_temis_saves_what_it_could_verify() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let m = machine();
     fake_temis_curl(&m.bin);
@@ -2436,6 +2496,7 @@ fn setup_temis_saves_what_it_could_verify() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_model_name_temis_sends_is_cleaned_and_cut() {
     let m = machine();
     fake_temis_curl(&m.bin);
@@ -2460,6 +2521,7 @@ fn the_model_name_temis_sends_is_cleaned_and_cut() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_token_that_temis_refuses_saves_nothing() {
     let m = machine();
     fake_temis_curl(&m.bin);
@@ -2478,6 +2540,7 @@ fn a_token_that_temis_refuses_saves_nothing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_short_token_or_a_plain_http_url_is_refused_before_any_call() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
@@ -2498,6 +2561,7 @@ fn a_short_token_or_a_plain_http_url_is_refused_before_any_call() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_token_is_never_an_argument() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
@@ -2518,6 +2582,7 @@ fn the_token_is_never_an_argument() {
 }
 
 #[test]
+#[cfg(unix)]
 fn remove_and_check() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
@@ -2557,6 +2622,7 @@ fn remove_and_check() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_agent_cannot_set_up_temis() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
@@ -2592,6 +2658,7 @@ fn an_agent_cannot_set_up_temis() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_says_whether_temis_is_set_without_calling_it() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
@@ -2620,6 +2687,7 @@ fn doctor_says_whether_temis_is_set_without_calling_it() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_says_the_local_judge() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
@@ -2673,7 +2741,9 @@ fn doctor_says_the_local_judge() {
 }
 
 // The sleep and Temis: a fake `curl` that answers `/v1/decide` and logs each call it gets.
+#[cfg(unix)]
 fn fake_decide_curl(bin: &Path) -> std::path::PathBuf {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let log = bin.join("decide-curl.log");
     let curl = bin.join("curl");
@@ -2749,6 +2819,7 @@ fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
 /// The sleep with the real model, from the binary: what is asked of Temis, and when not. They need
 /// the Granite files (`CLIO_MEMORY_GRANITE_DIR`) and say so, and pass, without them.
 #[cfg(feature = "granite")]
+#[cfg(unix)]
 fn granite_sleep(
     temis: bool,
     extra: &[&str],
@@ -2772,6 +2843,7 @@ fn granite_sleep(
 
 #[cfg(feature = "granite")]
 #[test]
+#[cfg(unix)]
 fn sleep_asks_temis_when_it_is_set() {
     let Some((m, log, token, o)) = granite_sleep(true, &[]) else {
         return;
@@ -2801,6 +2873,7 @@ fn sleep_asks_temis_when_it_is_set() {
 
 #[cfg(feature = "granite")]
 #[test]
+#[cfg(unix)]
 fn dry_run_never_calls_temis() {
     // A dry run computes no vectors, so a first sleep (without Temis) stores them and its cursor
     // is forgotten: the pair is new again, and a dry run could ask about it.
@@ -2822,6 +2895,7 @@ fn dry_run_never_calls_temis() {
 
 #[cfg(feature = "granite")]
 #[test]
+#[cfg(unix)]
 fn sleep_without_temis_is_silent_about_it() {
     let Some((_m, log, _, o)) = granite_sleep(false, &[]) else {
         return;
@@ -2838,6 +2912,7 @@ fn sleep_without_temis_is_silent_about_it() {
 /// Only the wiring, with no model: `sleep --now` with a `temis.json` builds the judge, exits 0 and
 /// shows no token. The step that asks Temis cannot run without a model (the tests above).
 #[test]
+#[cfg(unix)]
 fn sleep_with_temis_and_no_model_exits_0_and_shows_no_token() {
     let m = machine();
     let token = temis_token();
@@ -3085,6 +3160,7 @@ fn doctor_says_where_the_cloud_stands() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_does_not_fail_for_a_cloud_that_is_behind() {
     let c = cloudy();
     assert!(

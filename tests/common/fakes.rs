@@ -2,7 +2,6 @@
 //! arguments to `<dir>/<name>.log`, one per line and a `----` line after each call, so an argument
 //! with a space in it is seen whole; and each answers `mcp get` the way the real one does.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The `sh` that logs the call and defines `json_args` (its arguments as a JSON array of strings).
@@ -25,7 +24,7 @@ fn write_program(dir: &Path, name: &str, body: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let bin = dir.join(name);
     std::fs::write(&bin, format!("{}{body}", prelude(dir, name))).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&bin);
     bin
 }
 
@@ -187,7 +186,7 @@ esac
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&bin);
     bin
 }
 
@@ -356,4 +355,16 @@ pub fn dev_cloud() -> Option<DevCloud> {
         .unwrap_or_else(|| panic!("dev-server said {line:?}"))
         .to_owned();
     Some(DevCloud { child, url, token })
+}
+
+/// A fake program is a `sh` script: runnable on Unix only (the tests that call one are skipped on
+/// Windows).
+fn executable(bin: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = bin;
 }

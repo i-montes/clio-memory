@@ -594,7 +594,9 @@ fn another_cloud_gets_everything_from_the_start() {
 
 // Attack round, M2: a 300 MB answer was read whole into the agent's process.
 #[test]
+#[cfg(unix)]
 fn an_answer_past_64_mb_is_not_read_whole() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let curl = dir.path().join("curl");

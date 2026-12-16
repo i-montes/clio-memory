@@ -265,7 +265,9 @@ fn doctor_flags_failed_jobs() {
 }
 
 #[test]
+#[cfg(unix)]
 fn doctor_flags_loose_permissions() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let f = populated();
     std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -1060,7 +1062,9 @@ fn import_memories_needs_a_read_write_engine() {
 
 // S-23: an export file is created 0600 and never replaces an existing file (it is not encrypted: see the spec's open decision)
 #[test]
+#[cfg(unix)]
 fn export_to_file_creates_a_private_file_and_never_overwrites() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let f = populated();
     let dir = tempfile::tempdir().unwrap();

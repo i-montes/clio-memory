@@ -2,6 +2,7 @@
 //! The five agents: where each one reads skills from, how many copies of the skill that takes,
 //! and how an old or foreign copy is treated. Everything runs under a temporary home.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ use clio_memory::setup::skill::{SkillDir, SkillFile, place_skill, placement, ski
 
 use AgentId::{Antigravity, ClaudeCode, Codex, Gemini, OpenCode};
 
+#[cfg(unix)]
 fn fake_program(dir: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let bin = dir.join(name);
@@ -204,6 +206,7 @@ fn a_foreign_skill_in_an_unused_dir_is_left_alone() {
 }
 
 #[test]
+#[cfg(unix)]
 fn detect_finds_by_program_and_by_folder() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -245,6 +248,7 @@ fn detect_finds_by_program_and_by_folder() {
 }
 
 #[test]
+#[cfg(unix)]
 fn detect_prefers_the_override_and_the_program_over_the_folder() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -344,6 +348,7 @@ fn env_with<'a>(
 }
 
 #[test]
+#[cfg(unix)]
 fn the_claude_override_beats_the_one_on_the_path() {
     let t = tempfile::tempdir().unwrap();
     let on_path = fake_program(&t.path().join("bin"), "claude");
@@ -374,6 +379,7 @@ fn the_claude_override_beats_the_one_on_the_path() {
 }
 
 #[test]
+#[cfg(unix)]
 fn antigravity_is_agy_then_antigravity() {
     let t = tempfile::tempdir().unwrap();
     let svc = |_: &[&str]| -> Result<(), String> { Ok(()) };
@@ -416,6 +422,7 @@ fn a_directory_called_like_a_program_is_not_one() {
 // An old `cargo install` first on the `PATH` runs instead of this binary: it is named; this binary
 // itself, or a link to it, is not.
 #[test]
+#[cfg(unix)]
 fn another_clio_memory_first_on_the_path_is_found() {
     use clio_memory::setup::agents::shadowing;
     let t = tempfile::tempdir().unwrap();

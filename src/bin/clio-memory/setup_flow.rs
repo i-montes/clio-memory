@@ -680,7 +680,8 @@ fn model_steps(
     steps
 }
 
-#[cfg(test)]
+// Unix only: the programs these tests fake are `sh` scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -132,6 +132,14 @@ pub struct Actors {
     pub own: ActorId,
 }
 
+#[cfg(not(target_family = "wasm"))]
+use crate::platform::home;
+/// In a Durable Object there is no person's folder.
+#[cfg(target_family = "wasm")]
+fn home() -> Option<PathBuf> {
+    None
+}
+
 /// The folder of the shared memory file: `$CLIO_MEMORY_DATA`, else `~/.local/share/clio` (Clio's);
 /// `None` with neither (never a path relative to wherever the program was started).
 pub fn default_data() -> Option<PathBuf> {
@@ -141,7 +149,7 @@ pub fn default_data() -> Option<PathBuf> {
             .map(PathBuf::from)
     };
     set("CLIO_MEMORY_DATA")
-        .or_else(|| crate::platform::home().map(|h| h.join(".local/share/clio")))
+        .or_else(|| home().map(|h| h.join(".local/share/clio")))
         .filter(|p| p.is_absolute())
 }
 

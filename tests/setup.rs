@@ -4,6 +4,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -222,6 +223,7 @@ fn a_file_with_the_wrong_sha_replaces_nothing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_command_runs_setup_with_the_flags() {
     let r = rig();
     // A `systemctl` that does nothing: the real one must not be touched.

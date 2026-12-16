@@ -92,7 +92,9 @@ fn remove_disables_and_deletes() {
 }
 
 /// A fake `systemctl` on the PATH: records what it was asked.
+#[cfg(unix)]
 fn fake_systemctl(dir: &Path) -> PathBuf {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("systemctl");
     std::fs::write(

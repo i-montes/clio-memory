@@ -1,3 +1,5 @@
+// Unix only: the programs it fakes are `sh` scripts.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
 #![cfg(feature = "granite")]
 

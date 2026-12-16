@@ -266,6 +266,7 @@ fn a_session_that_embedded_holds_no_telemetry_database() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_daemons_vectors_are_granites() {
     use clio_memory::daemon::{Launch, RemoteEmbedder, request};
     let Some(dir) = dir() else { return };

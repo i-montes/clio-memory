@@ -2,6 +2,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
@@ -48,6 +49,7 @@ fn read_only_engine_reads_but_cannot_write() {
 
 // S-23: file permissions must be 0600
 #[test]
+#[cfg(unix)]
 fn s23_open_rejects_0644_file_and_new_file_is_0600() {
     let dir = tempfile::tempdir().unwrap();
     let loose = dir.path().join("loose.db");
@@ -79,6 +81,7 @@ fn engine_survives_reopen() {
     assert_eq!(again.get(m.memory).unwrap().content, "dato persistente");
 }
 
+#[cfg(unix)]
 fn file_with_mode(dir: &std::path::Path, name: &str, mode: u32) -> std::path::PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, b"").unwrap();
@@ -102,6 +105,7 @@ fn read_only_open_of_a_missing_file_fails_and_creates_nothing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn read_only_open_of_an_empty_file_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with_mode(dir.path(), "empty.db", 0o600);
@@ -117,6 +121,7 @@ fn read_only_open_of_an_empty_file_is_not_found() {
 }
 
 #[test]
+#[cfg(unix)]
 fn read_only_open_of_a_newer_schema_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new.db");
@@ -132,6 +137,7 @@ fn read_only_open_of_a_newer_schema_is_rejected() {
 }
 
 #[test]
+#[cfg(unix)]
 fn read_only_open_still_rejects_loose_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let path = file_with_mode(dir.path(), "loose.db", 0o644);
@@ -173,6 +179,7 @@ fn read_only_open_of_a_wal_database_leaves_the_database_file_unchanged() {
 }
 
 #[test]
+#[cfg(unix)]
 fn read_only_open_in_a_non_writable_directory_is_a_clear_error() {
     let f = fixture();
     f.engine
@@ -209,6 +216,7 @@ fn read_only_open_in_a_non_writable_directory_is_a_clear_error() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_unreadable_database_file_is_not_blamed_on_the_directory() {
     let f = fixture();
     let Fixture {
@@ -235,6 +243,7 @@ fn an_unreadable_database_file_is_not_blamed_on_the_directory() {
 // S-23: a symbolic link at the path of the file is refused, for writing and for reading, and a
 // link planted before the file exists cannot make the engine create or write its target.
 #[test]
+#[cfg(unix)]
 fn s23_a_symbolic_link_is_refused_and_its_target_is_never_created() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real.db");

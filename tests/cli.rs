@@ -21,7 +21,6 @@ fn isolated(cmd: &mut Command) -> &mut Command {
         .env_remove("CLIO_MEMORY_AS_PERSON")
         .env_remove("CLIO_MEMORY_TEMIS_URL")
         .env_remove("CLIO_MEMORY_TEMIS_TOKEN")
-        // Clio's vault, which may hold the real key, lives under it.
         .env_remove("XDG_RUNTIME_DIR")
 }
 
@@ -1180,7 +1179,6 @@ impl Machine {
             .env_remove("CLIO_MEMORY_AS_PERSON")
             .env_remove("CLIO_MEMORY_TEMIS_URL")
             .env_remove("CLIO_MEMORY_TEMIS_TOKEN")
-            // Clio's vault, which may hold the real key, lives under it.
             .env_remove("XDG_RUNTIME_DIR")
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -2420,7 +2418,6 @@ impl Machine {
             .env_remove("CLIO_MEMORY_AS_PERSON")
             .env_remove("CLIO_MEMORY_TEMIS_URL")
             .env_remove("CLIO_MEMORY_TEMIS_TOKEN")
-            // Clio's vault, which may hold the real key, lives under it.
             .env_remove("XDG_RUNTIME_DIR")
             .env("CLIO_MEMORY_AGENT", agent)
             .envs(envs.iter().copied())
@@ -2725,19 +2722,7 @@ fn doctor_says_the_local_judge() {
         out(&o),
         err(&o)
     );
-    // The key's server is not: the local one wins.
-    std::fs::write(
-        m.data.join("temis.json"),
-        serde_json::json!({"url": "https://api.imontes.dev/temis", "token": temis_token()})
-            .to_string(),
-    )
-    .unwrap();
-    let o = m.temis(&["doctor"], "");
-    assert!(
-        out(&o).contains("info temis: local (Temis 0.2.0)"),
-        "{}",
-        out(&o)
-    );
+
     assert!(!log.exists(), "doctor called Temis");
 }
 

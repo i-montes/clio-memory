@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use clio_memory::Relation;
-use clio_memory::temis::{Config, DEFAULT_URL, from_data, save};
+use clio_memory::temis::{Config, from_data, save};
 use serde_json::json;
 
 const FILES: [&str; 3] = ["config.json", "tokenizer.json", "decisor.int8.onnx"];
@@ -76,17 +76,6 @@ fn the_local_judge_answers_the_sleeps_questions() {
     let (relation, confidence) = t.relation("uno", "uno y dos").unwrap();
     assert!((0.0..=1.0).contains(&confidence), "{confidence}");
     let _: Relation = relation;
-}
-
-#[test]
-fn the_keys_server_in_the_file_goes_local() {
-    let Some(m) = model() else { return };
-    if in_parent("the_keys_server_in_the_file_goes_local", &[]) {
-        return;
-    }
-    let (data, home) = (tempfile::tempdir().unwrap(), home_with(&m));
-    save(data.path(), &config(DEFAULT_URL)).unwrap();
-    assert!(from_data(data.path(), home.path()).unwrap().is_local());
 }
 
 #[test]

@@ -27,7 +27,7 @@ Iván revisó el proyecto el 2026-11-15 y pidió, con sus palabras:
 | Telemetría de ONNX Runtime 1.31.1 | conexión HTTPS a Microsoft ~7 s tras cargar el modelo; `with_telemetry(false)` **no** la evita; `ORT_DISABLE_TELEMETRY=1` sí |
 | Exportar e importar la memoria real | `import` la rechaza: los ids purgados se reutilizaron |
 | Último sueño completo | 2026-11-09 (el equipo se apaga de noche) |
-| Temis en `https://api.imontes.dev/temis` | `temis-2.4.0`, ~0,5 s por llamada, 0 tokens de LLM |
+| Temis en `<servidor de Temis>` | `temis-2.4.0`, ~0,5 s por llamada, 0 tokens de LLM |
 
 ## Objetivos
 

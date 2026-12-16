@@ -17,6 +17,10 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.18.2
+
+- **El sueño solo usa un servidor de Temis si lo configuraste tú.** Ya no hay un servidor «de siempre» ni se busca su llave en el baúl de Clio. Un `temis.json` que quede de antes cuenta como un servidor tuyo y manda sobre el juez local: si no lo quieres, `clio-memory setup temis --remove`.
+
 ### v0.18.1
 
 - **Claude Desktop.** `setup` lo detecta por su carpeta (`%APPDATA%\Claude` en Windows, `~/Library/Application Support/Claude` en macOS) y lo conecta por MCP en `claude_desktop_config.json`, que crea si falta. Eso le da la memoria al chat y a la pestaña Code, que además lee la skill de `~/.claude/skills`, sin tener Claude Code instalado ni editar nada a mano. Hay que reiniciar Claude Desktop después; el paso lo dice. Cowork solo usa las skills de la cuenta de claude.ai: ahí la skill hay que subirla a mano. Detalle en [instalador.md](instalador.md#claude-desktop).
@@ -54,7 +58,7 @@ Lo que tenía en rojo las pruebas en macOS desde v0.15.0; los binarios de macOS 
 El sueño decide con Temis en esta máquina, sin servidor.
 
 - **El juez local.** `setup` y `setup model` con Granite instalan también Temis 0.2.0 (176 MB, `imontes/temis` en Hugging Face, fijado por revisión y sha256) en `~/.cache/clio-models/temis-0.2.0`, una vez instalado el ONNX Runtime. Se borra, junto con Granite y el ONNX Runtime, si en la pantalla de `setup` se elige potion o ninguno y se confirma el borrado, o con `uninstall --models`. Si falla la descarga, `setup` (y `update`) y `setup model` lo avisan con un «Ojo» y siguen sin cambiar su código de salida; el próximo lo intenta otra vez. Lo que corre es lo que se comprobó: `config.json` y `tokenizer.json` se comprueban (sha256) al cargarlo, y el modelo cada vez que se lee, en la primera pregunta y otra vez cuando vuelve tras salir de la memoria. Un archivo dañado o cambiado se rechaza: el de configuración o el tokenizador al cargar, el modelo en esa pregunta, que falla.
-- **El sueño lo usa solo.** Con el juez instalado y sin un servidor propio, el sueño pregunta en su propio proceso (con ONNX Runtime, en el procesador; unos 90 ms por pregunta, unos 315 MB cargado con preguntas cortas y hasta unos 900 MB con contextos largos, sale de la memoria a los 5 minutos sin uso) y nada sale de la máquina. Un servidor propio manda sobre el local: con `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN`, o con un `temis.json` cuya URL no es la de siempre (`https://api.imontes.dev/temis`), el sueño sigue usándolo como antes. Sin el juez, usa el servidor configurado con `setup temis`. El tope de 10 s y el `curl` con el token valen solo para un Temis remoto.
+- **El sueño lo usa solo.** Con el juez instalado y sin un servidor propio, el sueño pregunta en su propio proceso (con ONNX Runtime, en el procesador; unos 90 ms por pregunta, unos 315 MB cargado con preguntas cortas y hasta unos 900 MB con contextos largos, sale de la memoria a los 5 minutos sin uso) y nada sale de la máquina. Un servidor propio manda sobre el local: con `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN`, o con un `temis.json` cuya URL no es la de siempre, el sueño sigue usándolo como antes. Sin el juez, usa el servidor configurado con `setup temis`. El tope de 10 s y el `curl` con el token valen solo para un Temis remoto.
 - **El demonio.** Nueva operación `decide`: una sola copia de Temis para todos sus clientes (para los clientes del demonio; Clio todavía no la llama en esta versión); sale de la memoria a los 5 minutos sin uso. Sin el juez instalado, o con `config.json` o `tokenizer.json` dañados, responde `no-judge`; con el modelo dañado, la pregunta falla (`judge`).
 - **`doctor`** dice `info temis: local (Temis 0.2.0)` cuando el juez y el ONNX Runtime que instala `setup` están en disco y no hay un servidor propio, sin cargarlo; con servidor propio dice `configurado (URL)` como antes.
 - **El mismo juez que el de Python.** El código de Temis (`temis_local`) se pasó a Rust: las preguntas, el texto que juzga, los tokens, el modelo int8 y la calibración. Una prueba lo compara con las respuestas que da el `Decider` de Python sobre los mismos casos (`tests/fixtures/temis_goldens.json`, hechos con `bench/temis/goldens.py`): los mismos tokens, los mismos logits y las mismas respuestas redondeadas a dos decimales.
@@ -98,7 +102,7 @@ Los bloques fijos de la persona van primero en `memory_context`, en su propia se
 
 El sueño toma la llave de Temis del baúl de Clio.
 
-- **Primero el baúl, después el archivo.** Si las dos variables `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN` están puestas, mandan como antes. Si no, `clio-memory sleep` (y `doctor`, y `setup temis --check`) le piden la llave al baúl de Clio (`$XDG_RUNTIME_DIR/clio/vault-gateway.sock`): el secreto `temis`, pedido como la herramienta `jev` hacia el servidor de la URL. La URL es la de `temis.json` o, sin archivo, `https://api.imontes.dev/temis`. El baúl solo la entrega si coincide con su destino (`jev:api.imontes.dev`). Si no hay baúl, está cerrado, se niega o no responde en 2 s, se usa `temis.json` como antes. Ningún error de ese paso dice por qué, así que ninguno puede llevar la llave.
+- **Primero el baúl, después el archivo.** Si las dos variables `CLIO_MEMORY_TEMIS_URL` y `CLIO_MEMORY_TEMIS_TOKEN` están puestas, mandan como antes. Si no, `clio-memory sleep` (y `doctor`, y `setup temis --check`) le piden la llave al baúl de Clio (`$XDG_RUNTIME_DIR/clio/vault-gateway.sock`): el secreto `temis`, pedido como la herramienta `jev` hacia el servidor de la URL. La URL es la de `temis.json` o, sin archivo, la de siempre. El baúl solo la entrega si coincide con su destino. (Quitado en v0.18.2.) Si no hay baúl, está cerrado, se niega o no responde en 2 s, se usa `temis.json` como antes. Ningún error de ese paso dice por qué, así que ninguno puede llevar la llave.
 - **Para qué**: con la llave en el baúl ya no hace falta `temis.json`, y `clio doctor` deja de fallar por la regla S-18 (un valor del baúl copiado en un archivo de la carpeta de datos compartida).
 
 Después de etiquetar: `clio-memory update`, comprobar que el sueño encuentra a Temis sin el archivo y, entonces, borrar `~/.local/share/clio/temis.json` (o `clio-memory setup temis --remove`).
@@ -114,7 +118,7 @@ El sueño decide con Temis, si lo configuraste.
 - **Sin Temis, nada cambia**: el sueño es el de v0.11.0.
 - **Programas anfitriones (Clio)**: `clio_memory::temis::from_data(&datos)` se pasa a `sleep::run_judged`; `sleep::run` sigue igual.
 
-Después de etiquetar: correr `clio-memory update` y luego `clio-memory setup temis --url https://api.imontes.dev/temis` con el token por la entrada estándar. La comprobación con el servicio real se hizo el 2026-11-16. `bench/temis/run.py` dio las mismas cifras que [results.md](../bench/temis/results.md), `setup temis` contra el servicio respondió `Temis listo: temis-2.4.0`, y un `sleep --now --dry-run` sobre una copia de la memoria terminó sin cambiar nada.
+Después de etiquetar: correr `clio-memory update` y luego `clio-memory setup temis --url URL` con el token por la entrada estándar. La comprobación con el servicio real se hizo el 2026-11-16. `bench/temis/run.py` dio las mismas cifras que [results.md](../bench/temis/results.md), `setup temis` contra el servicio respondió `Temis listo: temis-2.4.0`, y un `sleep --now --dry-run` sobre una copia de la memoria terminó sin cambiar nada.
 
 ### v0.11.0
 

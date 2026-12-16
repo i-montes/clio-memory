@@ -92,7 +92,9 @@ fn remove_disables_and_deletes() {
 }
 
 /// A fake `systemctl` on the PATH: records what it was asked.
+#[cfg(unix)]
 fn fake_systemctl(dir: &Path) -> PathBuf {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("systemctl");
     std::fs::write(
@@ -236,6 +238,7 @@ fn cli_sleep_dry_run_prints_and_writes_nothing() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn doctor_says_when_it_last_slept() {
     let t = tempfile::tempdir().unwrap();
     let mut s = Session::new(t.path().to_path_buf(), None, "mcp:prueba".into());

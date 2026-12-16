@@ -4,6 +4,13 @@
 
 mod common;
 
+/// Where the daemon is found: its socket, or on Windows the file with its port and key.
+const SOCK: &str = if cfg!(windows) {
+    "daemon.port"
+} else {
+    "daemon.sock"
+};
+
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -100,7 +107,7 @@ fn a_client_starts_the_daemon_and_the_next_one_finds_it() {
     assert!(first["pid"].as_u64().is_some(), "{first}");
     assert_eq!(first["pid"], second["pid"]);
     assert_eq!(first["resident"], true, "it keeps its model: {first}");
-    assert!(f.data.join("daemon.sock").exists());
+    assert!(f.data.join(SOCK).exists());
 }
 
 #[test]
@@ -178,6 +185,7 @@ fn a_dead_socket_file_is_replaced() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_socket_path_that_is_too_long_is_said() {
     let long = Path::new("/tmp").join("x".repeat(115));
     let err = socket_path(&long, None).unwrap_err();
@@ -219,6 +227,7 @@ fn it_leaves_when_its_data_folder_is_gone() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_daemon_whose_socket_file_is_deleted_leaves_and_another_takes_over() {
     let f = folder("30");
     let a = f.status()["pid"].as_u64().unwrap();
@@ -259,6 +268,7 @@ fn status_and_stop_say_a_bad_socket_path_as_an_error() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_daemon_that_answers_stale_is_one_that_is_leaving() {
     let f = folder("30");
     // An older daemon answers every request of a newer binary with `stale`, then goes.
@@ -310,6 +320,7 @@ fn a_host_without_a_model_in_the_daemon_is_told() {
 }
 
 /// A daemon that answers each request with the next of `answers`, then goes.
+#[cfg(unix)]
 fn fake_daemon(f: &Folder, answers: Vec<Value>) -> std::thread::JoinHandle<()> {
     let n = answers.len();
     let answers = std::sync::Mutex::new(answers.into_iter());
@@ -318,12 +329,14 @@ fn fake_daemon(f: &Folder, answers: Vec<Value>) -> std::thread::JoinHandle<()> {
 
 /// A daemon that answers `n` requests with `answer(request)`, then goes (its socket too). Fewer
 /// requests in 10 s fail the test instead of leaving it waiting.
+#[cfg(unix)]
 fn fake_daemon_with(
     f: &Folder,
     n: usize,
     answer: impl Fn(&Value) -> Value + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     use std::io::{BufRead, BufReader, ErrorKind};
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     std::fs::create_dir(&f.data).unwrap();
     let sock = f.data.join("daemon.sock");
@@ -353,6 +366,7 @@ fn fake_daemon_with(
 }
 
 #[test]
+#[cfg(unix)]
 fn a_host_gets_the_daemons_vectors_and_only_if_they_are_right() {
     let model = json!({"ok": true, "model": "m", "dim": 2});
     let vectors = |model: &str, dim: u64, vectors: Value| json!({"ok": true, "model": model, "dim": dim, "vectors": vectors});
@@ -405,6 +419,7 @@ fn a_host_gets_the_daemons_vectors_and_only_if_they_are_right() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_host_is_told_the_daemons_reason_when_it_refuses() {
     let f = folder("30");
     let why = "el demonio falló al atender la petición (mira daemon.log)";
@@ -421,6 +436,7 @@ fn a_host_is_told_the_daemons_reason_when_it_refuses() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_host_batch_too_long_for_one_request_is_sent_in_parts() {
     let f = folder("30");
     let model = json!({"ok": true, "model": "m", "dim": 2});
@@ -450,6 +466,7 @@ fn a_host_batch_too_long_for_one_request_is_sent_in_parts() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_host_whose_daemon_left_gets_a_new_one() {
     let f = folder("30");
     let daemon = fake_daemon(&f, vec![json!({"ok": true, "model": "m", "dim": 2})]);
@@ -461,8 +478,10 @@ fn a_host_whose_daemon_left_gets_a_new_one() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_daemon_that_dies_mid_request_is_replaced_and_the_request_answered() {
     use std::io::{BufRead, BufReader};
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     let f = folder("30");
     std::fs::create_dir(&f.data).unwrap();
@@ -480,8 +499,10 @@ fn a_daemon_that_dies_mid_request_is_replaced_and_the_request_answered() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_client_waits_for_a_stale_daemon_to_go_and_starts_its_own() {
     use std::io::{BufRead, BufReader};
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     let f = folder("30");
     std::fs::create_dir(&f.data).unwrap();
@@ -509,8 +530,10 @@ fn a_client_waits_for_a_stale_daemon_to_go_and_starts_its_own() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_request_dropped_after_it_was_sent_is_sent_again_only_once() {
     use std::io::{BufRead, BufReader};
+    #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
     for late in [false, true] {
         let f = folder("30");
@@ -660,6 +683,7 @@ fn a_relative_exe_is_found_from_the_clients_folder() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_daemon_that_cannot_start_points_at_its_log() {
     let f = folder("30");
     let launch = Launch {
@@ -672,7 +696,9 @@ fn a_daemon_that_cannot_start_points_at_its_log() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_socket_is_private_from_the_start_and_leaves_nothing_behind() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let f = folder("30");
     std::fs::create_dir(&f.data).unwrap();
@@ -731,6 +757,7 @@ fn a_daemon_for_a_missing_folder_leaves_without_making_it() {
 }
 
 #[test]
+#[cfg(unix)]
 fn status_says_when_the_daemon_is_older_and_leaves_with_the_next_call() {
     let f = folder("30");
     let older = json!({"ok": true, "bin": "0.0.1", "pid": 1, "loaded": false, "sessions": 0});
@@ -796,6 +823,7 @@ fn eventually(done: impl Fn() -> bool) -> bool {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn the_daemon_uploads_shortly_after_a_write() {
     let (f, bin) = linked("", "1000");
     // two writes inside the delay: one pass, later, carries both
@@ -817,6 +845,7 @@ fn the_daemon_uploads_shortly_after_a_write() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn the_daemon_answers_before_it_uploads() {
     let (f, bin) = linked(TWO_SECONDS_A_CALL, "0");
     f.status();
@@ -833,6 +862,7 @@ fn the_daemon_answers_before_it_uploads() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_write_during_a_pass_goes_up_after_it() {
     // 2 s a call: the first pass runs from 2 s to 8 s and reads the memory at 4 s
     let (f, bin) = linked(TWO_SECONDS_A_CALL, "2000");
@@ -862,6 +892,7 @@ fn decide_without_a_daemon_is_no_daemon() {
 // A daemon older than this binary answers `stale` and leaves: with no launch, there is no daemon
 // to ask (Clio then takes the judge from elsewhere).
 #[test]
+#[cfg(unix)]
 fn decide_from_a_stale_daemon_is_no_daemon() {
     let f = folder("30");
     let stale = json!({"ok": false, "error": "stale", "text": "este demonio es más viejo: sale"});

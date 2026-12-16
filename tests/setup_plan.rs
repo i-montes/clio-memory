@@ -3,6 +3,9 @@
 //! temporary home, with fake `claude`, `codex` and `gemini` and the folders of OpenCode and
 //! Antigravity.
 
+// Unix only: the programs it fakes (claude, codex, curl, wrangler) are `sh` scripts.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -640,7 +643,9 @@ fn flags_only_add_and_never_take_a_skill_away() {
 }
 
 #[test]
+#[cfg(unix)]
 fn uninstall_keeps_the_binary_when_something_could_not_be_undone() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let mut r = rig();
     r.exe = r.home.join(".local/bin/clio-memory");

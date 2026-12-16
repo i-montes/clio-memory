@@ -1,3 +1,5 @@
+// Unix only: the programs it fakes are `sh` scripts.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
 //! `install.sh`: the right binary or nothing. Each test runs the real script with a temporary
 //! `HOME`, a fake `uname` (and `sysctl`, `gh`) first in `PATH`, and a release directory on disk

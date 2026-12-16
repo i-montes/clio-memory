@@ -27,11 +27,7 @@ pub struct Wrangler {
 
 /// `wrangler` on the `PATH`, else `npx --yes wrangler@4`; `None` with neither.
 pub fn find_wrangler(path_env: &OsStr) -> Option<Wrangler> {
-    let find = |name: &str| {
-        std::env::split_paths(path_env)
-            .map(|dir| dir.join(name))
-            .find(|p| super::agents::is_executable(p))
-    };
+    let find = |name: &str| crate::platform::program(std::env::split_paths(path_env), name);
     if let Some(program) = find("wrangler") {
         return Some(Wrangler {
             program,
@@ -59,7 +55,6 @@ impl Scratch {
     }
 
     fn with(files: &[(&str, &[u8])], database_id: Option<&str>) -> Result<Self, String> {
-        use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         let nanos = std::time::SystemTime::now()
@@ -72,8 +67,7 @@ impl Scratch {
             N.fetch_add(1, Ordering::Relaxed)
         ));
         // not recursive: a folder already there (someone else's) is an error, never reused
-        std::fs::DirBuilder::new()
-            .mode(0o700)
+        crate::platform::private_dir_builder()
             .create(&dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
         let scratch = Scratch(dir);
@@ -352,29 +346,36 @@ mod tests {
 
     #[test]
     fn npx_stands_in_for_wrangler() {
-        use std::os::unix::fs::PermissionsExt;
         let t = std::env::temp_dir().join(format!("clio-wr-{}", std::process::id()));
         let (a, b) = (t.join("a"), t.join("b"));
         for d in [&a, &b] {
             std::fs::create_dir_all(d).expect("dir");
         }
-        let exe = |p: PathBuf| {
+        // npm's programs on Windows are `.cmd`
+        let exe = |name: &str| {
+            let p = b.join(if cfg!(windows) {
+                format!("{name}.cmd")
+            } else {
+                name.to_owned()
+            });
             std::fs::write(&p, "#!/bin/sh\n").expect("write");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            }
+            p
         };
         let path = std::env::join_paths([&a, &b]).expect("path");
         assert_eq!(find_wrangler(&path), None);
-        exe(b.join("npx"));
+        let npx = exe("npx");
         let w = find_wrangler(&path).expect("npx");
         assert_eq!(
             (w.program, w.prefix),
-            (b.join("npx"), vec!["--yes".into(), "wrangler@4".to_owned()])
+            (npx, vec!["--yes".into(), "wrangler@4".to_owned()])
         );
-        exe(b.join("wrangler"));
-        assert_eq!(
-            find_wrangler(&path).expect("wrangler").program,
-            b.join("wrangler")
-        );
+        let wrangler = exe("wrangler");
+        assert_eq!(find_wrangler(&path).expect("wrangler").program, wrangler);
         let _ = std::fs::remove_dir_all(&t);
     }
 }

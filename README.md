@@ -85,8 +85,14 @@ Qué se crea, qué queda legible, el límite de la clave, cómo restaurar, desco
 curl -fsSL https://raw.githubusercontent.com/i-montes/clio-memory/main/install.sh | sh
 ```
 
-Hay binario para Linux (x86_64 y aarch64) y macOS (arm64 e Intel). El instalador hace cuatro cosas:
-- baja el binario de tu plataforma del último release, comprueba su sha256 contra `SHA256SUMS` (y su atestación de GitHub, si tienes `gh` 2.49 o más nuevo con sesión) y solo entonces lo deja en `~/.local/bin` (o `$CLIO_MEMORY_BIN_DIR`). No edita ningún archivo de tu shell: si esa carpeta no está en tu `PATH`, te dice la línea que la agrega;
+En Windows, en PowerShell:
+
+```powershell
+irm https://github.com/i-montes/clio-memory/releases/latest/download/install.ps1 | iex
+```
+
+Hay binario para Linux (x86_64 y aarch64), macOS (arm64 e Intel) y Windows x64. El instalador hace cuatro cosas:
+- baja el binario de tu plataforma del último release, comprueba su sha256 contra `SHA256SUMS` (y su atestación de GitHub, si tienes `gh` 2.49 o más nuevo con sesión) y solo entonces lo deja en `~/.local/bin` (o `$CLIO_MEMORY_BIN_DIR`). No edita ningún archivo de tu shell: si esa carpeta no está en tu `PATH`, te dice la línea que la agrega (en Windows, `install.ps1` la agrega al `PATH` de tu usuario);
 - busca los agentes que tienes (Claude Code, OpenCode, Codex, Gemini CLI y Antigravity), te deja elegir y conecta la memoria en cada uno, por skill (el agente corre `clio-memory m …`, sin proceso por sesión) o por servidor MCP, con la skill y, si quieres, una línea en su archivo de instrucciones;
 - instala el modelo de vectores: Granite (347 MB el modelo solo; encima, ONNX Runtime para el procesador y el juez Temis, 176 MB) donde corre, potion (531 MB) donde no, o ninguno si lo prefieres (ver [el modelo](#el-modelo-de-vectores));
 - instala el timer del [sueño](#el-sueño), en cuanto hay al menos un agente conectado.

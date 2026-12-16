@@ -48,15 +48,13 @@ pub(crate) fn load(data: &Path) -> SleepState {
 }
 
 fn private_dir(data: &Path) -> Result<PathBuf, String> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let d = dir(data);
     let fail = |e: std::io::Error| format!("{}: {e}", d.display());
-    std::fs::DirBuilder::new()
+    crate::platform::private_dir_builder()
         .recursive(true)
-        .mode(0o700)
         .create(&d)
         .map_err(fail)?;
-    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+    crate::platform::restrict_dir(&d).map_err(fail)?;
     Ok(d)
 }
 

@@ -705,6 +705,7 @@ fn decide_needs_a_body() {
 /// test, in this order: `temis_local::shared` keeps the first load that worked, for the process.
 #[cfg(feature = "granite")]
 #[test]
+#[cfg(unix)]
 fn decide_answers_as_local_temis() {
     use clio_memory::temis_local::LocalTemis;
     // A config or tokenizer that is not Temis' (corrupt, swapped): no judge, as without the files.

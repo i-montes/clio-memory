@@ -400,6 +400,7 @@ fn a_merger_with_no_group_does_not_take_the_turn() {
 }
 
 #[test]
+#[cfg(unix)]
 fn two_sleeps_of_a_day_share_one_report() {
     let n = night();
     let secret = {
@@ -426,6 +427,7 @@ fn two_sleeps_of_a_day_share_one_report() {
     }
     let copy = n.data.join(format!("sleep/memory-{}.db", night_of(NOW)));
     let made = |p: &Path| {
+        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::metadata(p).unwrap();
         (
@@ -1883,6 +1885,7 @@ fn real_now() -> i64 {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn the_sleep_uploads_even_when_it_skips() {
     let (_t, data, bin) = linked_night(real_now(), |e, scope, agent| {
         e.propose(prop(scope, agent, "recién escrito")).unwrap();
@@ -1899,6 +1902,7 @@ fn the_sleep_uploads_even_when_it_skips() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn the_sleep_uploads_its_own_purges() {
     let (_t, data, bin) = linked_night(real_now() - 40 * DAY, |e, scope, agent| {
         let id = e

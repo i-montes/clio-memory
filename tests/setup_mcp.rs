@@ -3,6 +3,9 @@
 //! one (fake `claude`, `codex` and `gemini` here), through its JSON config where it does not.
 //! Everything runs under a temporary home.
 
+// Unix only: the programs it fakes (claude, codex, curl, wrangler) are `sh` scripts.
+#![cfg(unix)]
+
 mod common;
 
 use std::path::{Path, PathBuf};

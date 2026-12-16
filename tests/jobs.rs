@@ -849,6 +849,7 @@ fn decayed_memories_leave_reads_and_keep_their_history() {
 
 // ---- backup and vacuum ----
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn heavy() -> RunOpts {
@@ -858,6 +859,7 @@ fn heavy() -> RunOpts {
     }
 }
 
+#[cfg(unix)]
 fn mode_of(path: &std::path::Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -877,6 +879,7 @@ fn backup_runs_only_with_allow_heavy() {
 
 // S-23: a backup is as private as the database
 #[test]
+#[cfg(unix)]
 fn backup_copies_the_data_with_0600_and_leaves_no_tmp() {
     let f = embedded();
     f.engine
@@ -925,6 +928,7 @@ fn backup_does_not_overwrite() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_stale_tmp_is_replaced() {
     let f = embedded();
     let dest = f._dir.path().join("backup.db");
@@ -1069,7 +1073,9 @@ fn run_jobs_respects_max_jobs() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_backup_path_is_stored_absolute_and_must_be_utf8() {
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
     let f = fixture();
     assert!(

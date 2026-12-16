@@ -46,6 +46,8 @@ console = { version = "0.16.6", optional = true }
 # Native only: on wasm32 (the engine in a Durable Object) the SQLite is the host's, through `SqlHost`.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rusqlite = { version = "0.41.1", features = ["bundled", "backup"] }
+# The cloud token and the daemon's key (Windows has no /dev/urandom); already in the tree through tokenizers.
+getrandom = "0.3.4"
 
 [lints.rust]
 unsafe_code = "forbid"

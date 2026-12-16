@@ -2,6 +2,9 @@
 //! `clio-memory setup cloud` and the `cloud` orders, run as the binary with a fake `wrangler` and a
 //! fake `curl` on the `PATH` (and once with the real `curl` against `cloud/dev-server.mjs`).
 
+// Unix only: the programs it fakes (claude, codex, curl, wrangler) are `sh` scripts.
+#![cfg(unix)]
+
 mod common;
 
 use std::io::Write;

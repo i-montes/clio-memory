@@ -427,6 +427,7 @@ fn a_stop_noted_under_another_protocol_does_not_stop_this_binary() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn two_passes_at_once_do_not_collide() {
     let f = linked();
     note(&f, "el build usa cargo");
@@ -498,6 +499,7 @@ fn a_cloud_rebuilt_empty_gets_everything_again() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fakes a Unix program, socket or path")]
 fn a_pass_with_a_budget_stops_when_it_is_spent_and_keeps_what_went_up() {
     let f = linked();
     f.engine
@@ -594,7 +596,9 @@ fn another_cloud_gets_everything_from_the_start() {
 
 // Attack round, M2: a 300 MB answer was read whole into the agent's process.
 #[test]
+#[cfg(unix)]
 fn an_answer_past_64_mb_is_not_read_whole() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let curl = dir.path().join("curl");

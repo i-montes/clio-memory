@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)] // test helpers: panicking is the failure mode
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
@@ -164,7 +163,11 @@ fn schema_too_new_is_rejected() {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.pragma_update(None, "user_version", 99).unwrap();
     }
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     assert!(matches!(
         SqliteStore::open(&path, OpenMode::ReadWrite),
         Err(Error::SchemaTooNew(99))

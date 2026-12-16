@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use clio_memory::cloud::*;
@@ -27,6 +28,7 @@ fn no_file_is_unasked_and_a_no_is_remembered() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_saved_config_comes_back_and_is_private() {
     let dir = tempfile::tempdir().unwrap();
     save(dir.path(), &cfg()).unwrap();
@@ -42,6 +44,7 @@ fn a_saved_config_comes_back_and_is_private() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_file_others_can_read_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     save(dir.path(), &cfg()).unwrap();
@@ -101,6 +104,7 @@ fn a_pasted_link_is_trimmed_or_refused() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_file_that_is_neither_a_yes_nor_a_no_is_an_error_not_unasked() {
     let dir = tempfile::tempdir().unwrap();
     let url = cfg().url;

@@ -1,3 +1,5 @@
+// Unix only: the programs it fakes are `sh` scripts.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
 //! Each agent connected by skill or by MCP, and setup remembering which: under a temporary home
 //! and data folder, with fake `claude` and `codex`.

@@ -132,6 +132,14 @@ pub struct Actors {
     pub own: ActorId,
 }
 
+#[cfg(not(target_family = "wasm"))]
+use crate::platform::home;
+/// In a Durable Object there is no person's folder.
+#[cfg(target_family = "wasm")]
+fn home() -> Option<PathBuf> {
+    None
+}
+
 /// The folder of the shared memory file: `$CLIO_MEMORY_DATA`, else `~/.local/share/clio` (Clio's);
 /// `None` with neither (never a path relative to wherever the program was started).
 pub fn default_data() -> Option<PathBuf> {
@@ -141,7 +149,7 @@ pub fn default_data() -> Option<PathBuf> {
             .map(PathBuf::from)
     };
     set("CLIO_MEMORY_DATA")
-        .or_else(|| set("HOME").map(|h| h.join(".local/share/clio")))
+        .or_else(|| home().map(|h| h.join(".local/share/clio")))
         .filter(|p| p.is_absolute())
 }
 
@@ -230,14 +238,11 @@ pub struct Memory {
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn private_dir(dir: &Path) -> Res<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    std::fs::DirBuilder::new()
+    crate::platform::private_dir_builder()
         .recursive(true)
-        .mode(0o700)
         .create(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("{}: {e}", dir.display()))
+    crate::platform::restrict_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// The model in `dir`: Granite (ONNX files) or the static model (`model.safetensors`).

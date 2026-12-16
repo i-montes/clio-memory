@@ -21,8 +21,9 @@ fn only_the_cpu_runtime_where_one_is_published() {
         "{}",
         cpu.url
     );
+    assert_eq!(names(&runtime_for("windows", "x86_64")), ["ort"]);
     // A system with no runtime to download: no Granite there, the static model or text instead.
-    assert!(runtime_for("windows", "x86_64").is_empty());
+    assert!(runtime_for("windows", "aarch64").is_empty());
 }
 
 #[test]
@@ -31,6 +32,7 @@ fn every_archive_is_pinned_by_sha256_and_none_is_for_the_gpu() {
         .into_iter()
         .chain(runtime_for("linux", "aarch64"))
         .chain(runtime_for("macos", "aarch64"))
+        .chain(runtime_for("windows", "x86_64"))
     {
         assert_eq!(a.sha256.len(), 64, "{}", a.url);
         assert!(a.url.starts_with("https://"), "{}", a.url);

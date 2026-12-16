@@ -1,7 +1,7 @@
 name: release
 
 # A `v*` tag is the whole act of releasing: the tag is checked against Cargo.toml, the commit is
-# checked like any PR, built for the 4 platforms, smoke-tested, attested and published. Nothing
+# checked like any PR, built for the 5 platforms, smoke-tested, attested and published. Nothing
 # is published unless every earlier job passed, and a published release is immutable.
 on:
   push:
@@ -53,6 +53,10 @@ jobs:
           - target: x86_64-apple-darwin
             os: macos-latest
             zigbuild: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            zigbuild: false
+            exe: .exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,16 +75,25 @@ jobs:
         if: matrix.zigbuild
         run: cargo zigbuild --release --locked --features model2vec,granite --target "${{ matrix.target }}.2.28"
       - name: Build (macOS)
-        if: "!matrix.zigbuild"
+        if: "!matrix.zigbuild && runner.os != 'Windows'"
         run: cargo build --release --locked --features model2vec,granite --target "${{ matrix.target }}"
+      # The C runtime goes inside the binary, so it starts on a Windows without the Visual C++
+      # redistributable.
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --features model2vec,granite --target "${{ matrix.target }}"
+      # Under bash, and under pwsh on Windows, where `mkdir` and `cp` work the same.
       - name: Name the binary as its asset
         run: |
           mkdir dist
-          cp "target/${{ matrix.target }}/release/clio-memory" "dist/clio-memory-${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/clio-memory${{ matrix.exe }}" "dist/clio-memory-${{ matrix.target }}${{ matrix.exe }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clio-memory-${{ matrix.target }}
-          path: dist/clio-memory-${{ matrix.target }}
+          path: dist/clio-memory-${{ matrix.target }}${{ matrix.exe }}
           if-no-files-found: error
           retention-days: 1
 
@@ -106,6 +119,10 @@ jobs:
           - target: x86_64-apple-darwin
             os: macos-latest
             install: false
+          # Runs the Windows steps below instead (pwsh, install.ps1).
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            install: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +133,7 @@ jobs:
           merge-multiple: true
       - name: Can this runner execute the binary?
         id: can
+        if: runner.os != 'Windows'
         run: |
           if [ "${{ matrix.target }}" = x86_64-apple-darwin ] && ! arch -x86_64 true 2>/dev/null; then
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -161,6 +179,48 @@ jobs:
           got=$("$HOME/.local/bin/clio-memory" --version)
           echo "$got"
           [ "$got" = "clio-memory ${TAG#v}" ] || { echo "::error::the installed binary says '$got'"; exit 1; }
+      - name: --version is the tag (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $want = 'clio-memory ' + ($env:TAG -replace '^v', '')
+          $got = & "dist/clio-memory-${{ matrix.target }}.exe" --version
+          $got
+          if ($got -ne $want) { "::error::expected '$want'"; exit 1 }
+      # install.ps1 against the freshly built files, twice: the second time over a running
+      # clio-memory.exe (a copy of ping.exe), which Windows does not let it overwrite.
+      - name: Test install with install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $want = 'clio-memory ' + ($env:TAG -replace '^v', '')
+          $dir = "dist-url/download/$env:TAG"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Get-ChildItem dist -Filter 'clio-memory-*' | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower(), $_.Name
+          } | Set-Content "$dir/SHA256SUMS"
+          Copy-Item dist/clio-memory-* $dir
+          $env:CLIO_MEMORY_DOWNLOAD_URL = 'file:///' + ((Resolve-Path dist-url).Path -replace '\\', '/')
+          $env:CLIO_MEMORY_VERSION = $env:TAG
+          $env:CLIO_MEMORY_SKIP_ATTESTATION = '1'
+          $env:CLIO_MEMORY_HAND_OVER = '0'
+          $bin = "$env:USERPROFILE\.local\bin\clio-memory.exe"
+          ./install.ps1
+          if ($LASTEXITCODE -ne 0) { "::error::install.ps1 failed"; exit 1 }
+          $got = & $bin --version
+          $got
+          if ($got -ne $want) { "::error::the installed binary says '$got'"; exit 1 }
+          Copy-Item "$env:SystemRoot\System32\ping.exe" $bin -Force
+          $running = Start-Process $bin -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          if ($running.HasExited) { "::error::the stand-in for a running clio-memory.exe did not keep running"; exit 1 }
+          ./install.ps1
+          $code = $LASTEXITCODE
+          Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) { "::error::install.ps1 over a running binary failed"; exit 1 }
+          $got = & $bin --version
+          $got
+          if ($got -ne $want) { "::error::over a running binary, the installed one says '$got'"; exit 1 }
 
   publish:
     needs: smoke
@@ -181,12 +241,13 @@ jobs:
           pattern: clio-memory-*
           path: dist
           merge-multiple: true
-      # install.sh goes in the release too, so `update` runs the installer of that same release.
+      # The installers go in the release too, so `update` runs the installer of that same release.
       - name: SHA256SUMS
         working-directory: dist
         run: |
           cp ../install.sh install.sh
-          sha256sum clio-memory-* install.sh > SHA256SUMS
+          cp ../install.ps1 install.ps1
+          sha256sum clio-memory-* install.sh install.ps1 > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -194,4 +255,4 @@ jobs:
       # Not a draft: with immutable releases a published release can no longer change.
       - name: Publish the release
         working-directory: dist
-        run: gh release create "$TAG" clio-memory-* install.sh SHA256SUMS --title "$TAG" --generate-notes --verify-tag
+        run: gh release create "$TAG" clio-memory-* install.sh install.ps1 SHA256SUMS --title "$TAG" --generate-notes --verify-tag

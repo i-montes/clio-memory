@@ -106,6 +106,7 @@ fn files_per_agent() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "the expected paths are written with /")]
 fn add_is_idempotent() {
     let r = rig();
     let env = r.env();
@@ -268,6 +269,7 @@ fn codex_override_wins() {
     not(feature = "cli"),
     ignore = "the order is kept with serde_json's preserve_order, which `cli` turns on"
 )]
+#[cfg_attr(windows, ignore = "the expected paths are written with /")]
 fn opencode_keeps_the_config_it_does_not_own() {
     let r = rig();
     let env = r.env();
@@ -320,6 +322,7 @@ fn opencode_keeps_the_config_it_does_not_own() {
     not(feature = "cli"),
     ignore = "the order is kept with serde_json's preserve_order, which `cli` turns on"
 )]
+#[cfg_attr(windows, ignore = "the expected paths are written with /")]
 fn opencode_empty_instructions_goes_and_siblings_keep_their_order() {
     let r = rig();
     let env = r.env();
@@ -403,6 +406,7 @@ fn opencode_has_instructions_needs_both_halves() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "the expected paths are written with /")]
 fn opencode_entry_must_be_ours_and_a_stale_file_is_rewritten() {
     let r = rig();
     let env = r.env();
@@ -447,7 +451,9 @@ fn unreadable_instructions_file_is_an_error_not_overwritten() {
 }
 
 #[test]
+#[cfg(unix)]
 fn writing_the_line_keeps_the_files_mode() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let r = rig();
     let env = r.env();
@@ -503,6 +509,7 @@ fn codex_removal_takes_the_line_from_both_files() {
 // A file that had only our line (setup created it) does not stay behind empty; one with more
 // keeps the rest, and one that is a link (a dotfiles repository) is emptied, not unlinked.
 #[test]
+#[cfg(unix)]
 fn a_file_left_empty_is_deleted() {
     let r = rig();
     let env = r.env();
@@ -533,6 +540,7 @@ fn a_file_left_empty_is_deleted() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "the expected paths are written with /")]
 fn the_older_line_is_replaced_not_doubled() {
     let [old] = clio_memory::setup::OLD_INSTRUCTIONS_LINES else {
         panic!("one older line")

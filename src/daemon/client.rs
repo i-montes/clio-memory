@@ -2,13 +2,12 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{VERSION, proto};
+use super::{Conn, VERSION, proto};
 
 /// Room for the path of a Unix socket, with margin under the system's (104 bytes on macOS).
 const MAX_SOCKET_PATH: usize = 100;
@@ -32,15 +31,18 @@ pub struct Launch {
 }
 
 /// Where the daemon of `data` listens: `CLIO_MEMORY_SOCK` (given as `sock_env`) or
-/// `<data>/daemon.sock`.
+/// `<data>/daemon.sock`. On Windows it is the file that says where (`<data>/daemon.port`: the
+/// port and the key).
 pub fn socket_path(data: &Path, sock_env: Option<&OsStr>) -> Result<PathBuf, String> {
     let path = match sock_env.filter(|s| !s.is_empty()) {
         Some(s) if Path::new(s).is_absolute() => PathBuf::from(s),
         Some(_) => return Err("CLIO_MEMORY_SOCK debe ser una ruta absoluta".into()),
+        None if cfg!(windows) => data.join("daemon.port"),
         None => data.join("daemon.sock"),
     };
     let len = path.as_os_str().len();
-    if len > MAX_SOCKET_PATH {
+    // Only a Unix socket's path has a limit.
+    if cfg!(unix) && len > MAX_SOCKET_PATH {
         return Err(format!(
             "la ruta del socket es demasiado larga ({len} bytes): pon CLIO_MEMORY_SOCK"
         ));
@@ -91,8 +93,8 @@ pub fn request(data: &Path, launch: Option<&Launch>, body: &Value) -> Result<Val
     start_and_ask(launch, data, &sock, &line, false)
 }
 
-/// Starts the daemon and asks until it answers, for up to 3 seconds. It is started again every
-/// 250 ms: a daemon that is leaving may still hold the lock, and one launched then steps aside.
+/// Starts the daemon and asks until it answers, for up to 3 seconds (6 on Windows, where it starts
+/// through PowerShell). It is started again every 250 ms (2 s on Windows): a daemon that is leaving may still hold the lock, and one launched then steps aside.
 /// A request that reached a daemon and got no answer (`dropped`: it already happened once) is
 /// sent again only once: that daemon may have done part of it.
 fn start_and_ask(
@@ -108,13 +110,13 @@ fn start_and_ask(
     loop {
         if Instant::now() >= next {
             spawn(launch, data)?;
-            next += Duration::from_millis(250);
+            next += Duration::from_millis(if cfg!(windows) { 2000 } else { 250 });
         }
         match ask(sock, line) {
             Err(e)
                 if nobody(&e)
                     && (not_there(&e) || !dropped)
-                    && start.elapsed() < Duration::from_secs(3) =>
+                    && start.elapsed() < Duration::from_secs(if cfg!(windows) { 6 } else { 3 }) =>
             {
                 dropped |= !not_there(&e);
                 std::thread::sleep(Duration::from_millis(25));
@@ -158,16 +160,44 @@ fn no_daemon(sock: &Path, e: &std::io::Error) -> String {
     }
 }
 
-/// One request line out, one answer line back.
-fn ask(sock: &Path, line: &str) -> std::io::Result<Value> {
-    let mut stream = UnixStream::connect(sock).map_err(|e| {
+/// A connection to the daemon listening at `sock`.
+#[cfg(unix)]
+pub(super) fn connect(sock: &Path) -> std::io::Result<Conn> {
+    Conn::connect(sock).map_err(|e| {
         // A leftover file that is not a socket: Linux says ECONNREFUSED, macOS ENOTSOCK.
         use std::os::unix::fs::FileTypeExt;
         match std::fs::symlink_metadata(sock) {
             Ok(m) if !m.file_type().is_socket() => ErrorKind::ConnectionRefused.into(),
             _ => e,
         }
-    })?;
+    })
+}
+
+/// A connection to the daemon whose port and key are in `sock` (`daemon.port`), the key already
+/// sent: no file is no daemon (`NotFound`), and one that does not lead to it is refused.
+/// shortcut: after a crash, a stale `daemon.port` whose port another local process took gets the
+/// key (useless: each daemon makes its own) and one request; have the daemon prove it knows the
+/// key first if requests ever carry what another user must not read.
+#[cfg(windows)]
+pub(super) fn connect(sock: &Path) -> std::io::Result<Conn> {
+    let refused = || std::io::Error::from(ErrorKind::ConnectionRefused);
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(sock)?).map_err(|_| refused())?;
+    let port = file["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+    let (Some(port), Some(key)) = (port, file["key"].as_str()) else {
+        return Err(refused());
+    };
+    let mut stream = Conn::connect((std::net::Ipv4Addr::LOCALHOST, port))?;
+    // Nothing of the request was sent yet: a daemon that closed is one that is not there.
+    stream
+        .write_all(format!("{key}\n").as_bytes())
+        .map_err(|_| refused())?;
+    Ok(stream)
+}
+
+/// One request line out, one answer line back.
+fn ask(sock: &Path, line: &str) -> std::io::Result<Value> {
+    let mut stream = connect(sock)?;
     let secs = std::env::var("CLIO_MEMORY_DAEMON_TIMEOUT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -205,17 +235,24 @@ pub fn decide(data: &Path, launch: Option<&Launch>, body: &Value) -> Result<Valu
     }
 }
 
+/// The program to launch: a relative path is the client's, not the daemon's working folder's; a
+/// bare name is still looked up in the `PATH`.
+fn daemon_exe(launch: &Launch) -> Result<PathBuf, String> {
+    match launch.exe.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            std::path::absolute(&launch.exe).map_err(|e| format!("{}: {e}", launch.exe.display()))
+        }
+        _ => Ok(launch.exe.clone()),
+    }
+}
+
 /// Starts the daemon detached: `sh` backgrounds it and leaves, so init adopts it (no zombie under
 /// a long-lived client), and its own process group keeps an agent that kills its children's
 /// group from taking it down.
+#[cfg(unix)]
 fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    // A relative path is the client's, not "/"'s; a bare name is still looked up in the `PATH`.
-    let exe = match launch.exe.parent() {
-        Some(p) if !p.as_os_str().is_empty() => std::path::absolute(&launch.exe)
-            .map_err(|e| format!("{}: {e}", launch.exe.display()))?,
-        _ => launch.exe.clone(),
-    };
+    let exe = daemon_exe(launch)?;
     let status = std::process::Command::new("sh")
         .arg("-c")
         .arg(r#""$0" --db "$1" daemon </dev/null >/dev/null 2>>"$2" &"#)
@@ -232,6 +269,50 @@ fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
         .success()
         .then_some(())
         .ok_or_else(|| "no se pudo lanzar el demonio".to_owned())
+}
+
+/// Starts the daemon detached through PowerShell's `Start-Process`, which goes through the shell
+/// and so hands the daemon none of this process's handles. A plain spawn would give it every
+/// inheritable handle there is, among them the pipes this process was started with: whoever reads
+/// them (an agent's shell, an MCP client) would then wait for the daemon to leave, not for us.
+/// Not waited for: PowerShell takes a second or more to start.
+// shortcut: the daemon's errors go nowhere on Windows (no daemon.log); give it a hidden
+// subcommand that opens its own log if they are needed.
+#[cfg(windows)]
+fn spawn(launch: &Launch, data: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = daemon_exe(launch)?;
+    let db = data.join(crate::agent::memory::DB_FILE);
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(start_process(&exe, &db, &std::env::temp_dir()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        // Without it the daemon runs itself again as a child (no `exec` on Windows): one process.
+        .env(crate::privacy::ORT_TELEMETRY_VAR, "1")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("no se pudo lanzar el demonio: {e}"))
+}
+
+/// The PowerShell line that starts `exe --db db daemon`, hidden, working in `cwd` (it outlives its
+/// client, and Windows cannot delete a folder a process works in: never the data folder).
+/// `-ArgumentList` goes as one string with the paths in double quotes: PowerShell 5.1 joins a list
+/// without quoting.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn start_process(exe: &Path, db: &Path, cwd: &Path) -> String {
+    let ps = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    format!(
+        "Start-Process -WindowStyle Hidden -FilePath {} -WorkingDirectory {} -ArgumentList {}",
+        ps(&exe.to_string_lossy()),
+        ps(&cwd.to_string_lossy()),
+        ps(&format!("--db \"{}\" daemon", db.display()))
+    )
 }
 
 /// Vectors from the daemon of a data folder, for a host program that would rather not load its
@@ -332,5 +413,23 @@ impl crate::Embedder for RemoteEmbedder {
             }
             done => done.map_err(|why| crate::Error::Embedding(format!("demonio: {why}"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_process_line_quotes_paths_for_powershell() {
+        let line = start_process(
+            Path::new(r"C:\Users\Ana María\bin\clio-memory.exe"),
+            Path::new(r"C:\Users\O'Neil\data\memory.db"),
+            Path::new(r"C:\Temp"),
+        );
+        assert_eq!(
+            line,
+            r#"Start-Process -WindowStyle Hidden -FilePath 'C:\Users\Ana María\bin\clio-memory.exe' -WorkingDirectory 'C:\Temp' -ArgumentList '--db "C:\Users\O''Neil\data\memory.db" daemon'"#
+        );
     }
 }

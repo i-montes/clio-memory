@@ -1,0 +1,3 @@
+# The engine embeds text files (the skill, the worker) and hashes them: same bytes on every OS.
+* text=auto eol=lf
+*.wasm binary

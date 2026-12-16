@@ -107,7 +107,9 @@ fn propose_never_embeds() {
 
 // S-24: vectors are as sensitive as the text: same file, same 0600 permissions
 #[test]
+#[cfg(unix)]
 fn vectors_live_in_the_same_0600_file() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let f = fixture_with(hash("m", 64));
     f.engine

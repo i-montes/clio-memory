@@ -119,14 +119,12 @@ pub fn settle_with(
 
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     // One temporary file per process: two writers never mix their bytes (the last one wins).
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::platform::private_open_options()
         .create(true)
         .write(true)
         .truncate(true)
-        .mode(0o600)
         .open(&tmp)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()?;

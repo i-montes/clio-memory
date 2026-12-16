@@ -7,7 +7,6 @@
 //! is refused before anything is written: rewriting it would lose what the person put there.
 
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -41,9 +40,7 @@ pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path.parent().ok_or("ruta sin carpeta")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mode = std::fs::metadata(&path)
-        .map(|m| m.permissions().mode() & 0o7777)
-        .unwrap_or(0o600);
+    let old = std::fs::metadata(&path).ok();
     let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     text.push('\n');
 
@@ -53,13 +50,12 @@ pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
         // Created private, so the content is never readable by others while it is half there;
         // the final bits are set explicitly (the umask would trim them otherwise).
         let _ = std::fs::remove_file(&tmp);
-        let mut f = std::fs::OpenOptions::new()
+        let mut f = crate::platform::private_open_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&tmp)?;
         f.write_all(text.as_bytes())?;
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        crate::platform::keep_permissions(old.as_ref(), &f)?;
         f.sync_all()?;
         std::fs::rename(&tmp, &path)
     })();

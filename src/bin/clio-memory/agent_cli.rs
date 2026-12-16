@@ -189,9 +189,7 @@ pub fn run(db: &Path, agent: Option<&str>, tool: &str, args: &Value) -> ExitCode
             return ExitCode::from(1);
         }
     };
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
+    let home = clio_memory::home().unwrap_or_default();
     // No binary path, no daemon: this process serves the call.
     let launch = (!crate::no_daemon())
         .then(std::env::current_exe)

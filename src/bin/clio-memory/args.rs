@@ -370,6 +370,8 @@ pub struct Cli {
 }
 
 #[derive(Debug)]
+// Built once per run: its size never matters (Windows paths make `Cli` big enough to lint).
+#[allow(clippy::large_enum_variant)]
 pub enum Parsed {
     Help,
     Version,

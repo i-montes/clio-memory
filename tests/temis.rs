@@ -260,7 +260,9 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 }
 
 #[test]
+#[cfg(unix)]
 fn the_file_is_private_and_the_environment_wins() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -365,7 +367,9 @@ fn debug_never_prints_the_token() {
 }
 
 #[test]
+#[cfg(unix)]
 fn curl_runs_with_the_config_on_stdin() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (input, args) = (dir.path().join("stdin"), dir.path().join("args"));
@@ -398,7 +402,9 @@ fn curl_runs_with_the_config_on_stdin() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_curl_that_fails_says_so_without_the_token() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let curl = dir.path().join("curl");
@@ -500,6 +506,7 @@ fn a_model_that_does_not_load_leaves_the_configured_one() {
 
 /// A vault on `<run>/clio/vault-gateway.sock` that reads one request and answers `reply` (or, with
 /// `None`, holds the connection without answering). The request it read comes back on join.
+#[cfg(unix)]
 fn fake_vault(run: &Path, reply: Option<String>) -> std::thread::JoinHandle<String> {
     use std::io::{BufRead, BufReader, Write};
     std::fs::create_dir_all(run.join("clio")).unwrap();
@@ -520,6 +527,7 @@ fn fake_vault(run: &Path, reply: Option<String>) -> std::thread::JoinHandle<Stri
 }
 
 #[test]
+#[cfg(unix)]
 fn the_vault_key_wins_over_the_file_and_the_variables_over_both() {
     let dir = tempfile::tempdir().unwrap();
     let (run, data) = (dir.path().join("run"), dir.path().join("data"));
@@ -565,6 +573,7 @@ fn the_vault_key_wins_over_the_file_and_the_variables_over_both() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_vault_that_refuses_is_silent_or_absent_leaves_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let (run, data) = (dir.path().join("run"), dir.path().join("data"));

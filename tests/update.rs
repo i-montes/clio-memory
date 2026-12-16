@@ -1,5 +1,8 @@
 //! `update` runs the installer from its URL with `--yes`, and fails when it cannot get it or it fails.
 
+// Unix only: the installer is `sh install.sh` (Windows runs install.ps1 through PowerShell).
+#![cfg(unix)]
+
 use std::fs;
 
 use clio_memory::setup::update;

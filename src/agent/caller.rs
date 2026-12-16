@@ -1,7 +1,8 @@
 //! Who is calling `clio-memory`: which agent and which session.
 //!
 //! The agent comes from, in order, the `--agent` flag, `CLIO_MEMORY_AGENT`, the Claude Code
-//! environment (`CLAUDECODE`), or the name of the nearest known ancestor process; with none of
+//! environment (`CLAUDECODE`), or the name of the nearest known ancestor process (not on
+//! Windows, see `ancestors`); with none of
 //! them the caller is the command line itself (`cli`). Empty values count as absent.
 
 /// The calling agent and the session it belongs to. Neither is ever empty.
@@ -23,6 +24,7 @@ const KNOWN: &[(&str, &str)] = &[
 ];
 
 /// How many levels above this process are looked at.
+#[cfg(any(unix, test))]
 const LEVELS: usize = 8;
 
 fn known(program: &str) -> Option<&'static str> {
@@ -66,11 +68,13 @@ pub fn caller_from(
 
 /// Interpreters an agent may run under (Gemini CLI, npm shims): their process is named after
 /// the interpreter, so the script they run names the agent.
+#[cfg(unix)]
 const INTERPRETERS: &[&str] = &["node", "bun", "deno"];
 
 /// The program name of the script an interpreter runs, from its arguments (the interpreter
 /// first): the first one that is not an option (nor a `run` subcommand), by its file name,
 /// without a `.js`/`.mjs`/`.cjs`/`.ts` extension.
+#[cfg(any(unix, test))]
 fn script_name<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let arg = args
         .into_iter()
@@ -115,7 +119,7 @@ fn script(pid: u32) -> Option<String> {
 }
 
 /// `ps` with these arguments, by its absolute path (never one found on the `PATH`).
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn ps(args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("/bin/ps")
         .args(args)
@@ -126,7 +130,7 @@ fn ps(args: &[&str]) -> Option<String> {
 }
 
 /// Same through `ps`, for macOS and other unixes without /proc. `comm` may be a full path.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn inspect(pid: u32) -> Option<(u32, String)> {
     let text = ps(&["-o", "ppid=,comm=", "-p", &pid.to_string()])?;
     let (ppid, comm) = text.trim().split_once(char::is_whitespace)?;
@@ -137,16 +141,17 @@ fn inspect(pid: u32) -> Option<(u32, String)> {
 /// The script an interpreter process runs, from `ps -o args=`.
 // shortcut: split on whitespace, so a script path with spaces is cut short; read the argv with
 // sysctl(KERN_PROCARGS2) if that matters.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn script(pid: u32) -> Option<String> {
     script_name(ps(&["-o", "args=", "-p", &pid.to_string()])?.split_whitespace())
 }
 
 /// The processes above this one, from the parent upward, up to 8 levels: (pid, program name; for
 /// an interpreter, its script's). Stops at pid 1 or at the first process that cannot be read.
+#[cfg(unix)]
 pub fn ancestors() -> Vec<(u32, String)> {
     let mut out = Vec::new();
-    let mut pid = std::os::unix::process::parent_id();
+    let mut pid = parent_id();
     while pid > 1 && out.len() < LEVELS {
         let Some((ppid, name)) = inspect(pid) else {
             break;
@@ -161,14 +166,28 @@ pub fn ancestors() -> Vec<(u32, String)> {
     out
 }
 
+/// None on Windows: it has no `/proc` nor `ps`, std does not give the parent process, and asking
+/// PowerShell takes half a second or more, too much for every call. The agent comes from the
+/// flag and the environment.
+// shortcut: no process tree on Windows; read it with a safe crate (sysinfo) if an agent cannot be
+// told apart by its environment.
+#[cfg(windows)]
+pub fn ancestors() -> Vec<(u32, String)> {
+    Vec::new()
+}
+
+#[cfg(unix)]
+use std::os::unix::process::parent_id;
+
+/// Windows' std does not give the parent process: 0, the same for every call.
+#[cfg(windows)]
+fn parent_id() -> u32 {
+    0
+}
+
 /// The caller of this process, from the real environment and the real ancestors.
 pub fn caller(flag: Option<&str>) -> Caller {
-    caller_from(
-        flag,
-        &|k| std::env::var(k).ok(),
-        &ancestors,
-        std::os::unix::process::parent_id(),
-    )
+    caller_from(flag, &|k| std::env::var(k).ok(), &ancestors, parent_id())
 }
 
 #[cfg(test)]
@@ -349,7 +368,7 @@ mod tests {
         let a = ancestors();
         assert!(a.len() <= LEVELS);
         if let Some((pid, _)) = a.first() {
-            assert_eq!(*pid, std::os::unix::process::parent_id());
+            assert_eq!(*pid, parent_id());
         }
     }
 }

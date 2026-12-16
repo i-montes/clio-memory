@@ -20,8 +20,12 @@ jobs:
       # One OS failing must not hide the other's result: a cancelled job verified nothing.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # The same shell on Windows too (Git Bash): PowerShell may eat the `--` before clippy's flags.
+    defaults:
+      run:
+        shell: bash
     env:
       # The cloud's end-to-end tests run the Worker under Node (cloud/dev-server.mjs): here they
       # fail without it instead of being skipped.
@@ -37,8 +41,23 @@ jobs:
       - run: cargo fmt --all --check
       # Every feature (the engine's telemetry and the vector models) but hive-worker, which needs
       # the hive built first (cloud/hive/package.sh).
-      - run: cargo clippy --locked --all-targets --features telemetry,model2vec,granite -- -D warnings
+      # Windows lints the code, not the tests: those gated to Unix leave helpers unused there.
+      - run: cargo clippy --locked ${{ matrix.os == 'windows-latest' && '--lib --bins' || '--all-targets' }} --features telemetry,model2vec,granite -- -D warnings
       - run: cargo test --locked --features telemetry,model2vec,granite --no-fail-fast
+      # The real binary on Windows: a save returns to whoever reads its output (`$(…)` waits for the
+      # pipe to close, so it hangs if the daemon took the pipe), the daemon is up, and a search finds it.
+      - name: the daemon on Windows
+        if: matrix.os == 'windows-latest'
+        timeout-minutes: 3
+        run: |
+          d="$USERPROFILE/clio-smoke"; mkdir -p "$d"
+          export CLIO_MEMORY_DATA="$(cygpath -w "$d")"
+          exe=target/debug/clio-memory.exe
+          out=$("$exe" m save "el demonio de windows contesta")
+          echo "$out"; [[ "$out" == saved* ]]
+          for _ in $(seq 40); do [ -f "$d/daemon.port" ] && break; sleep 0.25; done
+          [ -f "$d/daemon.port" ]
+          "$exe" m search demonio | grep -q "el demonio de windows contesta"
       # The library as Clio takes it: without the binary's parts (`cli`).
       - run: cargo clippy --locked --lib --no-default-features --features model2vec,granite,telemetry -- -D warnings
       # The engine core as the hive's Durable Object takes it (docs/superpowers/specs/2026-12-14-colmena-design.md).

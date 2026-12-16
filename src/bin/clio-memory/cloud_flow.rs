@@ -153,6 +153,8 @@ pub(crate) fn hostname() -> String {
                 .ok()?;
             Some(String::from_utf8_lossy(&out.stdout).into_owned())
         })
+        // Windows has no `uname`
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
         .unwrap_or_default()
         .trim()
         .to_owned()

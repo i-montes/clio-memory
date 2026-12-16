@@ -253,18 +253,19 @@ pub(crate) fn data_of(db: &std::path::Path) -> &std::path::Path {
 
 /// What `sleep::overdue` found (the days since the last complete sleep) as doctor's FAIL line.
 fn overdue_line(days: i64) -> String {
-    overdue_line_on(days, cfg!(target_os = "macos"))
+    overdue_line_on(days, std::env::consts::OS)
 }
 
-/// The same line with the command that shows the timer: launchd on macOS, systemd elsewhere.
-fn overdue_line_on(days: i64, macos: bool) -> String {
-    let status = if macos {
-        format!("launchctl list {}", clio_memory::setup::SLEEP_LABEL)
-    } else {
-        format!(
+/// The same line with the command that shows the timer of `os`: launchd on macOS, the Task
+/// Scheduler on Windows, systemd elsewhere.
+fn overdue_line_on(days: i64, os: &str) -> String {
+    let status = match os {
+        "macos" => format!("launchctl list {}", clio_memory::setup::SLEEP_LABEL),
+        "windows" => format!("schtasks /Query /TN {}", clio_memory::setup::SLEEP_UNIT),
+        _ => format!(
             "systemctl --user status {}.timer",
             clio_memory::setup::SLEEP_UNIT
-        )
+        ),
     };
     format!(
         "FAIL sueño: no corre desde hace {days} días y hay cambios sin revisar (¿está el timer? {status})"
@@ -368,6 +369,24 @@ fn doctor(cli: &Cli, machine: Option<&Env>) -> Result<ExitCode, String> {
             Ok(None) => format!("info demonio: {}", crate::not_running()),
             Err(e) => format!("FAIL demonio: {}", clean(e)),
         });
+        if cfg!(windows) {
+            line(
+                "info archivos: en Windows la memoria la protege la carpeta del perfil (no hay permisos por archivo)",
+            );
+            // ONNX Runtime's DLL needs the Visual C++ runtime, which not every Windows has.
+            let vc = std::env::var_os("SystemRoot").map(|r| {
+                std::path::Path::new(&r)
+                    .join("System32")
+                    .join("msvcp140.dll")
+            });
+            if machine.is_some_and(|env| clio_memory::setup::runtime_library(&env.home).is_file())
+                && vc.is_some_and(|p| !p.is_file())
+            {
+                line(
+                    "--   modelo: Granite necesita el Visual C++ Redistributable (https://aka.ms/vs/17/release/vc_redist.x64.exe)",
+                );
+            }
+        }
         // What is set, not whether Temis answers: `setup temis --check` calls it, `doctor` never.
         let env = |k: &str| std::env::var(k).ok();
         let local = !clio_memory::temis::is_explicit(data_of(&cli.db), &env)
@@ -580,8 +599,10 @@ mod tests {
     #[test]
     fn the_overdue_hint_names_the_timer_of_the_platform() {
         assert!(
-            overdue_line_on(4, false).ends_with("systemctl --user status clio-memory-sleep.timer)")
+            overdue_line_on(4, "linux")
+                .ends_with("systemctl --user status clio-memory-sleep.timer)")
         );
-        assert!(overdue_line_on(4, true).ends_with("launchctl list com.clio-memory.sleep)"));
+        assert!(overdue_line_on(4, "macos").ends_with("launchctl list com.clio-memory.sleep)"));
+        assert!(overdue_line_on(4, "windows").ends_with("schtasks /Query /TN clio-memory-sleep)"));
     }
 }

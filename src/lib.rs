@@ -32,6 +32,8 @@ mod onnx;
 #[cfg(not(target_family = "wasm"))]
 mod platform;
 #[cfg(not(target_family = "wasm"))]
+pub use platform::home;
+#[cfg(not(target_family = "wasm"))]
 mod privacy;
 mod recall;
 mod restore;

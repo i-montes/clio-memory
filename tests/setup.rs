@@ -2,8 +2,12 @@
 //! `clio-memory setup`: Claude Code through its own command line (a fake `claude` here, which
 //! records what it was asked), and the vector model through a fake download.
 
+// Unix only: the programs it fakes (claude, codex, curl, wrangler) are `sh` scripts.
+#![cfg(unix)]
+
 mod common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -222,6 +226,7 @@ fn a_file_with_the_wrong_sha_replaces_nothing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_command_runs_setup_with_the_flags() {
     let r = rig();
     // A `systemctl` that does nothing: the real one must not be touched.

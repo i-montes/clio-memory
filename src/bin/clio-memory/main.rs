@@ -25,6 +25,12 @@ use clio_memory::setup::agents::{AgentId, Env};
 
 fn main() -> ExitCode {
     let _ = clio_memory::private_runtime();
+    // install.ps1 renames a running binary aside (Windows locks it); gone once that one has left.
+    if cfg!(windows)
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = std::fs::remove_file(exe.with_file_name("clio-memory.old.exe"));
+    }
     match args::parse(std::env::args().skip(1)) {
         Ok(args::Parsed::Help) => {
             output::line(args::USAGE);
@@ -288,9 +294,7 @@ fn mcp(db: &std::path::Path) -> Result<(), String> {
     }
     let data = commands::data_of(db);
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
+    let home = clio_memory::home().unwrap_or_default();
     let backend = if no_daemon() {
         Backend::Local
     } else {
@@ -426,11 +430,7 @@ fn done(r: Result<Vec<String>, String>) -> ExitCode {
 }
 
 fn home() -> Result<std::path::PathBuf, String> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(std::path::PathBuf::from)
-        .filter(|h| h.is_absolute())
-        .ok_or_else(|| "HOME is not set".to_owned())
+    clio_memory::home().ok_or_else(|| "HOME is not set".to_owned())
 }
 
 /// A yes/no question on the terminal; no terminal is a no.

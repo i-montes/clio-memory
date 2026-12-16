@@ -83,6 +83,38 @@ pub fn lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Options that create a file only its owner can read (0600).
+pub fn private_open_options() -> OpenOptions {
+    let mut o = OpenOptions::new();
+    o.mode(0o600);
+    o
+}
+
+/// A builder of folders only their owner can enter (0700; the umask may trim it, see
+/// `restrict_dir`).
+pub fn private_dir_builder() -> std::fs::DirBuilder {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut b = std::fs::DirBuilder::new();
+    b.mode(0o700);
+    b
+}
+
+/// Makes an existing folder 0700, whatever the umask left.
+pub fn restrict_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Gives `file` the permission bits of `old` (the file it replaces), or 0600 for a new one.
+pub fn keep_permissions(old: Option<&std::fs::Metadata>, file: &File) -> std::io::Result<()> {
+    let mode = old.map_or(0o600, |m| m.permissions().mode() & 0o7777);
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// A file anyone may run.
+pub fn is_executable(meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

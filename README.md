@@ -88,8 +88,10 @@ curl -fsSL https://raw.githubusercontent.com/i-montes/clio-memory/main/install.s
 En Windows, en PowerShell:
 
 ```powershell
-irm https://github.com/i-montes/clio-memory/releases/latest/download/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://github.com/i-montes/clio-memory/releases/latest/download/install.ps1 | iex
 ```
+
+La primera parte es para Windows PowerShell 5.1, que en muchas máquinas todavía se conecta con TLS 1.0 y GitHub lo corta («La conexión ha terminado de forma inesperada»).
 
 Hay binario para Linux (x86_64 y aarch64), macOS (arm64 e Intel) y Windows x64. El instalador hace cuatro cosas:
 - baja el binario de tu plataforma del último release, comprueba su sha256 contra `SHA256SUMS` (y su atestación de GitHub, si tienes `gh` 2.49 o más nuevo con sesión) y solo entonces lo deja en `~/.local/bin` (o `$CLIO_MEMORY_BIN_DIR`). No edita ningún archivo de tu shell: si esa carpeta no está en tu `PATH`, te dice la línea que la agrega (en Windows, `install.ps1` la agrega al `PATH` de tu usuario);

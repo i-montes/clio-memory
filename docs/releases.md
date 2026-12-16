@@ -17,6 +17,19 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.18.0
+
+- **Windows x64.** Se instala desde PowerShell con `install.ps1` (la línea está en el README) y funciona como en Linux y macOS:
+  - `setup` conecta los agentes; `setup update` también funciona.
+  - El demonio habla por `127.0.0.1` con una llave en `daemon.port`.
+  - El sueño corre cada 30 minutos con el Programador de tareas.
+  - Granite usa el ONNX Runtime oficial de Microsoft (necesita el Visual C++ Redistributable; `doctor` avisa si falta).
+  - La memoria la protege la carpeta del perfil; no hay permisos por archivo.
+  - Diseño: `docs/superpowers/specs/2026-12-16-windows-design.md`.
+- **La búsqueda es más barata:** cada palabra se reduce a su raíz una sola vez.
+- **El demonio que cierra antes de recibir la petición** se trata como ausente también en macOS.
+- **La colmena (entregas 1 y 2), detrás de `CLIO_HIVE=1`:** el motor corre en un Durable Object de Cloudflare y cada llamada va a la nube. Este binario todavía no la despliega; sale con las entregas 3 y 4. Con la nube de siempre nada cambia.
+
 ### v0.17.3
 
 - **La cuenta de Cloudflare se recuerda.** La que se elige en `setup cloud` (cuando la sesión de Wrangler ve varias) queda en `cloud.json` como `account`, y cada despliegue siguiente del Worker (por ejemplo, cuando `update` trae uno más nuevo) corre en ella sin preguntar y sin `CLOUDFLARE_ACCOUNT_ID`. Un `cloud.json` anterior, sin ese campo, se lee igual: pregunta una vez y desde ahí la recuerda.

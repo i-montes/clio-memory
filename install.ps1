@@ -2,7 +2,8 @@
 # it, puts it in place and hands over to `clio-memory setup --from-installer`. The binary or
 # nothing: it is verified before it touches the destination.
 #
-#   irm https://github.com/i-montes/clio-memory/releases/latest/download/install.ps1 | iex
+#   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://github.com/i-montes/clio-memory/releases/latest/download/install.ps1 | iex
+#   (Windows PowerShell 5.1 may still speak TLS 1.0, which GitHub cuts off; the rest uses curl.exe)
 #   & ([scriptblock]::Create((irm .../install.ps1))) --agents codex   # arguments go to `setup`
 #
 # Environment (the same as install.sh):

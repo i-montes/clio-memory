@@ -232,10 +232,15 @@ pub struct WranglerOpts {
     pub deploy_fails: bool,
     /// The device D1's `devices` names as the writer.
     pub writer: Option<&'static str>,
-    /// The session sees two accounts (`id-a`, `id-b`): like Wrangler, every call but `whoami`
-    /// then fails without `CLOUDFLARE_ACCOUNT_ID`, and the one it got goes to `<dir>/account`.
+    /// The session sees two accounts (`FAKE_ACCOUNT_A`, `FAKE_ACCOUNT_B`): like Wrangler, every
+    /// call but `whoami` then fails without `CLOUDFLARE_ACCOUNT_ID`, naming both, and the one it got
+    /// goes to `<dir>/account`. Like Wrangler 4.83 on a Mac, `whoami` lists only the first.
     pub accounts: bool,
 }
+
+/// The accounts of `WranglerOpts::accounts`.
+pub const FAKE_ACCOUNT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const FAKE_ACCOUNT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// The id of the database the fake `wrangler` lists.
 pub const FAKE_DATABASE_ID: &str = "0f0e0d0c-1111-2222-3333-444455556666";
@@ -267,9 +272,9 @@ pub fn fake_wrangler(dir: &Path, opts: WranglerOpts) -> PathBuf {
 d='{dir}'
 if [ -f "$d/accounts" ]; then
   case "$1 $2" in
-    "whoami --json") [ -f "$d/session" ] && {{ echo '{{"loggedIn":true,"accounts":[{{"id":"id-a","name":"Cuenta A"}},{{"id":"id-b","name":"Cuenta B"}}]}}'; exit 0; }};;
+    "whoami --json") [ -f "$d/session" ] && {{ echo '{{"loggedIn":true,"accounts":[{{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Cuenta A"}}]}}'; exit 0; }};;
     "login "*) ;;
-    *) [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || {{ echo "More than one account available but unable to select one in non-interactive mode." >&2; exit 1; }}
+    *) [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || {{ printf '%s\\n' "More than one account available but unable to select one in non-interactive mode." 'Available accounts are (`<name>`: `<account_id>`):' '  `Cuenta A`: `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`' '  `Cuenta B`: `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`' >&2; exit 1; }}
       echo "$CLOUDFLARE_ACCOUNT_ID" >> "$d/account";;
   esac
 fi

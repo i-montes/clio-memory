@@ -110,12 +110,13 @@ memory (what an agent runs; see the skill):
                               NAME or the agent that runs it; the answer on stdout, exit 1 when
                               the tool refuses; ID is 12 or m12; TEXT is the words left, or - to
                               read it from stdin
-  m context                   what to know when starting or resuming
+  m context [--hook]          what to know when starting or resuming (--hook: for a session-start
+                              hook, silent when there is no memory to read)
   m search TEXT [--limit N]   memories about TEXT
   m get ID                    one memory
   m timeline ID [--before N] [--after N]
                               the memories saved around one
-  m save [--kind semantic|procedural] [--title T] [--category C] TEXT
+  m save [--kind semantic|procedural] [--title T] [--category C] [--project-only] TEXT
                               save a memory (default kind semantic)
   m update ID [--title T] [--category C] TEXT
                               correct a memory
@@ -191,6 +192,9 @@ pub enum Command {
         agent: Option<String>,
         tool: &'static str,
         args: serde_json::Value,
+        /// `m context --hook`: run by an agent's session-start hook, so a memory that cannot be
+        /// read (none yet) says nothing and fails nothing.
+        hook: bool,
     },
     /// `daemon`: serve in the foreground, or say whether one runs (`status`), or stop it.
     Daemon {
@@ -408,7 +412,7 @@ impl Rest {
     }
 
     /// Removes a bare `--name` switch if present.
-    fn switch(&mut self, name: &str) -> bool {
+    pub fn switch(&mut self, name: &str) -> bool {
         match self.0.iter().position(|a| a == name) {
             Some(i) => {
                 self.0.remove(i);
@@ -608,8 +612,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
             if actor.is_some() || model.is_some() || json {
                 return usage("--actor, --model and --json do not apply to m; use m --agent");
             }
-            let (agent, tool, args) = crate::agent_cli::parse(rest.0, &mut std::io::stdin())?;
-            Command::Agent { agent, tool, args }
+            let mut words = rest.0;
+            let hook = words
+                .iter()
+                .position(|w| w == "--hook")
+                .map(|i| words.remove(i));
+            let (agent, tool, args) = crate::agent_cli::parse(words, &mut std::io::stdin())?;
+            if hook.is_some() && tool != "memory_context" {
+                return usage("--hook goes only with m context");
+            }
+            Command::Agent {
+                agent,
+                tool,
+                args,
+                hook: hook.is_some(),
+            }
         }
         "daemon" => {
             let status = rest.switch("--status");

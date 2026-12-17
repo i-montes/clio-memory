@@ -163,7 +163,12 @@ fn claude_code_by_skill_has_no_mcp_server() {
     let r = rig();
     let steps = r.apply(&[ClaudeCode], None);
     all_ok(&steps);
-    assert_eq!(said(&steps, ClaudeCode), BY_SKILL);
+    assert_eq!(
+        said(&steps, ClaudeCode),
+        format!("{BY_SKILL}; hook de inicio de sesión puesto")
+    );
+    // Every session starts with the memory read; leaving takes the hook out again.
+    assert!(clio_memory::setup::hook::has(&r.home, &r.env().exe));
     assert_eq!(mcp_state(&r.env(), ClaudeCode).unwrap(), McpState::Absent);
     assert!(calls(&r.bin, "claude").iter().all(|c| c[1] != "add"));
     assert_eq!(r.mode(ClaudeCode), Some(Mode::Skill));

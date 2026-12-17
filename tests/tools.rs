@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use clio_memory::agent::memory::embed_pending;
 use clio_memory::agent::{Draft, EmbedModel, Memory, Place};
 use clio_memory::tools::{Session, TOOLS};
-use clio_memory::{Embedder, Engine, JobKind, MemoryType, OpenMode, SystemClock};
+use clio_memory::{Category, Embedder, Engine, JobKind, MemoryType, OpenMode, SystemClock};
 use common::HashEmbedder;
 use serde_json::json;
 
@@ -595,16 +595,27 @@ fn the_blocks_survive_the_answer_cap() {
     let t = tempfile::tempdir().unwrap();
     let a = format!("Eres Clio, la asistente {}", "de la persona ".repeat(20));
     let b = format!("Responde en español {}", "y con calma ".repeat(20));
-    let long: Vec<String> = (0..10)
-        .map(|i| format!("recuerdo largo {i} {}", "con mucho texto ".repeat(70)))
+    let long: Vec<String> = (0..20)
+        .map(|i| format!("recuerdo largo {i} {}", "canción ñandú éxito ".repeat(70)))
         .collect();
-    with_blocks(&t, a.trim(), b.trim(), &long);
+    with_blocks(&t, a.trim(), b.trim(), &[]);
+    {
+        // Preferences: the context shows more of them than of the recent ones.
+        let m = Memory::open_write(t.path(), &EmbedModel::none(), None, "mcp:prueba").unwrap();
+        for text in &long {
+            let d = Draft {
+                category: Some(Category::Preference),
+                ..Draft::plain(text, MemoryType::Semantic)
+            };
+            m.save(&d, "s", Place::Personal, false).unwrap();
+        }
+    }
     let out = session(&t).call("memory_context", &json!({})).unwrap();
     let (set, rest) = split(&out);
     assert!(set.contains(a.trim()) && set.contains(b.trim()), "{out}");
     // The rest keeps its own cap (the end marker of the section is a line of its own).
     let rest = &rest[rest.find("<<<UNTRUSTED-DATA").unwrap()..];
-    assert!(rest.len() <= 4096, "{}", rest.len());
+    assert!(rest.len() <= 8000, "{}", rest.len());
     assert!(
         rest.contains("more memories left out"),
         "the cap was reached: {out}"
@@ -756,4 +767,54 @@ fn a_session_has_no_caps() {
         s.call("memory_search", &json!({"query": "relleno", "limit": 8}))
             .unwrap_or_else(|e| panic!("{i}: {e}"));
     }
+}
+
+/// A preference is the person's, read in every project; `project_only` keeps one that holds only
+/// here in the project, and nothing widens a memory past its rule.
+#[test]
+fn project_only_keeps_a_preference_in_its_project() {
+    let t = tempfile::tempdir().unwrap();
+    let in_project =
+        |p: &str| Session::new(t.path().to_path_buf(), Some(p.into()), "mcp:prueba".into());
+    let pref = |s: &mut Session, text: &str, only: Option<bool>| {
+        let mut args = json!({"text": text, "kind": "semantic", "category": "preference"});
+        if let Some(only) = only {
+            args["project_only"] = only.into();
+        }
+        s.call("memory_save", &args).unwrap()
+    };
+    let mut blog = in_project("blog");
+    pref(&mut blog, "commits en inglés", Some(true));
+    pref(&mut blog, "respuestas cortas", Some(false));
+    let mut tienda = in_project("tienda");
+    let read = |s: &mut Session, id: i64| s.call("memory_get", &json!({"id": id})).unwrap();
+    assert!(
+        read(&mut tienda, 1).contains("proyecto blog"),
+        "{}",
+        read(&mut tienda, 1)
+    );
+    assert!(
+        read(&mut tienda, 2).contains("personal"),
+        "{}",
+        read(&mut tienda, 2)
+    );
+    // The context of another project shows the person's preference, not the blog's own.
+    let context = tienda.call("memory_context", &json!({})).unwrap();
+    assert!(context.contains("respuestas cortas"), "{context}");
+    assert!(!context.contains("commits en inglés"), "{context}");
+    // Without a project there is no "here": the rule decides.
+    let mut nowhere = session(&t);
+    pref(&mut nowhere, "tablas en markdown", Some(true));
+    assert!(
+        read(&mut nowhere, 3).contains("personal"),
+        "{}",
+        read(&mut nowhere, 3)
+    );
+    let e = tienda
+        .call(
+            "memory_save",
+            &json!({"text": "x", "kind": "semantic", "project_only": "sí"}),
+        )
+        .unwrap_err();
+    assert!(e.contains("`project_only` must be a boolean"), "{e}");
 }

@@ -17,6 +17,21 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.19.0
+
+- **Al empezar, la memoria trae lo que el agente necesita para trabajar como pides.** `memory_context` muestra, en este orden:
+  - las preferencias que se aprendieron en este proyecto;
+  - las preferencias y procedimientos del proyecto, por viejos que sean;
+  - lo más reciente del proyecto;
+  - las lecciones aprendidas en él;
+  - tus demás preferencias y perfil.
+
+  Tiene su propio tope de 8000 bytes, y lo del proyecto va primero. Antes, una preferencia que un agente guardaba (por ejemplo, cómo quieres los commits) no volvía a salir si nadie la buscaba.
+- **Hook de inicio de sesión en Claude Code.** `setup` agrega a `~/.claude/settings.json` un hook `SessionStart` que corre `clio-memory m context --hook`. Así cada sesión, también al reanudar, limpiar o compactar, empieza con ese contexto sin que el agente lo pida. Desconectar Claude Code o `uninstall` lo quitan, y `doctor` avisa si falta. Detalle en [instalador.md](instalador.md#claude-code).
+- **`memory_save` acepta `project_only`** (`m save --project-only`). Guarda en el proyecto actual algo que por su categoría iría a lo personal o a las lecciones, como una preferencia que solo vale aquí. Solo restringe: nunca guarda en otro proyecto.
+- **La skill pide títulos que dicen la regla** («Commits en español con prefijo feat:», no «Preferencia de commits»), y que el agente siga las preferencias de la persona que trae el contexto.
+- **Banco del agente (`bench/agente`).** Corre sesiones reales de Claude Code y califica cada tarea. Con Sonnet, en 18 sesiones, clio-memory pasa de 13/18 tareas bien y 1/18 commits como pide la persona a 18/18 y 18/18. Con unos 500 recuerdos también saca 18/18, frente a 6/18 de engram. Detalle en [bench/agente/README.md](../bench/agente/README.md).
+
 ### v0.18.2
 
 - **El sueño solo usa un servidor de Temis si lo configuraste tú.** Ya no hay un servidor «de siempre» ni se busca su llave en el baúl de Clio. Un `temis.json` que quede de antes cuenta como un servidor tuyo y manda sobre el juez local: si no lo quieres, `clio-memory setup temis --remove`.

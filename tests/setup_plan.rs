@@ -403,12 +403,14 @@ fn second_apply_changes_nothing() {
 fn uninstall_all_leaves_memory_db() {
     let r = rig();
     all_ok(&r.apply(&AgentId::ALL, false));
+    assert!(clio_memory::setup::hook::has(&r.home, &r.exe));
     let data = r.t.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("memory.db"), "la memoria").unwrap();
     let steps = uninstall(&r.env(), None);
     all_ok(&steps);
     assert!(connected(&r.env()).is_empty());
+    assert!(!clio_memory::setup::hook::has(&r.home, &r.exe));
     for agent in AgentId::ALL {
         assert!(!has_instructions(&r.env(), agent), "{agent:?}");
     }

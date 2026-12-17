@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use clio_memory::agent::{Draft, EmbedModel, Memory, Place};
 use clio_memory::{
-    ActorKind, Engine, MemoryId, MemoryType, OpenMode, Origin, Quota, State, SystemClock,
+    ActorKind, Category, Engine, MemoryId, MemoryType, OpenMode, Origin, Quota, State, SystemClock,
 };
 
 fn write(data: &Path, project: Option<&str>, actor: &str) -> Memory {
@@ -171,6 +171,141 @@ fn the_context_starts_with_the_projects_summary_then_the_pins() {
         .memory;
     let ids: Vec<MemoryId> = m.context().unwrap().iter().map(|r| r.id).collect();
     assert_eq!(ids[..2], [summary, pinned]);
+}
+
+/// What agents save about the person and the lessons learned here are in no block: the context
+/// shows them, the lessons of another project stay out (bench/agente: without this, a session
+/// never followed the person's commit style).
+#[test]
+fn the_context_shows_the_persons_preferences_and_this_projects_lessons() {
+    let t = tempfile::tempdir().unwrap();
+    let draft = |text: &str, category| Draft {
+        category: Some(category),
+        ..plain(text)
+    };
+    let beta = write(t.path(), Some("beta"), "mcp:claude-code");
+    let elsewhere = beta
+        .save(
+            &draft("en beta, migrar con flyway", Category::Pattern),
+            "s",
+            Place::Lessons,
+            false,
+        )
+        .unwrap()
+        .memory;
+    drop(beta);
+    let m = write(t.path(), Some("alfa"), "mcp:claude-code");
+    let style = m
+        .save(
+            &draft("commits en español con prefijo feat:", Category::Preference),
+            "s",
+            Place::Personal,
+            false,
+        )
+        .unwrap()
+        .memory;
+    let release = m
+        .save(
+            &draft("al publicar, crear la etiqueta vX.Y.Z", Category::Pattern),
+            "s",
+            Place::Lessons,
+            false,
+        )
+        .unwrap()
+        .memory;
+    let fact = m
+        .save(
+            &draft("la base es Postgres 16", Category::Decision),
+            "s",
+            Place::Project,
+            false,
+        )
+        .unwrap()
+        .memory;
+    let ids: Vec<MemoryId> = m.context().unwrap().iter().map(|r| r.id).collect();
+    for id in [style, release, fact] {
+        assert!(ids.contains(&id), "{id:?} not in {ids:?}");
+    }
+    assert!(!ids.contains(&elsewhere), "{ids:?}");
+}
+
+#[test]
+fn the_context_puts_this_projects_rules_first_however_old() {
+    let t = tempfile::tempdir().unwrap();
+    let save = |m: &Memory, text: &str, category, place| {
+        m.save(
+            &Draft {
+                category: Some(category),
+                ..plain(text)
+            },
+            "s",
+            place,
+            false,
+        )
+        .unwrap()
+        .memory
+    };
+    let m = write(t.path(), Some("alfa"), "mcp:claude-code");
+    // The oldest of alfa: a preference learned here and the project's own procedure.
+    let mine = save(
+        &m,
+        "commits en español con prefijo feat:",
+        Category::Preference,
+        Place::Personal,
+    );
+    let how = m
+        .save(
+            &Draft {
+                kind: MemoryType::Procedural,
+                ..plain("para publicar, subir la versión y crear la etiqueta vX.Y.Z")
+            },
+            "s",
+            Place::Project,
+            false,
+        )
+        .unwrap()
+        .memory;
+    for i in 0..12 {
+        save(
+            &m,
+            &format!("dato {i} de alfa"),
+            Category::Decision,
+            Place::Project,
+        );
+    }
+    drop(m);
+    // Newer preferences, learned in another project.
+    let beta = write(t.path(), Some("beta"), "mcp:claude-code");
+    let theirs: Vec<MemoryId> = (0..15)
+        .map(|i| {
+            save(
+                &beta,
+                &format!("preferencia {i} de beta"),
+                Category::Preference,
+                Place::Personal,
+            )
+        })
+        .collect();
+    drop(beta);
+    let m = write(t.path(), Some("alfa"), "mcp:claude-code");
+    let ids: Vec<MemoryId> = m.context().unwrap().iter().map(|r| r.id).collect();
+    let at = |id: MemoryId| {
+        ids.iter()
+            .position(|x| *x == id)
+            .unwrap_or_else(|| panic!("{id:?} not in {ids:?}"))
+    };
+    assert!(at(mine) < at(how), "{ids:?}");
+    // Before every preference from elsewhere, which come last.
+    assert!(
+        theirs
+            .iter()
+            .filter(|id| ids.contains(id))
+            .all(|id| at(*id) > at(how))
+    );
+    assert!(
+        theirs.iter().any(|id| ids.contains(id)),
+        "the rest still come: {ids:?}"
+    );
 }
 
 #[test]

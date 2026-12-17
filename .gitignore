@@ -1,2 +1,5 @@
 /target
 __pycache__/
+bench/agente/bin/
+bench/agente/runs/
+bench/agente/bin-dev/

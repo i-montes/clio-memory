@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::agents::{AgentId, Env, detect, shadowing, shadowing_note};
+use super::hook;
 use super::instructions::{
     add_instructions, has_old_instructions, instructions_file, remove_instructions,
 };
@@ -295,7 +296,7 @@ fn by_mcp(env: &Env, agent: AgentId, state: &McpState, was: bool) -> Result<Stri
     };
     modes::set(&env.data, agent, Some(Mode::Mcp))?;
     revoke_rule(env, agent, was)?;
-    Ok(said)
+    with_hook_installed(env, agent, said)
 }
 
 /// Takes Claude Code's rule away when there is something of ours to take: it was by skill, or the
@@ -324,9 +325,25 @@ fn by_skill(env: &Env, agent: AgentId, state: &McpState, was: bool) -> Result<St
     } else {
         ""
     };
-    Ok(format!(
-        "{already}conectado por skill: corre «clio-memory m …» (sin proceso por sesión)"
-    ))
+    with_hook_installed(
+        env,
+        agent,
+        format!("{already}conectado por skill: corre «clio-memory m …» (sin proceso por sesión)"),
+    )
+}
+
+/// In Claude Code, the session-start hook that reads the memory; the step says when it was put in.
+/// A settings.json it cannot edit does not undo the connection: the step says so, and `doctor`
+/// keeps saying it until `setup` can put the hook in.
+fn with_hook_installed(env: &Env, agent: AgentId, said: String) -> Result<String, String> {
+    if agent != AgentId::ClaudeCode {
+        return Ok(said);
+    }
+    Ok(match hook::install(&env.home, &env.exe) {
+        Ok(true) => format!("{said}; hook de inicio de sesión puesto"),
+        Ok(false) => said,
+        Err(e) => format!("{said}; sin hook de inicio de sesión: {e}"),
+    })
 }
 
 /// The instructions line in `agent`, as a step's outcome.
@@ -365,6 +382,9 @@ fn disconnect(env: &Env, agent: AgentId, still: &[AgentId], conn: &mut Connectio
         }
         modes::set(&env.data, agent, None)?;
         revoke_rule(env, agent, skill)?;
+        if agent == AgentId::ClaudeCode {
+            hook::remove(&env.home)?;
+        }
         Ok(if server {
             "servidor MCP clio-memory quitado"
         } else {
@@ -542,7 +562,7 @@ pub fn agent_report(env: &Env) -> Vec<(AgentId, Health, String)> {
         .map(|f| {
             let agent = f.agent;
             if noted.get(&agent) == Some(&Mode::Skill) {
-                let (health, text) = skill_way_report(env, agent);
+                let (health, text) = with_hook(env, agent, skill_way_report(env, agent));
                 return (agent, health, text);
             }
             let (health, text) = match mcp_state(env, agent) {
@@ -559,11 +579,24 @@ pub fn agent_report(env: &Env) -> Vec<(AgentId, Health, String)> {
                 Ok(McpState::OtherPath(p)) => {
                     (Health::Fail, format!("el MCP apunta a {}", p.display()))
                 }
-                Ok(McpState::Ours) => skill_report(&env.home, agent, Mode::Mcp),
+                Ok(McpState::Ours) => {
+                    with_hook(env, agent, skill_report(&env.home, agent, Mode::Mcp))
+                }
             };
             (agent, health, text)
         })
         .collect()
+}
+
+/// A connected Claude Code also needs its session-start hook, pointed at this binary.
+fn with_hook(env: &Env, agent: AgentId, (health, text): (Health, String)) -> (Health, String) {
+    if agent == AgentId::ClaudeCode && health == Health::Ok && !hook::has(&env.home, &env.exe) {
+        return (
+            Health::Fail,
+            "conectado, pero falta el hook de inicio de sesión en ~/.claude/settings.json (clio-memory setup lo repone)".to_owned(),
+        );
+    }
+    (health, text)
 }
 
 /// An agent connected by skill: `clio-memory` on the `PATH` is this binary, Claude Code may run

@@ -74,7 +74,7 @@ Es opcional. Con un sí a la pregunta de `setup` o `update` (o con `clio-memory 
 
 - La memoria de tu equipo sigue siendo la principal. Cada cambio sube solo, poco después; sin internet todo funciona igual y lo pendiente sube al volver la conexión.
 - En D1 todo queda **legible**, sin cifrar, también lo que está en cuarentena. Una purga llega también a la nube, pero el *Time Travel* de D1 guarda lo purgado hasta 30 días (7 en el plan gratis).
-- Para otro equipo: `clio-memory cloud link` en el que ya tiene la nube, y en el nuevo `clio-memory setup cloud` → «Unir este equipo a mi nube». Si el nuevo ya tenía memoria, la aparta (no la borra). En esta versión escribe un solo equipo: dos a la vez llega con la colmena.
+- Para otro equipo: `clio-memory cloud link` en el que ya tiene la nube, y en el nuevo `clio-memory setup cloud` → «Conectar a la nube que ya tengo en otro equipo». Si el nuevo ya tenía memoria, la aparta (no la borra). En esta versión escribe un solo equipo: dos a la vez llega con la colmena.
 - `clio-memory doctor` dice si la nube está al día.
 
 Qué se crea, qué queda legible, el límite de la clave, cómo restaurar, desconectar y borrar: [docs/instalador.md](docs/instalador.md#la-nube).

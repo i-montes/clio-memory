@@ -17,9 +17,13 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.19.3
+
+- **La pregunta de la nube tiene tres respuestas:** «Sí, crear mi nube», «Conectar a la nube que ya tengo en otro equipo» y «No». Conectar explica primero cómo sacar el código de enlace en el otro equipo (`clio-memory cloud link`) y luego lo pide. Antes había que decir que sí y elegir en un segundo menú.
+
 ### v0.19.2
 
-- **Unir otro equipo es un menú.** `clio-memory setup cloud` en un equipo sin nube pregunta «Crear la nube» o «Unir este equipo a mi nube»; la segunda pide el código de `cloud link` y trae la memoria. Ya no hace falta `--restore` ni dejar la memoria vacía a mano: la que había se aparta en `antes-de-unir/` (no se borra) y el demonio se detiene solo. Los mensajes que mandaban a borrar `memory.db` ahora mandan al menú o a `--restore`.
+- **Unir otro equipo es un menú.** `clio-memory setup cloud` en un equipo sin nube pregunta «Crear la nube» o «Conectar a la nube que ya tengo en otro equipo»; la segunda pide el código de `cloud link` y trae la memoria. Ya no hace falta `--restore` ni dejar la memoria vacía a mano: la que había se aparta en `antes-de-unir/` (no se borra) y el demonio se detiene solo. Los mensajes que mandaban a borrar `memory.db` ahora mandan al menú o a `--restore`.
 
 ### v0.19.1
 

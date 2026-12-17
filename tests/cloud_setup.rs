@@ -486,7 +486,7 @@ fn the_first_upload_is_checked() {
 
 #[test]
 fn a_cloud_with_another_devices_memory_is_refused() {
-    const REFUSED: &str = "esta nube ya guarda la memoria de «otro»: para usarla en este equipo, corre `clio-memory cloud link` en «otro»";
+    const REFUSED: &str = "esta nube ya guarda la memoria de «otro»: para usarla en este equipo, corre `clio-memory setup cloud` aquí";
     let token = "cd".repeat(32);
     let join = |m: &Machine| {
         m.run_with(
@@ -506,7 +506,11 @@ fn a_cloud_with_another_devices_memory_is_refused() {
     let o = join(&m);
     assert_eq!(code(&o), 1, "{}", said(&o));
     assert!(said(&o).contains(REFUSED), "{}", said(&o));
-    assert!(said(&o).contains("Unir este equipo"), "{}", said(&o));
+    assert!(
+        said(&o).contains("Conectar a la nube que ya tengo"),
+        "{}",
+        said(&o)
+    );
     assert!(m.saved().is_none());
     m.remember("una memoria de este equipo");
     let o = join(&m);
@@ -1199,7 +1203,11 @@ fn a_claim_that_finds_another_writer_does_not_take_over() {
         "{}",
         said(&o)
     );
-    assert!(said(&o).contains("Unir este equipo"), "{}", said(&o));
+    assert!(
+        said(&o).contains("Conectar a la nube que ya tengo"),
+        "{}",
+        said(&o)
+    );
     assert!(!said(&o).contains("wrangler"), "{}", said(&o));
     assert!(m.saved().is_none(), "the config this run saved is gone");
     assert!(!m.data.join("cloud-state.json").exists());

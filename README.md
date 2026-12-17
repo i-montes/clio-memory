@@ -95,7 +95,7 @@ La primera parte es para Windows PowerShell 5.1, que en muchas máquinas todaví
 
 Hay binario para Linux (x86_64 y aarch64), macOS (arm64 e Intel) y Windows x64. El instalador hace cuatro cosas:
 - baja el binario de tu plataforma del último release, comprueba su sha256 contra `SHA256SUMS` (y su atestación de GitHub, si tienes `gh` 2.49 o más nuevo con sesión) y solo entonces lo deja en `~/.local/bin` (o `$CLIO_MEMORY_BIN_DIR`). No edita ningún archivo de tu shell: si esa carpeta no está en tu `PATH`, te dice la línea que la agrega (en Windows, `install.ps1` la agrega al `PATH` de tu usuario);
-- busca los agentes que tienes (Claude Code, OpenCode, Codex, Gemini CLI, Antigravity y Claude Desktop), te deja elegir y conecta la memoria en cada uno, por skill (el agente corre `clio-memory m …`, sin proceso por sesión) o por servidor MCP, con la skill y, si quieres, una línea en su archivo de instrucciones;
+- busca los agentes que tienes (Claude Code, OpenCode, Codex, Gemini CLI, Antigravity y Claude Desktop), te deja elegir y conecta la memoria en cada uno (en Claude Code, con un hook que la lee al empezar cada sesión), por skill (el agente corre `clio-memory m …`, sin proceso por sesión) o por servidor MCP, con la skill y, si quieres, una línea en su archivo de instrucciones;
 - instala el modelo de vectores: Granite (347 MB el modelo solo; encima, ONNX Runtime para el procesador y el juez Temis, 176 MB) donde corre, potion (531 MB) donde no, o ninguno si lo prefieres (ver [el modelo](#el-modelo-de-vectores));
 - instala el timer del [sueño](#el-sueño), en cuanto hay al menos un agente conectado.
 
@@ -181,7 +181,7 @@ Un agente usa la memoria por las herramientas MCP `memory_*` o, si no las tiene,
 | Herramienta | Orden | Qué hace |
 |---|---|---|
 | `memory_search`, `memory_get`, `memory_timeline`, `memory_context` | `m search TEXT [--limit N]`, `m get ID`, `m timeline ID [--before N] [--after N]`, `m context` | Leen (datos marcados, con presupuesto) |
-| `memory_save` | `m save [--kind semantic\|procedural] [--title T] [--category C] TEXT` | Guarda un recuerdo, activo en el acto (`memory_propose`, su nombre viejo, se acepta una versión más) |
+| `memory_save` | `m save [--kind semantic\|procedural] [--title T] [--category C] [--project-only] TEXT` | Guarda un recuerdo, activo en el acto (`memory_propose`, su nombre viejo, se acepta una versión más) |
 | `memory_update` | `m update ID [--title T] [--category C] TEXT` | Corrige un recuerdo: lo reemplaza y el viejo queda en el registro |
 | `memory_forget` | `m forget ID` | Lo manda a la cuarentena |
 | `memory_pin` | `m pin ID` | Lo fija para que salga primero en el contexto |

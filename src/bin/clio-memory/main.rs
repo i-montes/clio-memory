@@ -250,10 +250,16 @@ fn main() -> ExitCode {
             ..
         })) => done(daemon(&db, status, stop)),
         Ok(args::Parsed::Run(args::Cli {
-            command: args::Command::Agent { agent, tool, args },
+            command:
+                args::Command::Agent {
+                    agent,
+                    tool,
+                    args,
+                    hook,
+                },
             db,
             ..
-        })) => agent_cli::run(&db, agent.as_deref(), tool, &args),
+        })) => agent_cli::run(&db, agent.as_deref(), tool, &args, hook),
         Ok(args::Parsed::Run(cli)) if matches!(cli.command, args::Command::Mcp) => {
             match mcp(&cli.db) {
                 Ok(()) => ExitCode::SUCCESS,

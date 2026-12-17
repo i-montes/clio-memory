@@ -56,6 +56,16 @@ pub fn preview(row: &MemoryRow) -> String {
 
 /// How many relation notes a memory's line carries.
 const MAX_NOTES: usize = 4;
+/// How many of the person's preferences and profile `context` shows, latest first: first those
+/// learned in this project, then the rest.
+const HERE_IN_CONTEXT: usize = 10;
+const PERSON_IN_CONTEXT: usize = 12;
+/// How many of this project's preferences and procedures `context` shows whatever their age.
+const RULES_IN_CONTEXT: usize = 10;
+/// How far back `context` looks in each place for those.
+const CONTEXT_LOOKBACK: usize = 300;
+/// How many lessons learned in this project `context` shows, latest first.
+const LESSONS_IN_CONTEXT: usize = 8;
 
 pub const SCOPE: &str = "clio";
 pub const DB_FILE: &str = "memory.db";
@@ -1004,8 +1014,11 @@ impl Memory {
 
     /// What a model needs on starting or after a compaction: the person's fixed blocks
     /// (`BLOCKS`, in order), the last session's summary of the project (or the person's place),
-    /// what is pinned in any place, the most recent of the project, and a few past their review
-    /// cycle. Each memory once.
+    /// what is pinned in any place, the person's preferences and profile learned in this project,
+    /// the project's preferences and procedures (whatever their age), its most recent memories,
+    /// the lessons learned in it, the person's other preferences and profile (latest first), and
+    /// a few past their review cycle. Each memory once, in that order: what does not fit in the
+    /// answer is what comes last.
     pub fn context(&self) -> Res<Vec<MemoryRow>> {
         let fail = |_| "la memoria no se pudo leer".to_owned();
         let home = self.scope_of(Place::Project).unwrap_or(self.scope);
@@ -1029,7 +1042,51 @@ impl Memory {
                 push(r, &mut out);
             }
         }
+        // Saved by agents, these are not in a block: without them here a session never sees them
+        // unless it thinks to search (the agent benchmark, bench/agente). What concerns this
+        // project comes first: the answer has a size, and what does not fit is left out.
+        let here = self.project_name();
+        let from_here = |r: &MemoryRow| here.is_some() && Self::learned_in(r) == here;
+        let about =
+            |r: &MemoryRow| matches!(r.category, Some(Category::Preference | Category::Profile));
+        let person = match self.scope_of(Place::Personal) {
+            Some(personal) => self
+                .engine
+                .recent(personal, CONTEXT_LOOKBACK)
+                .map_err(fail)?,
+            None => Vec::new(),
+        };
+        let person: Vec<MemoryRow> = person.into_iter().filter(about).collect();
+        for r in person.iter().filter(|r| from_here(r)).take(HERE_IN_CONTEXT) {
+            push(r.clone(), &mut out);
+        }
+        // The project's rules and procedures, however old: how it is done here does not age.
+        if self.scope_of(Place::Project).is_some() {
+            let all = self.engine.recent(home, CONTEXT_LOOKBACK).map_err(fail)?;
+            let rule = |r: &MemoryRow| {
+                r.kind == MemoryType::Procedural || r.category == Some(Category::Preference)
+            };
+            for r in all.into_iter().filter(rule).take(RULES_IN_CONTEXT) {
+                push(r, &mut out);
+            }
+        }
         for r in recent.into_iter().take(8) {
+            push(r, &mut out);
+        }
+        if let Some(lessons) = self.scope_of(Place::Lessons) {
+            let learned = self
+                .engine
+                .recent(lessons, CONTEXT_LOOKBACK)
+                .map_err(fail)?;
+            for r in learned
+                .into_iter()
+                .filter(|r| from_here(r))
+                .take(LESSONS_IN_CONTEXT)
+            {
+                push(r, &mut out);
+            }
+        }
+        for r in person.into_iter().take(PERSON_IN_CONTEXT) {
             push(r, &mut out);
         }
         let mut due = Vec::new();

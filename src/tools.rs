@@ -44,11 +44,11 @@ pub const TOOLS: [(&str, &str); 12] = [
     ),
     (
         "memory_context",
-        "Read the person's fixed blocks (its PERSON-SET section: who you are, how you work, who the person is), then the last session's summary, what is pinned and the most recent memories of this project: use it when you start or resume work.",
+        "Read the person's fixed blocks (its PERSON-SET section: who you are, how you work, who the person is), then the last session's summary, what is pinned, the person's preferences and profile, the most recent memories of this project and its lessons: use it when you start or resume work, and follow the person's preferences and this project's lessons it shows.",
     ),
     (
         "memory_save",
-        "Save a memory (verified knowledge that is costly to rebuild): it is memory at once, replaces an earlier one of the same topic, or was known. text: one line 'Qué: … · Por qué: … · Dónde: … · Aprendido: …'; kind: semantic or procedural; category: decision, architecture, bugfix, pattern, config, discovery, preference (how the person wants answers and work), profile (who the person is) or learning.",
+        "Save a memory (verified knowledge that is costly to rebuild): it is memory at once, replaces an earlier one of the same topic, or was known. text: one line 'Qué: … · Por qué: … · Dónde: … · Aprendido: …'; kind: semantic or procedural; category: decision, architecture, bugfix, pattern, config, discovery, preference (how the person wants answers and work), profile (who the person is) or learning. title: the rule itself, not its topic ('Commits en español con prefijo feat:', not 'Commit style'). Preferences and profile go to the person's place and bugfix, pattern and learning to the lessons, read in every project; project_only: true keeps one that holds only for this project here.",
     ),
     (
         "memory_session_summary",
@@ -118,6 +118,10 @@ const MAX_LINE_CHARS: usize = 600;
 const MAX_FULL_LINE_CHARS: usize = 1600;
 /// A whole answer, delimiters included.
 const MAX_ANSWER_BYTES: usize = 4096;
+/// `memory_context`'s answer, read once per session (and pushed by Claude Code's session-start
+/// hook, whose output is cut near 10,000 characters): room for the project's rules and the
+/// person's preferences besides the recent memories.
+const MAX_CONTEXT_BYTES: usize = 8000;
 /// The person-set section of a context, delimiters included; on top of `MAX_ANSWER_BYTES`.
 const MAX_PERSON_SET_BYTES: usize = 5000;
 /// Room kept for the line that says how many memories did not fit.
@@ -166,6 +170,7 @@ fn args_of(name: &str) -> Option<Args> {
         ("kind", "string", true),
         ("title", "string", false),
         ("category", "string", false),
+        ("project_only", "boolean", false),
     ];
     Some(match name {
         "memory_search" => &[("query", "string", true), ("limit", "integer", false)],
@@ -492,7 +497,7 @@ impl Session {
                     .collect(),
                 false,
                 Some(
-                    "the last session's summary, then what is pinned, then the most recent".into(),
+                    "the last session's summary, what is pinned, the preferences and procedures for this project, its most recent, its lessons, the person's other preferences".into(),
                 ),
             ),
             _ => {
@@ -525,7 +530,11 @@ impl Session {
             &rows,
             abstained,
             note.as_deref(),
-            MAX_ANSWER_BYTES,
+            if name == "memory_context" {
+                MAX_CONTEXT_BYTES
+            } else {
+                MAX_ANSWER_BYTES
+            },
             full,
             near,
         );
@@ -571,9 +580,12 @@ impl Session {
             };
             m.update(old, &draft, &self.actor, false)?
         } else {
+            // Narrowing to this project is always allowed; widening stays the rule's.
+            let only_here = args.get("project_only").and_then(Value::as_bool) == Some(true);
             let place = match (summary, has_project) {
                 (true, true) => Place::Project,
                 (true, false) => Place::Personal,
+                (false, true) if only_here => Place::Project,
                 _ => Place::by_rule(draft.category, has_project),
             };
             m.save(&draft, &self.actor, place, false)?
@@ -769,6 +781,7 @@ fn check(name: &str, spec: Args, args: &Value) -> Result<Map<String, Value>, Str
         };
         let ok = match *ty {
             "integer" => v.as_i64().is_some(),
+            "boolean" => v.is_boolean(),
             _ => v.is_string(),
         };
         if !ok {

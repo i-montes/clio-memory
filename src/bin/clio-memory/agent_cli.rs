@@ -76,6 +76,9 @@ pub fn parse(
             }
             args.insert("kind".into(), kind.into());
             titled(&mut rest, &mut args)?;
+            if rest.switch("--project-only") {
+                args.insert("project_only".into(), true.into());
+            }
             args.insert("text".into(), text(rest.positionals()?, stdin)?.into());
             "memory_save"
         }
@@ -173,7 +176,7 @@ fn text(words: Vec<String>, stdin: &mut dyn Read) -> Result<String, UsageError> 
 
 /// Runs one tool call on `<folder>/memory.db` (`db`) for the caller (`agent`, else as
 /// `agent::caller` finds it), from the current folder. Prints the tool's text.
-pub fn run(db: &Path, agent: Option<&str>, tool: &str, args: &Value) -> ExitCode {
+pub fn run(db: &Path, agent: Option<&str>, tool: &str, args: &Value, hook: bool) -> ExitCode {
     use clio_memory::agent::memory::DB_FILE;
     use clio_memory::daemon::Launch;
     if db.file_name().is_none_or(|n| n != DB_FILE) {
@@ -201,8 +204,13 @@ pub fn run(db: &Path, agent: Option<&str>, tool: &str, args: &Value) -> ExitCode
         clio_memory::mcp::call_once(data, &cwd, &home, launch.as_ref(), &caller, tool, args);
     let (mut text, code) = match answer {
         Ok(text) => (text, 0),
+        // A hook's failure would show in every session, and there is nothing to tell
+        Err(_) if hook => return ExitCode::SUCCESS,
         Err(text) => (text, 1),
     };
+    if hook {
+        text = format!("clio-memory (memory_context, leído al empezar la sesión):\n{text}");
+    }
     let writes = !matches!(
         tool,
         "memory_context"
@@ -263,6 +271,27 @@ mod tests {
             call(&["search", "hola"]),
             ("memory_search", json!({"query": "hola"}))
         );
+    }
+
+    #[test]
+    fn save_takes_project_only_as_a_switch() {
+        assert_eq!(
+            call(&[
+                "save",
+                "--category",
+                "preference",
+                "--project-only",
+                "commits",
+                "en",
+                "inglés"
+            ]),
+            (
+                "memory_save",
+                json!({"kind": "semantic", "category": "preference", "project_only": true,
+                       "text": "commits en inglés"})
+            )
+        );
+        assert!(call(&["save", "hola"]).1.get("project_only").is_none());
     }
 
     #[test]

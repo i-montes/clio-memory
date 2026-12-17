@@ -458,10 +458,10 @@ fn cloud_line(db: &std::path::Path, home: Option<&std::path::Path>) -> (bool, St
     let mut said = if let Some(writer) = &st.displaced_by {
         format!(
             "otro equipo escribe ahora: «{}», y lo de este equipo ya no sube. Para volver a \
-             subir: guarda una copia con `clio-memory export ARCHIVO`, {}. Unir los dos llega en \
+             subir: {}. Unir los dos llega en \
              una versión próxima",
             crate::output::from_cloud(writer),
-            crate::cloud_flow::start_again(data)
+            crate::cloud_flow::start_again()
         )
     } else if pending > 0 || st.stopped_with.is_some() {
         let other;

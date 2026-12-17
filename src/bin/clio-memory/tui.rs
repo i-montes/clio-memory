@@ -635,6 +635,14 @@ impl Screen for Tui {
         self.ask(Hint::Input, || prompt.interact())
     }
 
+    fn choose(&mut self, question: &str, options: &[&str], default: usize) -> Option<usize> {
+        let mut prompt = cliclack::select(self.lines(question).join("\n")).initial_value(default);
+        for (i, option) in options.iter().enumerate() {
+            prompt = prompt.item(i, *option, "");
+        }
+        self.ask(Hint::Select, || prompt.interact())
+    }
+
     /// `◇  Claude Code · conectado`, or `✖  Codex · <why>` with the why's lines under it.
     fn step(&mut self, step: &Step) {
         self.cancelled = false;

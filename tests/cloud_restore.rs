@@ -234,17 +234,59 @@ fn a_machine_with_memory_is_refused_and_untouched() {
             .unwrap();
     }
     let before = dump_all(&data.join("memory.db"));
-    // nobody listens there: the refusal comes before any call
+    // nobody listens there: the memory here is set aside only once the cloud's is in hand
     let o = restore_cli(&data, &format!("http://127.0.0.1:9#{}", "ab".repeat(32)));
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
-    assert!(
-        said(&o).contains("the database already has data"),
-        "{}",
-        said(&o)
-    );
+    assert!(said(&o).contains("no se escribió nada"), "{}", said(&o));
     assert_eq!(dump_all(&data.join("memory.db")), before);
+    assert!(!data.join("antes-de-unir").exists());
     assert!(!config_path(&data).exists());
     assert!(!state_path(&data).exists());
+}
+
+/// The one folder `restore` set the memory aside in.
+fn aside(data: &Path) -> PathBuf {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(data.join("antes-de-unir"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    dirs.pop().unwrap()
+}
+
+#[test]
+fn a_machine_with_memory_sets_it_aside_and_gets_the_clouds() {
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    link_a(&f, &cloud);
+    note(&f, "el build usa cargo");
+    assert!(matches!(
+        sync_default(f._dir.path(), 30),
+        Pass::Uploaded { .. }
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let data = empty_machine(&t);
+    {
+        let engine = Engine::open(
+            &data.join("memory.db"),
+            OpenMode::ReadWrite,
+            Arc::new(SystemClock),
+        )
+        .unwrap();
+        let scope = engine.create_scope("main", "es").unwrap();
+        let ana = engine
+            .register_actor("ana", ActorKind::Person, Quota::default())
+            .unwrap();
+        engine
+            .propose(prop(scope, ana, "lo que ya hay aquí"))
+            .unwrap();
+    }
+    let before = dump_all(&data.join("memory.db"));
+    let o = restore_cli(&data, &link(&load_yes(f._dir.path())));
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(said(&o).contains("antes-de-unir"), "{}", said(&o));
+    assert_eq!(local_export(&data.join("memory.db")), local_export(&f.path));
+    assert_eq!(dump_all(&aside(&data).join("memory.db")), before);
 }
 
 #[test]
@@ -419,41 +461,57 @@ fn a_failure_after_the_import_says_how_to_start_again() {
     std::fs::create_dir(state_path(&data)).unwrap();
     let o = restore_cli(&data, &link(&cfg));
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
-    let want = format!(
-        "la memoria quedó aquí, pero sin conectar a la nube; corre `clio-memory daemon --stop`, borra memory.db, memory.db-wal y memory.db-shm de {} y vuelve a restaurar (`clio-memory setup cloud --restore`)",
-        data.display()
-    );
-    assert!(said(&o).contains(&want), "{}", said(&o));
+    let want = "la memoria quedó aquí, pero sin conectar a la nube; vuelve a correr `clio-memory setup cloud --restore`";
+    assert!(said(&o).contains(want), "{}", said(&o));
     assert!(!config_path(&data).exists());
 }
 
-// A write-ahead log left without its file: a new memory.db beside it could come out broken.
+// A write-ahead log left without its file goes aside with the rest, and only once the cloud's
+// memory is in hand: a new memory.db beside it could come out broken.
 #[test]
-fn a_leftover_write_ahead_log_is_refused_before_anything() {
+fn a_leftover_write_ahead_log_stays_until_the_cloud_answers() {
     for left in ["memory.db-wal", "memory.db-shm"] {
         let t = tempfile::tempdir().unwrap();
         let data = empty_machine(&t);
         std::fs::write(data.join(left), "viejo").unwrap();
-        // nobody listens there: the refusal comes before any call
         let o = restore_cli(&data, &format!("http://127.0.0.1:9#{}", "ab".repeat(32)));
         assert_eq!(o.status.code(), Some(1), "{}", said(&o));
-        for part in [
-            format!("{left} quedó sin memory.db"),
-            "clio-memory daemon --stop".into(),
-            "borra memory.db, memory.db-wal y memory.db-shm".into(),
-        ] {
-            assert!(said(&o).contains(&part), "{part}: {}", said(&o));
-        }
         assert!(!data.join("memory.db").exists());
         assert_eq!(std::fs::read(data.join(left)).unwrap(), b"viejo");
         assert!(!config_path(&data).exists());
         assert!(!state_path(&data).exists());
     }
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    link_a(&f, &cloud);
+    note(&f, "el build usa cargo");
+    assert!(matches!(
+        sync_default(f._dir.path(), 30),
+        Pass::Uploaded { .. }
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let data = empty_machine(&t);
+    std::fs::write(data.join("memory.db-wal"), "viejo").unwrap();
+    let o = restore_cli(&data, &link(&load_yes(f._dir.path())));
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(
+        std::fs::read(aside(&data).join("memory.db-wal")).unwrap(),
+        b"viejo"
+    );
+    assert_eq!(local_export(&data.join("memory.db")), local_export(&f.path));
 }
 
-// The folder's daemon may hold the memory open: the restore waits for it to stop.
+// The folder's daemon may hold the memory open: the restore stops it first.
 #[test]
-fn a_running_daemon_is_refused_before_anything() {
+fn a_running_daemon_is_stopped_before_the_restore() {
+    let Some(cloud) = dev_cloud() else { return };
+    let f = fixture();
+    link_a(&f, &cloud);
+    note(&f, "el build usa cargo");
+    assert!(matches!(
+        sync_default(f._dir.path(), 30),
+        Pass::Uploaded { .. }
+    ));
     let t = short_dir();
     let data = empty_machine(&t);
     let mut daemon = clio_in(&data, Path::new("/usr/bin:/bin"))
@@ -469,20 +527,11 @@ fn a_running_daemon_is_refused_before_anything() {
     {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let o = restore_cli(&data, &format!("http://127.0.0.1:9#{}", "ab".repeat(32)));
-    let _ = clio_memory::daemon::request(&data, None, &serde_json::json!({"op": "shutdown"}));
-    let _ = daemon.kill();
-    daemon.wait().unwrap();
-    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
-    assert!(
-        said(&o).contains("el demonio de esta carpeta está corriendo")
-            && said(&o).contains("clio-memory daemon --stop"),
-        "{}",
-        said(&o)
-    );
-    assert!(!data.join("memory.db").exists());
-    assert!(!config_path(&data).exists());
-    assert!(!state_path(&data).exists());
+    let o = restore_cli(&data, &link(&load_yes(f._dir.path())));
+    let gone = daemon.wait().unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(gone.success(), "the daemon left on its own: {gone:?}");
+    assert_eq!(local_export(&data.join("memory.db")), local_export(&f.path));
 }
 
 /// The export's lines but the header and usage, as the engine writes them.

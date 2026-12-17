@@ -832,7 +832,9 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
                 Err(e) => Err(e),
             }
         }
-        None => cloud_flow::connect(&mut screen, &env),
+        None => cloud_flow::guided(&mut screen, &env, || {
+            read_token("Código de enlace (`clio-memory cloud link` en el otro equipo)")
+        }),
     };
     match connected {
         Ok(cfg) => {

@@ -3125,10 +3125,9 @@ fn doctor_says_where_the_cloud_stands() {
         "{said}"
     );
     for way in [
-        "clio-memory export",
-        "clio-memory daemon --stop",
-        "memory.db, memory.db-wal y memory.db-shm",
         "clio-memory setup cloud --restore",
+        "clio-memory cloud link",
+        "no se borra",
     ] {
         assert!(said.contains(way), "{way}: {said}");
     }

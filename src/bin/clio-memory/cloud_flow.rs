@@ -54,7 +54,9 @@ pub fn offer(screen: &mut dyn Screen, env: &Env, terminal: bool) {
         }
         Ok(Answer::Unasked) => match screen.confirm(QUESTION, false) {
             Some(true) => {
-                let _ = connect(screen, env);
+                let _ = guided(screen, env, || {
+                    crate::read_token("Código de enlace (`clio-memory cloud link` en el otro equipo)")
+                });
             }
             Some(false) => match cloud::decline(&env.data) {
                 Ok(()) => screen.note(
@@ -158,6 +160,50 @@ pub(crate) fn hostname() -> String {
         .unwrap_or_default()
         .trim()
         .to_owned()
+}
+
+/// The menu's option for a device whose cloud lives already on another one.
+const JOIN: &str = "Unir este equipo a mi nube (ya está en otro equipo)";
+
+/// The way to the menu's join, for the messages that send the person there.
+fn join_hint(other: &str) -> String {
+    format!(
+        "para usarla en este equipo, corre `clio-memory cloud link` en «{other}» y aquí `clio-memory setup cloud`, y elige «{JOIN}»"
+    )
+}
+
+/// `setup cloud` with nothing else: a device without a cloud chooses between starting one and
+/// joining the one another device has (with the link code `code` reads), so nobody needs
+/// `--restore` or `--url`. A device already connected goes on to `connect`.
+pub fn guided(
+    screen: &mut dyn Screen,
+    env: &Env,
+    code: impl FnOnce() -> Result<String, String>,
+) -> Result<Config, String> {
+    if !matches!(cloud::load(&env.data), Ok(Answer::Yes(_))) {
+        let options = [
+            "Crear la nube en mi cuenta de Cloudflare (es el primer equipo)",
+            JOIN,
+        ];
+        match screen.choose("¿Qué quieres hacer?", &options, 0) {
+            Some(0) => {}
+            Some(_) => {
+                screen.note(
+                    "En el equipo que ya tiene la nube corre `clio-memory cloud link`: da un código para pegar aquí.",
+                );
+                if hive_wanted() {
+                    let (url, token) = match code().and_then(|c| cloud::parse_link(&c, false)) {
+                        Ok(pair) => pair,
+                        Err(e) => return fail(screen, "nube", e),
+                    };
+                    return join(screen, env, &url, &token, false);
+                }
+                return restore(screen, env, code, false);
+            }
+            None => return fail(screen, "nube", "cancelado: no se cambió nada"),
+        }
+    }
+    connect(screen, env)
 }
 
 /// The guided connection to the person's own Cloudflare (steps 1–7 of «El setup guiado»). Each
@@ -269,15 +315,15 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             if !ours {
                 let name = wrangler::NAME;
                 return match (&saved, head.writer) {
-                    (None, Some(other)) => others(screen, data, &other),
+                    (None, Some(other)) => others(screen, &other),
                     (Some(cfg), Some(other)) if other != cfg.device => fail(
                         screen,
                         "base",
                         // the way out is the displaced device's, never deleting that cloud
                         format!(
-                            "la base {name} de esta cuenta es de otro equipo («{}»): no se desplegó nada. Para seguir con esa nube aquí: guarda una copia con `clio-memory export ARCHIVO`, {}",
+                            "la base {name} de esta cuenta es de otro equipo («{}»): no se desplegó nada. Para seguir con esa nube aquí: {}",
                             crate::output::from_cloud(&other),
-                            start_again(data)
+                            start_again()
                         ),
                     ),
                     (Some(_), None) => fail(
@@ -432,7 +478,7 @@ fn finish(
         );
     }
     if let Some(other) = state["writer"].as_str().filter(|w| *w != cfg.device) {
-        return others(screen, data, other);
+        return others(screen, other);
     }
     // Saved before the claim: a run cut between them finds its config (and, after `--remove`, its
     // cloud with nobody writing and nothing in it, and goes on).
@@ -451,17 +497,14 @@ fn finish(
                     remove(data)?;
                 }
                 let other = crate::output::from_cloud(&other);
-                let why = if local_last(data) == 0 {
+                return fail(
+                    screen,
+                    "nube",
                     format!(
-                        "otro equipo («{other}») tomó esta nube mientras se conectaba este: para traer su memoria aquí, corre `clio-memory cloud link` en ese equipo y aquí `clio-memory setup cloud --restore`"
-                    )
-                } else {
-                    format!(
-                        "otro equipo («{other}») tomó esta nube mientras se conectaba este: no se tocó. Para seguir con esa nube aquí: guarda una copia con `clio-memory export ARCHIVO`, {}",
-                        start_again(data)
-                    )
-                };
-                return fail(screen, "nube", why);
+                        "otro equipo («{other}») tomó esta nube mientras se conectaba este: no se tocó; {}",
+                        join_hint(&other)
+                    ),
+                );
             }
             Err(e) => {
                 return fail(
@@ -580,21 +623,17 @@ fn finish_hive(
     Ok(cfg)
 }
 
-/// The cloud keeps another device's memory: an empty memory here may take it (`--restore`), one
-/// with memory of its own cannot join it yet.
-fn others(screen: &mut dyn Screen, data: &Path, other: &str) -> Result<Config, String> {
+/// The cloud keeps another device's memory: this one joins it through the menu.
+fn others(screen: &mut dyn Screen, other: &str) -> Result<Config, String> {
     let other = crate::output::from_cloud(other);
-    let why = if local_last(data) == 0 {
+    fail(
+        screen,
+        "nube",
         format!(
-            "esta nube ya guarda la memoria de «{other}»: para traerla a este equipo, corre `clio-memory cloud link` en ese equipo y aquí `clio-memory setup cloud --restore`"
-        )
-    } else {
-        format!(
-            "esta nube ya guarda la memoria de «{other}»: unir equipos llega en una versión próxima. {}",
-            start_over()
-        )
-    };
-    fail(screen, "nube", why)
+            "esta nube ya guarda la memoria de «{other}»: {}",
+            join_hint(&other)
+        ),
+    )
 }
 
 /// The way out of a cloud this device cannot use: deleting it in the account (it is never run
@@ -793,9 +832,10 @@ fn listed(found: &[(i64, String)]) -> String {
     lines.join("\n")
 }
 
-/// `setup cloud --restore`: the cloud's memory into an empty one here, with the link code `code`
-/// gives (read only once the memory here is known to be empty). What looks like a secret comes
-/// back purged, or nothing does; then the question of who writes. Needs no Wrangler.
+/// `setup cloud --restore`: the cloud's memory into this device, with the link code `code` gives.
+/// A memory already here is set aside whole (never deleted), once the person says so and the
+/// cloud's is in hand. What looks like a secret comes back purged, or nothing does; then the
+/// question of who writes. Needs no Wrangler.
 pub fn restore(
     screen: &mut dyn Screen,
     env: &Env,
@@ -804,34 +844,11 @@ pub fn restore(
 ) -> Result<Config, String> {
     use clio_memory::cloud::restore as r;
     let data = &env.data;
-    // before the code is read and before any call: a refusal leaves everything as it was
-    let left: Vec<String> = ["-wal", "-shm"]
-        .iter()
-        .map(|end| format!("{DB_FILE}{end}"))
-        .filter(|name| data.join(name).exists())
-        .collect();
-    if !left.is_empty() && !data.join(DB_FILE).exists() {
-        // a new memory.db beside an old write-ahead log can come out broken
-        return fail(
-            screen,
-            "memoria",
-            format!(
-                "{} quedó sin {DB_FILE}: {}",
-                left.join(" y "),
-                start_again(data)
-            ),
-        );
-    }
-    if matches!(crate::daemon_reply(data, "status"), Ok(Some(_))) {
-        return fail(
-            screen,
-            "memoria",
-            "el demonio de esta carpeta está corriendo y puede tener la memoria abierta: corre `clio-memory daemon --stop` y vuelve a restaurar; no se escribió nada",
-        );
-    }
-    if let Err(e) = r::check_empty(data) {
-        return fail(screen, "memoria", e);
-    }
+    // a write-ahead log without its file goes aside too: a new memory.db beside it can break
+    let own = r::check_empty(data).is_err()
+        || ["-wal", "-shm"]
+            .iter()
+            .any(|end| data.join(format!("{DB_FILE}{end}")).exists());
     let (url, token) = match code().and_then(|c| cloud::parse_link(&c, allow_http)) {
         Ok(pair) => pair,
         Err(e) => return fail(screen, "nube", e),
@@ -869,6 +886,15 @@ pub fn restore(
             fetched.last_op
         )),
     )?;
+    if own {
+        screen.note(&format!(
+            "Este equipo ya tiene memoria propia. Se aparta en {} (no se borra) y en su lugar queda la de «{shown}»; lo de aquí no se junta con la nube.",
+            data.join(ASIDE).display()
+        ));
+        if screen.confirm("¿Apartarla y traer la memoria de la nube?", true) != Some(true) {
+            return fail(screen, "memoria", "cancelado: no se tocó nada");
+        }
+    }
     cfg.device = device_beside(screen, &writer, cloud::device_name(&hostname()))?;
     let left_out = fetched.tainted.len();
     let in_log: Vec<(i64, String)> = fetched
@@ -905,6 +931,20 @@ pub fn restore(
             );
         }
     }
+    // the daemon may hold the file open: it stops, and the next agent call starts it again
+    if let Err(e) = crate::stop_daemon(data) {
+        return fail(screen, "memoria", format!("{e}: no se tocó nada"));
+    }
+    if own {
+        match set_aside(data) {
+            Ok(dir) => step(
+                screen,
+                "memoria",
+                Ok(format!("la de este equipo quedó en {}", dir.display())),
+            )?,
+            Err(e) => return fail(screen, "memoria", e),
+        };
+    }
     let uploaded = fetched.last_op;
     let restored = r::without(fetched, clio_memory::Clock::now(&clio_memory::SystemClock))
         .and_then(|lines| r::restore(data, &lines, Arc::new(clio_memory::SystemClock)));
@@ -920,7 +960,7 @@ pub fn restore(
             s.operations, s.decisions, s.scopes
         )),
     )?;
-    let again = start_again(data);
+    let again = start_again();
     // what came after the cloud's last operation (the purges) is what the next pass uploads
     // a cloud.json of another cloud goes first, or saving this one would start this state over
     if let Err(e) = cloud::remove(data)
@@ -1016,13 +1056,37 @@ pub fn restore(
     Ok(cfg)
 }
 
-/// The way back for a device that restored but does not write: nothing may keep the old file
-/// open, and a new `memory.db` must not meet an old write-ahead log.
-pub(crate) fn start_again(data: &Path) -> String {
-    format!(
-        "corre `clio-memory daemon --stop`, borra {DB_FILE}, {DB_FILE}-wal y {DB_FILE}-shm de {} y vuelve a restaurar (`clio-memory setup cloud --restore`)",
-        data.display()
-    )
+/// The way back to the cloud's memory for a device that lost its turn: the restore again, which
+/// sets this one's aside.
+pub(crate) fn start_again() -> String {
+    "vuelve a correr `clio-memory setup cloud --restore` con el código que da `clio-memory cloud link` en el otro equipo (la memoria de este se aparta, no se borra)".to_owned()
+}
+
+/// Where `restore` sets aside the memory a device already had.
+const ASIDE: &str = "antes-de-unir";
+
+/// `memory.db` and its `-wal` and `-shm` into `ASIDE/<now>/`, so no earlier one is overwritten.
+fn set_aside(data: &Path) -> Result<PathBuf, String> {
+    let now = clio_memory::Clock::now(&clio_memory::SystemClock);
+    let dir = data.join(ASIDE).join(now.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut moved = Vec::new();
+    for end in ["", "-wal", "-shm"] {
+        let name = format!("{DB_FILE}{end}");
+        let from = data.join(&name);
+        if !from.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&from, dir.join(&name)) {
+            // a file split from its write-ahead log loses what is only in the log: all go back
+            for name in moved {
+                let _ = std::fs::rename(dir.join(&name), data.join(&name));
+            }
+            return Err(format!("{}: {e}; no se tocó nada", from.display()));
+        }
+        moved.push(name);
+    }
+    Ok(dir)
 }
 
 /// What a purge cannot take from the cloud: the reason an operation was written with.

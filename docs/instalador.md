@@ -226,11 +226,11 @@ Sin el timer del sueño, solo sube al usar la memoria. `doctor` lo dice.
 ### Las órdenes
 
 ```sh
-clio-memory setup cloud            # conecta la nube (o sigue donde quedó)
+clio-memory setup cloud            # menú: crear la nube o unir este equipo a la de otro (o sigue donde quedó)
 clio-memory setup cloud --check    # si el Worker responde, su versión y qué equipo escribe
 clio-memory setup cloud --remove   # desconecta este equipo (espera a la subida en curso); no borra nada en Cloudflare
 clio-memory setup cloud --url URL --token-stdin   # conecta a un Worker que ya existe, sin Wrangler
-clio-memory setup cloud --restore  # trae la memoria de la nube a una máquina vacía
+clio-memory setup cloud --restore  # trae la memoria de la nube a este equipo (aparta la que tenga)
 clio-memory cloud link             # el código de enlace, para llevarlo a otro equipo
 clio-memory cloud status           # conectada o no, última subida, lo pendiente, el último error
 clio-memory cloud sync             # una subida ahora
@@ -246,15 +246,17 @@ Todas son órdenes de la persona: un agente recibe un no, salvo en `cloud sync`.
 
 `clio-memory cloud link` muestra en tu terminal una sola cadena con la dirección del Worker y la clave: `<url>#<clave>`. Quien la tenga puede leer y escribir tu memoria en la nube: llévala tú, no la pegues en un chat. Sin terminal no se muestra (`--force` la imprime igual). La clave no va en la bóveda de Clio, porque tienes que poder verla para llevarla a otro equipo.
 
-### Restaurar en una máquina vacía
+### Unir otro equipo
 
-En el otro equipo, con clio-memory instalado y sin memoria todavía:
+En el equipo que ya tiene la nube, `clio-memory cloud link` da el código. En el otro, con clio-memory instalado:
 
 ```sh
-clio-memory setup cloud --restore
+clio-memory setup cloud
 ```
 
-Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea de la entrada estándar), baja la memoria entera y la restaura. Una nube que manda páginas sin fin (vacías, o más allá de lo que dijo tener) se corta con un error sin escribir nada. No necesita Wrangler. Antes de leer el código, se niega si este equipo ya tiene memoria, si el demonio de esta carpeta está corriendo (puede tener la memoria abierta: `clio-memory daemon --stop` lo detiene) o si quedaron `memory.db-wal` o `memory.db-shm` sin su `memory.db` (un `memory.db` nuevo junto a un registro viejo puede salir dañado). Pide un nombre para este equipo, distinto del que escribe en la nube. Los vectores se recalculan después; mientras tanto, la búsqueda es por texto.
+Un equipo sin nube ve un menú: «Crear la nube en mi cuenta de Cloudflare» o «Unir este equipo a mi nube». La segunda pide el código y hace lo mismo que `clio-memory setup cloud --restore`.
+
+Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea de la entrada estándar), baja la memoria entera y la restaura. Una nube que manda páginas sin fin (vacías, o más allá de lo que dijo tener) se corta con un error sin escribir nada. No necesita Wrangler. Si este equipo ya tiene memoria (o quedaron `memory.db-wal` o `memory.db-shm` sueltos), pregunta si apartarla (por defecto, sí): `memory.db` y su registro van a `antes-de-unir/<momento>/` en la carpeta de datos, sin borrarse, y solo después de que la memoria de la nube ya bajó. Lo apartado no se junta con la nube. El demonio de la carpeta se detiene solo antes de escribir; la próxima llamada de un agente lo arranca. Pide un nombre para este equipo, distinto del que escribe en la nube. Los vectores se recalculan después; mientras tanto, la búsqueda es por texto.
 
 **Lo que parece un secreto.** `import` rechaza el archivo entero si algo parece un secreto, y esa regla no se afloja. Si la nube tiene memorias así (guardadas antes del detector de hoy), la restauración las nombra y pregunta si restaurar sin ellas. Por defecto no: cancela sin escribir nada. Sin ellas quiere decir que llegan purgadas, y su purga sube a la nube cuando este equipo pase a escribir. Si el secreto estaba en el motivo de una operación, ese texto sigue en el registro de la nube aunque la memoria se purgue. La restauración lo dice, y solo se borra a mano en D1.
 
@@ -263,22 +265,11 @@ Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea
 - Con un sí, este equipo sube desde ahora y el otro deja de subir. Justo antes, vuelve a mirar la nube: si el otro equipo escribió mientras restaurabas, no toma el relevo. Una subida de este equipo que vio al otro escribiendo antes del relevo no lo deja parado.
 - Con un no, el otro equipo sigue escribiendo. Este tiene la copia, pero lo suyo no sube.
 
-Si el relevo no se pudo tomar (el otro escribió, o falló la conexión), este equipo queda conectado sin poder subir. La salida es empezar de nuevo, y el mensaje dice la carpeta:
-
-1. `clio-memory daemon --stop`;
-2. borra `memory.db`, `memory.db-wal` y `memory.db-shm`;
-3. vuelve a restaurar: `clio-memory setup cloud --restore`.
+Si el relevo no se pudo tomar (el otro escribió, o falló la conexión), este equipo queda conectado sin poder subir. La salida es restaurar otra vez: `clio-memory setup cloud --restore`, que aparta la memoria de aquí.
 
 ### Cuando otro equipo escribe
 
-Si otro equipo tomó el relevo, el de aquí sigue funcionando en local, pero lo suyo ya no sube. Cada respuesta de escritura de `clio-memory m` lleva un aviso, y `doctor` lo explica. Hoy la única vuelta es esta:
-
-1. guarda lo que solo está aquí: `clio-memory export ARCHIVO`;
-2. `clio-memory daemon --stop`;
-3. borra `memory.db`, `memory.db-wal` y `memory.db-shm`;
-4. corre `clio-memory setup cloud --restore`.
-
-Lo exportado no se mezcla con lo restaurado: queda como copia. Mezclar llega en una versión próxima.
+Si otro equipo tomó el relevo, el de aquí sigue funcionando en local, pero lo suyo ya no sube. Cada respuesta de escritura de `clio-memory m` lleva un aviso, y `doctor` lo explica. La vuelta es `clio-memory setup cloud --restore` con el código del otro equipo: lo de aquí queda apartado en `antes-de-unir/`, no se mezcla con lo restaurado. Mezclar llega con la colmena.
 
 Lo que la nube dice (el nombre del equipo que escribe, un error) se muestra limpio y corto: sin caracteres de control y con 64 caracteres como mucho. Una nube que dice tener más operaciones que este equipo, o operaciones sin su marca, no se cree: las subidas se paran, `purge` dice que la nube no aceptó el cambio y `doctor` que la historia de la nube no es la de este equipo.
 

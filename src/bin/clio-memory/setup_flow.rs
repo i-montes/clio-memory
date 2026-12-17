@@ -63,6 +63,19 @@ pub trait Screen {
     fn confirm(&mut self, question: &str, default: bool) -> Option<bool>;
     /// A line of text, `default` when the person just presses enter.
     fn input(&mut self, question: &str, default: &str) -> Option<String>;
+    /// One of `options`, by its index; `default` when the person just presses enter. Without a
+    /// menu of its own, a screen asks for the option's number.
+    fn choose(&mut self, question: &str, options: &[&str], default: usize) -> Option<usize> {
+        let listed: Vec<String> = options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| format!("  {}. {o}", i + 1))
+            .collect();
+        let question = format!("{question}\n{}", listed.join("\n"));
+        let answer = self.input(&question, &(default + 1).to_string())?;
+        let n = answer.trim().parse::<usize>().ok()?.checked_sub(1)?;
+        (n < options.len()).then_some(n)
+    }
     fn step(&mut self, step: &Step);
     /// A download of `label` starts (`total` bytes, when known): the returned function gets the
     /// bytes so far, many times a second.
@@ -132,6 +145,17 @@ impl Screen for Plain {
             .default_input(default)
             .interact()
             .ok()
+    }
+
+    fn choose(&mut self, question: &str, options: &[&str], default: usize) -> Option<usize> {
+        if !self.asks {
+            return Some(default);
+        }
+        let mut prompt = cliclack::select(question).initial_value(default);
+        for (i, option) in options.iter().enumerate() {
+            prompt = prompt.item(i, *option, "");
+        }
+        prompt.interact().ok()
     }
 
     fn step(&mut self, step: &Step) {
@@ -1323,7 +1347,8 @@ mod tests {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
             answers: vec![true],
-            inputs: vec!["2".into()],
+            // the menu first (create), then the account
+            inputs: vec!["1".into(), "2".into()],
             ..Script::default()
         };
         cloud_run(&mut s, &env, false, true);
@@ -1361,7 +1386,8 @@ mod tests {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
             answers: vec![true],
-            inputs: vec!["2".into()],
+            // the menu first (create), then the account
+            inputs: vec!["1".into(), "2".into()],
             ..Script::default()
         };
         cloud_run(&mut s, &env, false, true);
@@ -1530,6 +1556,32 @@ mod tests {
         .expect("restored")
     }
 
+    // `setup cloud` with nothing else, on a device without a cloud: the menu's second option takes
+    // the code and brings the cloud's memory, with no flag to know.
+    #[test]
+    fn the_menus_join_brings_the_clouds_memory() {
+        let Some(dev) = fakes::dev_cloud() else {
+            return;
+        };
+        let a_dir = tempfile::tempdir().expect("temp dir");
+        let a = DeviceA::new(a_dir.path(), &dev, "portatil");
+        let kept = a.note("una nota", None);
+        assert!(matches!(
+            cloud::sync_default(a_dir.path(), 30),
+            cloud::Pass::Uploaded { .. }
+        ));
+        let (_t, env) = home();
+        let mut s = Script {
+            answers: vec![false],
+            inputs: vec!["2".into()],
+            ..Script::default()
+        };
+        let joined = crate::cloud_flow::guided(&mut s, &env, || Ok(cloud::link(&a.cfg)))
+            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        assert_eq!(joined.url, a.cfg.url);
+        assert!(restored_engine(&env).get(kept).is_ok());
+    }
+
     // `setup cloud --restore` saying yes to both questions, on a machine named like the device
     // that writes: the restored one takes another name, the secret stays out here, and the pass
     // after the take-over purges it in the cloud too.
@@ -1683,7 +1735,7 @@ mod tests {
             e,
             format!(
                 "«portatil» escribió mientras restaurabas: este equipo no tomó el relevo; {}",
-                crate::cloud_flow::start_again(&env.data)
+                crate::cloud_flow::start_again()
             )
         );
         let call = cloud::http::curl_call("curl".into(), 30);
@@ -1737,7 +1789,7 @@ mod tests {
     // refused) say the same way back as the others.
     #[test]
     fn a_failed_take_over_says_how_to_start_again() {
-        let again = |env: &Env| crate::cloud_flow::start_again(&env.data);
+        let again = |_: &Env| crate::cloud_flow::start_again();
         // the check gets no answer: the cloud is gone when the question is answered
         let Some(dev) = fakes::dev_cloud() else {
             return;

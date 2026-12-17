@@ -122,7 +122,7 @@ Optional, and off until the person says yes (`clio-memory setup cloud`, or the q
 - An operation's `reason` is not emptied by a purge, here or in the cloud. When a restore finds a secret-looking text in one, the memory comes back purged, but that reason stays in the cloud's log until someone removes it by hand in D1.
 - The Worker cannot repeat the engine's rules (quota, secret detector, quarantine): it checks shape, order and `prev_hash`. Whoever has the token can read and write the copy. What the cloud says (a device's name, an error) is shown cleaned and cut to 64 characters.
 - A record whose text passes D1's 2 MB a value cannot go up; with the default limits (16 KB a memory) none does.
-- A refused or failed take-over leaves the restored device connected and displaced. The way out is `clio-memory daemon --stop`, deleting `memory.db`, `memory.db-wal` and `memory.db-shm`, and restoring again. `setup cloud --restore` refuses while the folder's daemon runs, or when a `-wal` or `-shm` is there without its `memory.db`: a new file beside an old write-ahead log can come out broken.
+- A refused or failed take-over leaves the restored device connected and displaced. The way out is restoring again. `setup cloud --restore` stops the folder's daemon itself, and sets a memory already there aside (with its `-wal` and `-shm`, also a log left without its `memory.db`) into `antes-de-unir/<now>/`, only once the cloud's export is in hand; a rename that fails moves back what it had moved.
 
 ## Command line
 

@@ -193,6 +193,43 @@ pub fn accounts(w: &Wrangler) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
+/// The accounts a Wrangler that cannot choose one names when it refuses: `d1 list` with no
+/// terminal and several accounts says them as `` `name`: `id` ``. For a `whoami --json` that gave
+/// none (an older Wrangler, or output it does not parse), so the person is still asked.
+pub fn accounts_from_refusal(w: &Wrangler) -> Vec<(String, String)> {
+    let Ok(dir) = Scratch::new(None) else {
+        return Vec::new();
+    };
+    w.command(&dir.0, &["d1", "list", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stderr),
+                String::from_utf8_lossy(&o.stdout)
+            );
+            named_accounts(&text)
+        })
+        .unwrap_or_default()
+}
+
+/// `` `name`: `id` `` pairs in Wrangler's words, the id being 32 hex digits (not a placeholder
+/// like `` `<account_id>` ``); each account once.
+fn named_accounts(text: &str) -> Vec<(String, String)> {
+    let parts: Vec<&str> = text.split('`').collect();
+    let mut found: Vec<(String, String)> = Vec::new();
+    // Inside backticks are the odd parts: name, then `: `, then the id.
+    for i in (1..parts.len().saturating_sub(2)).step_by(2) {
+        let (name, between, id) = (parts[i].trim(), parts[i + 1].trim(), parts[i + 2]);
+        let is_id = id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        if between == ":" && is_id && !name.is_empty() && !found.iter().any(|(_, x)| x == id) {
+            found.push((name.to_owned(), id.to_owned()));
+        }
+    }
+    found
+}
+
 /// The JSON a `--json` command printed: from the first line that starts with `[` or `{` (some
 /// print a line before it, which may hold a `[` of its own).
 fn json_of(out: &str) -> Result<Value, String> {
@@ -342,6 +379,27 @@ mod tests {
         assert!(json_of("[WARNING] only words").is_err());
         let me = "▲ [WARNING] old\n{\"loggedIn\":true,\"accounts\":[]}\n";
         assert_eq!(json_of(me).expect("json")["loggedIn"], true);
+    }
+
+    #[test]
+    fn the_accounts_are_read_from_wranglers_refusal() {
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        let refusal = format!(
+            "✘ [ERROR] More than one account available but unable to select one in non-interactive mode.\n\
+             Available accounts are (`<name>`: `<account_id>`):\n  `Mi cuenta`: `{a}`\n  `Medio`: `{b}`\n"
+        );
+        let want = vec![
+            ("Mi cuenta".to_owned(), a.to_owned()),
+            ("Medio".to_owned(), b.to_owned()),
+        ];
+        assert_eq!(named_accounts(&refusal), want);
+        // As one line, the way a step shows it.
+        assert_eq!(
+            named_accounts(&format!("`Mi cuenta`: `{a}` / `Medio`: `{b}`")),
+            want
+        );
+        assert!(named_accounts("no accounts here: `x`").is_empty());
     }
 
     #[test]

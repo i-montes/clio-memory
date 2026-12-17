@@ -17,6 +17,10 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.19.1
+
+- **`setup cloud` pregunta la cuenta aunque `wrangler whoami --json` no las liste.** Pasaba con algunas instalaciones de Wrangler y dos cuentas de Cloudflare: el paso de la cuenta no preguntaba y `wrangler d1 list` fallaba pidiendo elegir una. Ahora, si `whoami` no da cuentas, se leen del mensaje con que Wrangler rechaza `d1 list`, y se pregunta como siempre. `CLOUDFLARE_ACCOUNT_ID` sigue mandando.
+
 ### v0.19.0
 
 - **Al empezar, la memoria trae lo que el agente necesita para trabajar como pides.** `memory_context` muestra, en este orden:

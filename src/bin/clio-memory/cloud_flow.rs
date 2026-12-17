@@ -690,7 +690,12 @@ fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, Stri
     if std::env::var_os("CLOUDFLARE_ACCOUNT_ID").is_some_and(|v| !v.is_empty()) {
         return Ok(None);
     }
-    let accounts = wrangler::accounts(w).unwrap_or_default();
+    let mut accounts = wrangler::accounts(w).unwrap_or_default();
+    if accounts.is_empty() {
+        // A session has an account: none means whoami said nothing usable, and `d1 list` would
+        // then fail asking to choose (seen with two accounts on a Mac).
+        accounts = wrangler::accounts_from_refusal(w);
+    }
     if accounts.len() < 2 {
         return Ok(None);
     }

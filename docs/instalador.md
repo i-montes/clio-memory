@@ -176,12 +176,18 @@ En esta versión **escribe un solo equipo**. Otro equipo puede traer la memoria 
 `clio-memory setup` y `clio-memory update`, en una terminal, preguntan una sola vez (por defecto, no):
 
 > ¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días (7 en el plan gratis).
+>
+> - Sí, crear mi nube en Cloudflare (es mi primer equipo)
+> - Conectar a la nube que ya tengo en otro equipo
+> - No, la memoria se queda solo en este equipo
+
+«Conectar» explica cómo sacar el código de enlace en el otro equipo (`clio-memory cloud link`), lo pide y sigue como en [Unir otro equipo](#unir-otro-equipo).
 
 Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. `clio update` cuenta las preguntas sin responder con `clio-memory setup --pending` y las hace con `clio-memory setup --ask`, solo en una terminal; `clio-memory setup cloud --ask` pregunta únicamente esta. Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
 
 ### Los pasos
 
-Con un sí, o con `clio-memory setup cloud`, cada paso sale con ✔ o ✖ y su motivo. Si uno falla, volver a correrlo sigue donde quedó.
+Con «Sí, crear», o con `clio-memory setup cloud`, cada paso sale con ✔ o ✖ y su motivo. Si uno falla, volver a correrlo sigue donde quedó.
 
 Antes de tocar la red, mira todo lo que subiría: cada versión de cada memoria y los motivos de las operaciones y decisiones que la tocaron, con la misma regla que la restauración. Si algo de eso parece hoy una clave o un token, dice cuántas memorias y cuáles y pregunta «¿Subir la memoria igual?» (por defecto, no). Con un no, no se crea nada: purga esas memorias (`clio-memory purge ID`) y vuelve a correrlo. Si lo que parece un secreto está en el motivo de una operación, lo dice aparte: la purga no vacía ese motivo, y subiría igual.
 
@@ -254,7 +260,7 @@ En el equipo que ya tiene la nube, `clio-memory cloud link` da el código. En el
 clio-memory setup cloud
 ```
 
-Un equipo sin nube ve un menú: «Crear la nube en mi cuenta de Cloudflare» o «Unir este equipo a mi nube». La segunda pide el código y hace lo mismo que `clio-memory setup cloud --restore`.
+Un equipo sin nube ve un menú: «Sí, crear mi nube en Cloudflare» o «Conectar a la nube que ya tengo en otro equipo». La segunda pide el código y hace lo mismo que `clio-memory setup cloud --restore`.
 
 Pide el código de enlace (sin eco en una terminal; si no, lee la primera línea de la entrada estándar), baja la memoria entera y la restaura. Una nube que manda páginas sin fin (vacías, o más allá de lo que dijo tener) se corta con un error sin escribir nada. No necesita Wrangler. Si este equipo ya tiene memoria (o quedaron `memory.db-wal` o `memory.db-shm` sueltos), pregunta si apartarla (por defecto, sí): `memory.db` y su registro van a `antes-de-unir/<momento>/` en la carpeta de datos, sin borrarse, y solo después de que la memoria de la nube ya bajó. Lo apartado no se junta con la nube. El demonio de la carpeta se detiene solo antes de escribir; la próxima llamada de un agente lo arranca. Pide un nombre para este equipo, distinto del que escribe en la nube. Los vectores se recalculan después; mientras tanto, la búsqueda es por texto.
 

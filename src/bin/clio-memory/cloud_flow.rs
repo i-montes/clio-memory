@@ -52,13 +52,14 @@ pub fn offer(screen: &mut dyn Screen, env: &Env, terminal: bool) {
         Err(e) => {
             let _ = step(screen, "nube", Err(e));
         }
-        Ok(Answer::Unasked) => match screen.confirm(QUESTION, false) {
-            Some(true) => {
-                let _ = guided(screen, env, || {
-                    crate::read_token("Código de enlace (`clio-memory cloud link` en el otro equipo)")
-                });
+        Ok(Answer::Unasked) => match screen.choose(QUESTION, &[CREATE, JOIN, NONE], 2) {
+            Some(0) => {
+                let _ = connect(screen, env);
             }
-            Some(false) => match cloud::decline(&env.data) {
+            Some(1) => {
+                let _ = join_by_code(screen, env, read_code);
+            }
+            Some(_) => match cloud::decline(&env.data) {
                 Ok(()) => screen.note(
                     "No se sube nada a la nube; `clio-memory setup cloud` la conecta cuando quieras.",
                 ),
@@ -162,13 +163,23 @@ pub(crate) fn hostname() -> String {
         .to_owned()
 }
 
-/// The menu's option for a device whose cloud lives already on another one.
-const JOIN: &str = "Unir este equipo a mi nube (ya está en otro equipo)";
+/// The menu's options: a cloud of its own, the one another device has, none.
+const CREATE: &str = "Sí, crear mi nube en Cloudflare (es mi primer equipo)";
+const JOIN: &str = "Conectar a la nube que ya tengo en otro equipo";
+const NONE: &str = "No, la memoria se queda solo en este equipo";
+
+/// How to get the link code, said before it is asked for.
+const HOW_TO_LINK: &str = "Para conectar este equipo necesitas el código de enlace de tu otro equipo. Allí, en una terminal, corre:\n\n    clio-memory cloud link\n\nCopia la línea que muestra (empieza por https:// y lleva un #) y pégala aquí. Es la llave de tu memoria: llévala tú, no la mandes por chat ni por correo.";
+
+/// The prompt that reads the link code, without echo.
+fn read_code() -> Result<String, String> {
+    crate::read_token("Código de enlace")
+}
 
 /// The way to the menu's join, for the messages that send the person there.
 fn join_hint(other: &str) -> String {
     format!(
-        "para usarla en este equipo, corre `clio-memory cloud link` en «{other}» y aquí `clio-memory setup cloud`, y elige «{JOIN}»"
+        "para usarla en este equipo, corre `clio-memory setup cloud` aquí y elige «{JOIN}» (el código sale de `clio-memory cloud link` en «{other}»)"
     )
 }
 
@@ -181,29 +192,30 @@ pub fn guided(
     code: impl FnOnce() -> Result<String, String>,
 ) -> Result<Config, String> {
     if !matches!(cloud::load(&env.data), Ok(Answer::Yes(_))) {
-        let options = [
-            "Crear la nube en mi cuenta de Cloudflare (es el primer equipo)",
-            JOIN,
-        ];
-        match screen.choose("¿Qué quieres hacer?", &options, 0) {
+        match screen.choose("¿Qué quieres hacer?", &[CREATE, JOIN], 0) {
             Some(0) => {}
-            Some(_) => {
-                screen.note(
-                    "En el equipo que ya tiene la nube corre `clio-memory cloud link`: da un código para pegar aquí.",
-                );
-                if hive_wanted() {
-                    let (url, token) = match code().and_then(|c| cloud::parse_link(&c, false)) {
-                        Ok(pair) => pair,
-                        Err(e) => return fail(screen, "nube", e),
-                    };
-                    return join(screen, env, &url, &token, false);
-                }
-                return restore(screen, env, code, false);
-            }
+            Some(_) => return join_by_code(screen, env, code),
             None => return fail(screen, "nube", "cancelado: no se cambió nada"),
         }
     }
     connect(screen, env)
+}
+
+/// The menu's join: how to get the code, then the code into the hive or the cloud's restore.
+fn join_by_code(
+    screen: &mut dyn Screen,
+    env: &Env,
+    code: impl FnOnce() -> Result<String, String>,
+) -> Result<Config, String> {
+    screen.note(HOW_TO_LINK);
+    if hive_wanted() {
+        let (url, token) = match code().and_then(|c| cloud::parse_link(&c, false)) {
+            Ok(pair) => pair,
+            Err(e) => return fail(screen, "nube", e),
+        };
+        return join(screen, env, &url, &token, false);
+    }
+    restore(screen, env, code, false)
 }
 
 /// The guided connection to the person's own Cloudflare (steps 1–7 of «El setup guiado»). Each

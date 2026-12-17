@@ -815,6 +815,8 @@ mod tests {
         on_confirm: Option<Hook>,
         /// The answers to `input`, in order; past them, its default.
         inputs: Vec<String>,
+        /// The menus shown by `choose`, answered by number from `inputs`.
+        chosen: Vec<String>,
     }
 
     impl Screen for Script {
@@ -847,6 +849,14 @@ mod tests {
                 return Some(default.to_owned());
             }
             Some(self.inputs.remove(0))
+        }
+        fn choose(&mut self, question: &str, options: &[&str], default: usize) -> Option<usize> {
+            self.chosen.push(question.to_owned());
+            let n: usize = self
+                .input(question, &(default + 1).to_string())?
+                .parse()
+                .ok()?;
+            (1..=options.len()).contains(&n).then(|| n - 1)
         }
         fn step(&mut self, step: &Step) {
             self.steps.push(step.clone());
@@ -1187,16 +1197,14 @@ mod tests {
     #[test]
     fn the_question_is_asked_once_even_with_yes() {
         let (_t, env) = unasked();
-        let mut s = Script {
-            answers: vec![false],
-            ..Script::default()
-        };
+        // its default is no
+        let mut s = Script::default();
         assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
-        assert_eq!(s.asked, [crate::cloud_flow::QUESTION]);
+        assert_eq!(s.chosen, [crate::cloud_flow::QUESTION]);
         assert_eq!(cloud::load(&env.data), Ok(Answer::No));
         let mut again = Script::default();
         assert!(cloud_run(&mut again, &env, true, true));
-        assert!(again.asked.is_empty(), "{:?}", again.asked);
+        assert!(again.chosen.is_empty(), "{:?}", again.chosen);
     }
 
     #[test]
@@ -1231,7 +1239,7 @@ mod tests {
     fn without_wrangler_or_npx_it_says_how_and_the_rest_goes_on() {
         let (_t, env) = unasked();
         let mut s = Script {
-            answers: vec![true],
+            inputs: vec!["1".into()],
             ..Script::default()
         };
         assert!(cloud_run(&mut s, &env, true, true), "{:?}", s.steps);
@@ -1346,8 +1354,7 @@ mod tests {
     fn with_two_accounts_the_chosen_one_gets_the_cloud() {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
-            answers: vec![true],
-            // the menu first (create), then the account
+            // the cloud's question first (create), then the account
             inputs: vec!["1".into(), "2".into()],
             ..Script::default()
         };
@@ -1385,8 +1392,7 @@ mod tests {
     fn the_chosen_account_is_kept_for_the_next_deploy() {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
-            answers: vec![true],
-            // the menu first (create), then the account
+            // the cloud's question first (create), then the account
             inputs: vec!["1".into(), "2".into()],
             ..Script::default()
         };
@@ -1430,7 +1436,7 @@ mod tests {
     fn with_two_accounts_and_no_choice_nothing_is_created() {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
-            answers: vec![true],
+            inputs: vec!["1".into()],
             ..Script::default()
         };
         cloud_run(&mut s, &env, false, true);
@@ -1580,6 +1586,12 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
         assert_eq!(joined.url, a.cfg.url);
         assert!(restored_engine(&env).get(kept).is_ok());
+        // how to get the code is said before it is asked for
+        assert!(
+            s.notes.iter().any(|n| n.contains("clio-memory cloud link")),
+            "{:?}",
+            s.notes
+        );
     }
 
     // `setup cloud --restore` saying yes to both questions, on a machine named like the device

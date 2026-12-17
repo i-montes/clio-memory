@@ -1347,7 +1347,10 @@ mod tests {
         );
         let used = std::fs::read_to_string(bin.join("account")).expect("account");
         assert!(
-            !used.is_empty() && used.lines().all(|l| l == "id-b"),
+            !used.is_empty()
+                && used
+                    .lines()
+                    .all(|l| l == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
             "{used}"
         );
     }
@@ -1365,7 +1368,10 @@ mod tests {
         let Ok(Answer::Yes(cfg)) = cloud::load(&env.data) else {
             panic!("{:?}", s.steps)
         };
-        assert_eq!(cfg.account.as_deref(), Some("id-b"));
+        assert_eq!(
+            cfg.account.as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
         // a newer Worker to deploy, and a clean record of the account each call ran in
         for f in ["account", "deployed.jsonc"] {
             std::fs::remove_file(bin.join(f)).expect(f);
@@ -1386,7 +1392,10 @@ mod tests {
         );
         let used = std::fs::read_to_string(bin.join("account")).expect("account");
         assert!(
-            !used.is_empty() && used.lines().all(|l| l == "id-b"),
+            !used.is_empty()
+                && used
+                    .lines()
+                    .all(|l| l == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
             "{used}"
         );
     }
@@ -1412,10 +1421,13 @@ mod tests {
             "{cuenta:?}"
         );
         assert!(!bin.join("account").exists());
+        // Only reads: whoami, and the `d1 list` whose refusal names the accounts.
+        let calls = fakes::calls(&bin, "wrangler");
         assert!(
-            fakes::calls(&bin, "wrangler")
+            calls
                 .iter()
-                .all(|c| c[0] == "whoami")
+                .all(|c| c[0] == "whoami" || c[..2] == ["d1", "list"]),
+            "{calls:?}"
         );
     }
 

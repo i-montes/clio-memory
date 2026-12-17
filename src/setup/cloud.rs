@@ -194,8 +194,8 @@ pub fn accounts(w: &Wrangler) -> Result<Vec<(String, String)>, String> {
 }
 
 /// The accounts a Wrangler that cannot choose one names when it refuses: `d1 list` with no
-/// terminal and several accounts says them as `` `name`: `id` ``. For a `whoami --json` that gave
-/// none (an older Wrangler, or output it does not parse), so the person is still asked.
+/// terminal and several accounts says them as `` `name`: `id` ``; none when it lists the databases.
+/// `whoami --json` can list fewer accounts than D1 sees, so the person is still asked.
 pub fn accounts_from_refusal(w: &Wrangler) -> Vec<(String, String)> {
     let Ok(dir) = Scratch::new(None) else {
         return Vec::new();

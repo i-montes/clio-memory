@@ -19,7 +19,7 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ### v0.19.1
 
-- **`setup cloud` pregunta la cuenta aunque `wrangler whoami --json` no las liste.** Pasaba con algunas instalaciones de Wrangler y dos cuentas de Cloudflare: el paso de la cuenta no preguntaba y `wrangler d1 list` fallaba pidiendo elegir una. Ahora, si `whoami` no da cuentas, se leen del mensaje con que Wrangler rechaza `d1 list`, y se pregunta como siempre. `CLOUDFLARE_ACCOUNT_ID` sigue mandando.
+- **`setup cloud` pregunta la cuenta aunque `wrangler whoami --json` liste menos de las que ve D1.** En un Mac con Wrangler 4.83, `whoami` daba una cuenta mientras `wrangler d1 list` veía dos. El paso de la cuenta no preguntaba y `d1 list` fallaba pidiendo elegir. Ahora, si `whoami` da menos de dos cuentas, se leen del mensaje con que Wrangler rechaza `d1 list`, y se pregunta como siempre. Con una sola cuenta, ese `d1 list` funciona y nada cambia. `CLOUDFLARE_ACCOUNT_ID` sigue mandando.
 
 ### v0.19.0
 

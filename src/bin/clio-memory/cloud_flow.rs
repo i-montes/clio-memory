@@ -691,9 +691,9 @@ fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, Stri
         return Ok(None);
     }
     let mut accounts = wrangler::accounts(w).unwrap_or_default();
-    if accounts.is_empty() {
-        // A session has an account: none means whoami said nothing usable, and `d1 list` would
-        // then fail asking to choose (seen with two accounts on a Mac).
+    if accounts.len() < 2 {
+        // whoami may list fewer accounts than D1 sees (one, while `d1 list` asked to choose
+        // between two, on a Mac with Wrangler 4.83): D1's own refusal names them.
         accounts = wrangler::accounts_from_refusal(w);
     }
     if accounts.len() < 2 {

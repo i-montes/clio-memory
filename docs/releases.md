@@ -17,6 +17,16 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.21.1
+
+- **Un intento fallido de unirse por Wrangler no deja su llave en la nube.**
+  - Si el redespliegue, la espera, la restauración o la subida a la colmena fallan, o la persona cancela, y la llave no quedó en `cloud.json`, su fila se borra de `device_keys`.
+  - Así, al volver a correrlo, el equipo conserva su nombre y no queda como `-2`.
+  - Si no se puede borrar, un `note` dice cómo hacerlo a mano.
+- **La espera a que la nube acepte la llave es corta y avisa.**
+  - Son 10 intentos de 5 s como mucho, unos 70 s en total (antes podían ser 5 minutos).
+  - Antes del primer reintento sale un `note`: «Esperando a que la nube acepte la llave de este equipo…».
+
 ### v0.21.0
 
 - **Conectar otro equipo sin el código de enlace.** Si en este equipo hay `wrangler` con sesión de Cloudflare, la primera opción de la pregunta de la nube es «Sí, con mi cuenta de Cloudflare». Si en esa cuenta ya está la nube de otro equipo, este se une a ella con **su propia llave**: en la base solo queda su sha256 (tabla `device_keys`), nunca la llave, y el `CLIO_TOKEN` del Worker no se toca. Después sigue igual que al unirse con el código: trae la memoria, o en la colmena sube la suya. Si en esa cuenta no está la nube, pregunta si crearla allí o usar el código. El código de enlace sigue funcionando.

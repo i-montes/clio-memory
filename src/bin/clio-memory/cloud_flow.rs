@@ -656,6 +656,32 @@ fn join_by_account(
         Ok(name) => name,
         Err(e) => return fail(screen, "llave", e),
     };
+    let joined = with_key(screen, env, w, id, head, hive, &token, device);
+    // A join that did not end with this key in `cloud.json` takes its row out again: a run again
+    // gets a new key under the same name, not `-2` for a try that failed. Best effort.
+    let kept = matches!(cloud::load(&env.data), Ok(Answer::Yes(c)) if c.token == token);
+    if joined.is_err() && !kept && wrangler::remove_key(w, id, &hash).is_err() {
+        screen.note(&format!(
+            "La llave de este intento quedó en la tabla device_keys de tu base (no sirve sin este equipo); se puede borrar a mano: DELETE FROM device_keys WHERE hash = '{hash}'"
+        ));
+    }
+    joined
+}
+
+/// `join_by_account` once the key is in `device_keys`: the Worker brought up to date when it must
+/// be, the key tried until the cloud takes it, then the restore or the hive.
+#[allow(clippy::too_many_arguments)]
+fn with_key(
+    screen: &mut dyn Screen,
+    env: &Env,
+    w: &Wrangler,
+    id: &str,
+    head: &wrangler::D1Head,
+    hive: bool,
+    token: &str,
+    device: String,
+) -> Result<Config, String> {
+    let current = head.worker_version.is_some_and(|v| v >= WORKER_VERSION) && head.url.is_some();
     step(
         screen,
         "llave",
@@ -692,14 +718,17 @@ fn join_by_account(
     // a Worker just deployed, or a key just written, may take a moment to be seen
     let probe = Config {
         url: url.clone(),
-        token: token.clone(),
+        token: token.to_owned(),
         device: device.clone(),
         account: None,
         hive,
     };
     let curl = curl_of(env);
     let mut tries = 0;
-    while let Err(e) = ask_state(&curl, &probe, 30) {
+    while let Err(e) = ask_state(&curl, &probe, KEY_MAX_TIME) {
+        if tries == 0 {
+            screen.note("Esperando a que la nube acepte la llave de este equipo…");
+        }
         tries += 1;
         if tries >= KEY_TRIES {
             return fail(
@@ -714,7 +743,7 @@ fn join_by_account(
     }
     if hive {
         secrets(screen, &env.data)?;
-        join_as(screen, env, &url, &token, Some(device), true)
+        join_as(screen, env, &url, token, Some(device), true)
     } else {
         restore_as(
             screen,
@@ -726,8 +755,10 @@ fn join_by_account(
     }
 }
 
-/// How many times, and how far apart, a key just written is tried before giving up.
+/// How many times, how long each (seconds) and how far apart a key just written is tried before
+/// giving up: about a minute in all, with a note before the first wait.
 const KEY_TRIES: u32 = 10;
+const KEY_MAX_TIME: u32 = 5;
 const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A Worker that answered: whose memory it keeps, then `cloud.json` and the first upload.

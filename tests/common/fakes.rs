@@ -224,7 +224,8 @@ pub fn link_fake_cloud(data: &Path) {
 /// D1's last operation, `<dir>/last_op` (`<id> <last_op_hash>`; none: an empty log), what the
 /// last deploy wrote in `meta` (`<dir>/meta_url`, `<dir>/meta_version`) and the device names
 /// `device_keys` already holds (`<dir>/taken`, one a line). The keys it was given go to
-/// `<dir>/keys`, the writes to `meta` to `<dir>/meta`; the hashes `device_keys` holds, as a
+/// `<dir>/keys` (and those taken out again to `<dir>/removed`), the writes to `meta` to
+/// `<dir>/meta`; the hashes `device_keys` holds, as a
 /// lookup sees them, are in `<dir>/own_keys` (one a line).
 #[derive(Default)]
 pub struct WranglerOpts {
@@ -294,6 +295,7 @@ case "$1 $2" in
           case "$*" in *"'$name', unixepoch()"*) echo "✘ [ERROR] UNIQUE constraint failed: device_keys.device: SQLITE_CONSTRAINT" >&2; exit 1;; esac
         done < "$d/taken"; fi
         echo '[{{"results":[],"success":true}}]';;
+      *"DELETE FROM device_keys"*) printf '%s\n' "$*" >> "$d/removed"; echo '[{{"results":[],"success":true}}]';;
       *"FROM device_keys WHERE hash"*) n=0
         for h in $(cat "$d/own_keys" 2>/dev/null); do case "$*" in *"'$h'"*) n=1;; esac; done
         printf '[{{"results":[{{"n":%s}}],"success":true}}]' "$n";;

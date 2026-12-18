@@ -583,7 +583,11 @@ fn a_device_joins_through_wrangler_with_its_own_key() {
         },
     );
     std::fs::write(m.bin.join("meta_url"), "https://memoria.mia.test").unwrap();
-    std::fs::write(m.bin.join("meta_version"), "2").unwrap();
+    std::fs::write(
+        m.bin.join("meta_version"),
+        clio_memory::cloud::WORKER_VERSION.to_string(),
+    )
+    .unwrap();
     let me = this_device();
     std::fs::write(m.bin.join("taken"), format!("{me}\n")).unwrap();
     let o = m.run(&["setup", "cloud"]);
@@ -1185,7 +1189,11 @@ fn a_database_named_like_this_device_with_another_log_is_not_reused() {
     std::fs::write(m.bin.join("writer"), &me).unwrap();
     std::fs::write(m.bin.join("last_op"), format!("1 {}", "0".repeat(64))).unwrap();
     std::fs::write(m.bin.join("meta_url"), FAKE_WORKER_URL).unwrap();
-    std::fs::write(m.bin.join("meta_version"), "2").unwrap();
+    std::fs::write(
+        m.bin.join("meta_version"),
+        clio_memory::cloud::WORKER_VERSION.to_string(),
+    )
+    .unwrap();
     let o = m.run(&["setup", "cloud"]);
     assert_eq!(code(&o), 1, "{}", said(&o));
     // another machine's cloud: this one joins it with its own key, under another name

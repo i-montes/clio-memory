@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{Error, Result};
 
 pub(crate) use crate::sql::VERSION;
-use crate::sql::{DDL, V1_TO_V2, V2_TABLES};
+use crate::sql::{DDL, SECTOR_TABLES, V1_TO_V2, V2_TABLES};
 
 /// Creates the schema on a fresh file; refuses files written by a newer version.
 pub fn init(conn: &mut Connection) -> Result<()> {
@@ -25,5 +25,6 @@ pub fn init(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
     }
+    conn.execute_batch(SECTOR_TABLES)?;
     Ok(())
 }

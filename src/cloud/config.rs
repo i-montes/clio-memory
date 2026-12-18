@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::temis::{check_url_of, remove_file, write_private};
 
 pub const PROTOCOL: u32 = 1;
-pub const WORKER_VERSION: u32 = 2;
+pub const WORKER_VERSION: u32 = 3;
 /// What the hive speaks (delivery 2): one engine in the cloud answers every tool call.
 pub const HIVE_PROTOCOL: u32 = 2;
 

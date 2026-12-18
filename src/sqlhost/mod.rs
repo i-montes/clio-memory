@@ -14,13 +14,13 @@ use crate::error::{Error, Result};
 use crate::model::{
     ActorId, ActorInfo, ActorKind, Block, BlockId, Change, Check, DecisionRecord, ExportSummary,
     Hit, JobKind, JobRecord, JobState, MemoryId, MemoryRow, MemoryType, NewOperation, OpId, OpKind,
-    Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, SearchOpts, Signal, State,
-    Stats, Tombstone,
+    Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, SearchOpts, Sector, SectorId,
+    Signal, State, Stats, Tombstone,
 };
 use crate::restore::{RestoreTx, restore_record};
 use crate::sql::{
-    Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SYSTEM_ACTOR, V2_TABLES, VERSION, dec, enc,
-    prefixed, visibility,
+    Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SECTOR_TABLES, SYSTEM_ACTOR, V2_TABLES,
+    VERSION, dec, enc, prefixed, visibility,
 };
 use crate::stem::{fts_query, stem_text};
 use crate::store::{NewDecision, NewJob, Store};
@@ -309,6 +309,7 @@ impl SqlHostStore {
                 store.host.batch(HIVE_TABLES)
             })?;
         }
+        store.host.batch(SECTOR_TABLES)?;
         Ok(store)
     }
 
@@ -1352,6 +1353,27 @@ impl Store for SqlHostStore {
                     })
                 },
                 f,
+            )?;
+            for r in self.rows("SELECT id, name, color, at FROM sectors ORDER BY id", &[])? {
+                let c = Cols(&r);
+                f(ExportRecord::Sector {
+                    id: SectorId(c.i64(0)?),
+                    name: c.text(1)?,
+                    color: c.text(2)?,
+                    at: c.i64(3)?,
+                })?;
+            }
+            each(
+                "SELECT sector, memory, at FROM sector_memories ORDER BY sector, at, memory",
+                &[],
+                &|c| {
+                    Ok(ExportRecord::SectorMemory {
+                        sector: SectorId(c.i64(0)?),
+                        memory: MemoryId(c.i64(1)?),
+                        at: c.i64(2)?,
+                    })
+                },
+                f,
             )
         })
     }
@@ -1704,7 +1726,100 @@ impl Store for SqlHostStore {
         .collect()
     }
 
+    fn create_sector(&self, name: &str, color: &str, at: i64) -> Result<SectorId> {
+        self.insert(
+            "INSERT INTO sectors(name, color, at) VALUES (?1, ?2, ?3)",
+            p![name, color, at],
+        )
+        .map(SectorId)
+        .map_err(name_taken)
+    }
+
+    fn update_sector(&self, id: SectorId, name: &str, color: &str) -> Result<()> {
+        let n = self
+            .host
+            .execute(
+                "UPDATE sectors SET name = ?2, color = ?3 WHERE id = ?1",
+                p![id.0, name, color],
+            )
+            .map_err(name_taken)?;
+        if n == 0 { Err(Error::NotFound) } else { Ok(()) }
+    }
+
+    fn delete_sector(&self, id: SectorId) -> Result<()> {
+        self.tx(|| {
+            self.host
+                .execute("DELETE FROM sector_memories WHERE sector = ?1", p![id.0])?;
+            match self
+                .host
+                .execute("DELETE FROM sectors WHERE id = ?1", p![id.0])?
+            {
+                0 => Err(Error::NotFound),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn change_sector(
+        &self,
+        id: SectorId,
+        add: &[MemoryId],
+        remove: &[MemoryId],
+        at: i64,
+    ) -> Result<()> {
+        self.tx(|| {
+            for m in add {
+                self.host.execute(
+                    "INSERT OR IGNORE INTO sector_memories(sector, memory, at) VALUES (?1, ?2, ?3)",
+                    p![id.0, m.0, at],
+                )?;
+            }
+            for m in remove {
+                self.host.execute(
+                    "DELETE FROM sector_memories WHERE sector = ?1 AND memory = ?2",
+                    p![id.0, m.0],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    fn sectors(&self) -> Result<Vec<Sector>> {
+        let mut out = self
+            .rows("SELECT id, name, color, at FROM sectors ORDER BY id", &[])?
+            .iter()
+            .map(|r| {
+                let c = Cols(r);
+                Ok(Sector {
+                    id: SectorId(c.i64(0)?),
+                    name: c.text(1)?,
+                    color: c.text(2)?,
+                    at: c.i64(3)?,
+                    members: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for r in self.rows(
+            "SELECT sector, memory FROM sector_memories ORDER BY sector, at, memory",
+            &[],
+        )? {
+            let (sector, memory) = (Cols(&r).i64(0)?, MemoryId(Cols(&r).i64(1)?));
+            if let Some(s) = out.iter_mut().find(|s| s.id.0 == sector) {
+                s.members.push(memory);
+            }
+        }
+        Ok(out)
+    }
+
     fn rebuild_projection(&self) -> Result<()> {
         Err(todo("rebuild_projection"))
+    }
+}
+
+/// A sector name that another sector has (the host says so in its own words).
+fn name_taken(e: Error) -> Error {
+    match e {
+        Error::SqlHost(m) if m.contains("UNIQUE") => Error::Sector("another sector has that name"),
+        e => e,
     }
 }

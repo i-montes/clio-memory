@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS relations(
     source INTEGER NOT NULL, target INTEGER NOT NULL, relation TEXT NOT NULL,
     by TEXT NOT NULL, confidence REAL NOT NULL, at NOT NULL, record TEXT NOT NULL,
     PRIMARY KEY(source, target)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sectors(
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, at NOT NULL,
+    record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sector_memories(
+    sector INTEGER NOT NULL, memory INTEGER NOT NULL, at NOT NULL, record TEXT NOT NULL,
+    PRIMARY KEY(sector, memory)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS relations_target ON relations(target);
 -- The machines that upload; the first one is number 0 and the writer.
 CREATE TABLE IF NOT EXISTS devices(

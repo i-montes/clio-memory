@@ -612,3 +612,47 @@ fn an_answer_past_64_mb_is_not_read_whole() {
         clio_memory::cloud::http::curl_call(curl, 30)(&cfg("portatil"), "GET", "/v1/state", None);
     assert_eq!(got, Err("la respuesta pasa de 64 MB".into()));
 }
+
+#[test]
+fn sectors_go_up_only_to_a_worker_that_keeps_them() {
+    let sectored = || {
+        let f = linked();
+        let m = note(&f, "el build usa cargo");
+        let s = f
+            .engine
+            .create_sector("Trabajo", "#3366ff", f.person)
+            .unwrap();
+        f.engine.change_sector(s, &[m], &[], f.person).unwrap();
+        f
+    };
+    let sent = |calls: &[Seen]| {
+        puts(calls)
+            .into_iter()
+            .filter(|(t, _)| t.starts_with("sector"))
+            .collect::<Vec<_>>()
+    };
+
+    // a Worker of version 1 refuses tables it does not know: they stay here, and do not count
+    // as changed on the next pass
+    let f = sectored();
+    let old = Cloud::new();
+    assert_eq!(old.pass(f._dir.path()), Pass::Uploaded { ops: 1 });
+    assert!(sent(&old.take()).is_empty());
+    assert_eq!(old.pass(f._dir.path()), Pass::Nothing);
+
+    let f = sectored();
+    let new = Cloud::answering(|s| {
+        (s.method == "GET").then(|| {
+            Ok((
+                200,
+                json!({"protocol": 1, "worker_version": 3, "writer": null, "last_op": 0,
+                       "last_op_hash": null, "last_decision": 0, "tables": {}})
+                .to_string(),
+            ))
+        })
+    });
+    assert_eq!(new.pass(f._dir.path()), Pass::Uploaded { ops: 1 });
+    let sent: std::collections::BTreeMap<_, _> = sent(&new.take()).into_iter().collect();
+    assert_eq!(sent["sectors"][0]["name"], "Trabajo");
+    assert_eq!(sent["sector_memories"][0]["memory"], 1);
+}

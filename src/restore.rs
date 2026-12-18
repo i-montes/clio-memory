@@ -326,6 +326,29 @@ pub(crate) fn restore_record(
                 p![source.0, target.0, enc(relation), by, f64::from(*confidence), at],
             )?;
         }
+        ExportRecord::Sector {
+            id,
+            name,
+            color,
+            at,
+        } => {
+            if let Some(why) = crate::engine::sector_refusal(name, color) {
+                return bad(why);
+            }
+            tx.execute(
+                "INSERT INTO sectors(id, name, color, at) VALUES (?1, ?2, ?3, ?4)",
+                p![id.0, name, color, at],
+            )?;
+        }
+        ExportRecord::SectorMemory { sector, memory, at } => {
+            if purged.contains(&memory.0) {
+                return bad("a sector holds a memory that was purged");
+            }
+            tx.execute(
+                "INSERT INTO sector_memories(sector, memory, at) VALUES (?1, ?2, ?3)",
+                p![sector.0, memory.0, at],
+            )?;
+        }
     }
     Ok(())
 }

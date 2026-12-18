@@ -172,7 +172,7 @@ PATH=/usr/bin:/bin
 config=$(cat)
 printf '%s\n----\n' "$config" >> '{log}'
 writer=null
-worker_version=2
+worker_version=3
 protocol=1
 last_op=0
 last_op_hash=null

@@ -202,6 +202,18 @@ CREATE INDEX relations_target ON relations(target);
 CREATE INDEX memories_episode ON memories(scope, episode);
 ";
 
+/// The person's sectors. No schema version of their own: created if missing on every open for
+/// writing, so a file stays at schema 2 and an older engine still opens it (and ignores them).
+pub(crate) const SECTOR_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS sectors(
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, color TEXT NOT NULL,
+    at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sector_memories(
+    sector INTEGER NOT NULL, memory INTEGER NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY(sector, memory)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS sector_memories_memory ON sector_memories(memory);
+";
+
 /// What only the hive's database has: the machine each operation came from. The local file stays
 /// at schema 2, which a Clio built against an older engine still opens.
 pub(crate) const HIVE_TABLES: &str = "

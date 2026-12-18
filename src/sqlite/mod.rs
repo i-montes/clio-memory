@@ -17,7 +17,7 @@ use crate::model::{
     ActorId, ActorInfo, ActorKind, Block, BlockId, Change, Check, DecisionRecord, ExportSummary,
     Hit, JobKind, JobRecord, JobState, MemoryId, MemoryRow, MemoryType, NewOperation, OpId, OpKind,
     OpenMode, Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo, ScopeStats,
-    SearchOpts, Signal, State, Stats, Tombstone,
+    SearchOpts, Sector, SectorId, Signal, State, Stats, Tombstone,
 };
 use crate::normalize::content_hash;
 use crate::platform::{self, WriterLock};
@@ -309,6 +309,40 @@ fn export_all(
                 by: r.get(3)?,
                 confidence: r.get::<_, f64>(4)? as f32,
                 at: r.get(5)?,
+            })
+        },
+        f,
+    )?;
+    // a file no writer of this version has opened has no sectors
+    let has_sectors: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'sectors')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_sectors {
+        return Ok(());
+    }
+    stream(
+        conn,
+        "SELECT id, name, color, at FROM sectors ORDER BY id",
+        |r| {
+            Ok(ExportRecord::Sector {
+                id: SectorId(r.get(0)?),
+                name: r.get(1)?,
+                color: r.get(2)?,
+                at: r.get(3)?,
+            })
+        },
+        f,
+    )?;
+    stream(
+        conn,
+        "SELECT sector, memory, at FROM sector_memories ORDER BY sector, at, memory",
+        |r| {
+            Ok(ExportRecord::SectorMemory {
+                sector: SectorId(r.get(0)?),
+                memory: MemoryId(r.get(1)?),
+                at: r.get(2)?,
             })
         },
         f,
@@ -781,6 +815,7 @@ fn purge_one(conn: &mut Connection, op: NewOperation) -> Result<OpId> {
         "usage",
         "feedback",
         "block_memories",
+        "sector_memories",
         "pins",
         "reviews",
     ] {
@@ -2238,9 +2273,109 @@ impl Store for SqliteStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    fn create_sector(&self, name: &str, color: &str, at: i64) -> Result<SectorId> {
+        let conn = self.writer()?;
+        conn.execute(
+            "INSERT INTO sectors(name, color, at) VALUES (?1, ?2, ?3)",
+            params![name, color, at],
+        )
+        .map_err(name_taken)?;
+        Ok(SectorId(conn.last_insert_rowid()))
+    }
+
+    fn update_sector(&self, id: SectorId, name: &str, color: &str) -> Result<()> {
+        let n = self
+            .writer()?
+            .execute(
+                "UPDATE sectors SET name = ?2, color = ?3 WHERE id = ?1",
+                params![id.0, name, color],
+            )
+            .map_err(name_taken)?;
+        if n == 0 { Err(Error::NotFound) } else { Ok(()) }
+    }
+
+    fn delete_sector(&self, id: SectorId) -> Result<()> {
+        let mut conn = self.writer()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM sector_memories WHERE sector = ?1", [id.0])?;
+        if tx.execute("DELETE FROM sectors WHERE id = ?1", [id.0])? == 0 {
+            return Err(Error::NotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn change_sector(
+        &self,
+        id: SectorId,
+        add: &[MemoryId],
+        remove: &[MemoryId],
+        at: i64,
+    ) -> Result<()> {
+        let mut conn = self.writer()?;
+        let tx = conn.transaction()?;
+        for m in add {
+            tx.execute(
+                "INSERT OR IGNORE INTO sector_memories(sector, memory, at) VALUES (?1, ?2, ?3)",
+                params![id.0, m.0, at],
+            )?;
+        }
+        for m in remove {
+            tx.execute(
+                "DELETE FROM sector_memories WHERE sector = ?1 AND memory = ?2",
+                params![id.0, m.0],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn sectors(&self) -> Result<Vec<Sector>> {
+        let conn = self.reader()?;
+        let mut out: Vec<Sector> =
+            match conn.prepare("SELECT id, name, color, at FROM sectors ORDER BY id") {
+                Ok(mut stmt) => stmt
+                    .query_map([], |r| {
+                        Ok(Sector {
+                            id: SectorId(r.get(0)?),
+                            name: r.get(1)?,
+                            color: r.get(2)?,
+                            at: r.get(3)?,
+                            members: Vec::new(),
+                        })
+                    })?
+                    .collect::<std::result::Result<_, _>>()?,
+                // a file no writer of this version has opened yet has no sectors
+                Err(e) if e.to_string().contains("no such table") => return Ok(Vec::new()),
+                Err(e) => return Err(e.into()),
+            };
+        let mut stmt =
+            conn.prepare("SELECT sector, memory FROM sector_memories ORDER BY sector, at, memory")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, MemoryId(r.get(1)?))))?;
+        for row in rows {
+            let (sector, memory) = row?;
+            if let Some(s) = out.iter_mut().find(|s| s.id.0 == sector) {
+                s.members.push(memory);
+            }
+        }
+        Ok(out)
+    }
+
     fn rebuild_projection(&self) -> Result<()> {
         let mut conn = self.writer()?;
         fold::rebuild(&mut conn)
+    }
+}
+
+/// A sector name that another sector has.
+fn name_taken(e: rusqlite::Error) -> Error {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Error::Sector("another sector has that name")
+        }
+        e => e.into(),
     }
 }
 

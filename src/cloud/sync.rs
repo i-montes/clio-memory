@@ -25,7 +25,7 @@ pub const CHUNK_RECORDS: usize = 100;
 pub const CHUNK_BYTES: usize = 500 * 1024;
 
 /// The small tables, by the `type` of their export lines; `usage` never travels.
-const TABLES: [(&str, &str); 8] = [
+const TABLES: [(&str, &str); 10] = [
     ("scope", "scopes"),
     ("actor", "actors"),
     ("block", "blocks"),
@@ -34,7 +34,13 @@ const TABLES: [(&str, &str); 8] = [
     ("pin", "pins"),
     ("review", "reviews"),
     ("relation", "relations"),
+    // only to a Worker of version 3 or later (`SECTORS_SINCE`): an older one refuses them
+    ("sector", "sectors"),
+    ("sector_memory", "sector_memories"),
 ];
+
+/// The first Worker version with the sector tables.
+const SECTORS_SINCE: u32 = 3;
 
 #[derive(Debug, PartialEq)]
 pub enum Pass {
@@ -274,14 +280,24 @@ struct Export {
 }
 
 impl Export {
-    fn read(engine: &Engine, after_op: i64, after_decision: i64) -> Result<Self, Pass> {
+    /// `sectors`: whether the Worker keeps them (`SECTORS_SINCE`).
+    fn read(
+        engine: &Engine,
+        after_op: i64,
+        after_decision: i64,
+        sectors: bool,
+    ) -> Result<Self, Pass> {
         let mut out = Vec::new();
         engine
             .export_since(after_op, after_decision, &mut out)
             .map_err(local)?;
         let mut export = Export {
             log: Vec::new(),
-            tables: TABLES.iter().map(|&(_, name)| (name, Vec::new())).collect(),
+            tables: TABLES
+                .iter()
+                .filter(|(kind, _)| sectors || !kind.starts_with("sector"))
+                .map(|&(_, name)| (name, Vec::new()))
+                .collect(),
         };
         for line in String::from_utf8_lossy(&out).lines() {
             let record: Value = serde_json::from_str(line).map_err(local)?;
@@ -310,6 +326,10 @@ impl Export {
     }
 }
 
+fn keeps_sectors(st: &State) -> bool {
+    st.worker_version.is_some_and(|v| v >= SECTORS_SINCE)
+}
+
 /// A local failure to read the memory: tried again next time, like no network.
 fn local(e: impl std::fmt::Display) -> Pass {
     Pass::Offline(format!("memoria local: {e}"))
@@ -319,7 +339,7 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
     let engine = open(data).map_err(local)?;
     let local_last = engine.last_op().map_err(local)?;
     if local_last == st.uploaded_op
-        && Export::read(&engine, i64::MAX, i64::MAX)?.hashes() == st.tables
+        && Export::read(&engine, i64::MAX, i64::MAX, keeps_sectors(st))?.hashes() == st.tables
     {
         return Ok(Pass::Nothing);
     }
@@ -362,7 +382,7 @@ fn upload(data: &Path, cfg: &Config, call: &Call, st: &mut State) -> Result<Pass
     }
     st.uploaded_op = cloud_op;
 
-    let export = Export::read(&engine, cloud_op, cloud_decision)?;
+    let export = Export::read(&engine, cloud_op, cloud_decision, keeps_sectors(st))?;
     let hashes = export.hashes();
     let changed: Vec<&String> = hashes
         .iter()

@@ -47,7 +47,7 @@ const decision = (id, opId) => ({
 const texts = (records) => records.map((r) => (typeof r === 'string' ? r : JSON.stringify(r)));
 const post = (c, records, extra = {}) =>
   c.call('POST', '/v1/ops', { device: 'portatil', prev_hash: null, last_hash: 'h', records: texts(records), ...extra });
-const TYPED = { scopes: 'scope', actors: 'actor', blocks: 'block', block_memories: 'block_memory', feedback: 'feedback', pins: 'pin', reviews: 'review', relations: 'relation' };
+const TYPED = { scopes: 'scope', actors: 'actor', blocks: 'block', block_memories: 'block_memory', feedback: 'feedback', pins: 'pin', reviews: 'review', relations: 'relation', sectors: 'sector', sector_memories: 'sector_memory' };
 // One table in one piece; rows without a type get the table's.
 const putTable = (c, table, rows, { hash = `h${rows.length}`, device = 'portatil', piece = 0, last = true } = {}) =>
   c.call('PUT', '/v1/tables', { device, table, rows: texts(rows.map((r) => (typeof r === 'string' ? r : { type: TYPED[table], ...r }))), piece, last, hash });
@@ -76,7 +76,7 @@ test('a device key opens the cloud, by its hash; another key does not', async ()
   c.DB.exec(`INSERT INTO device_keys(hash, device, at) VALUES ('${hash}', 'portatil', 1)`);
   const r = await c.call('GET', '/v1/state', undefined, key);
   assert.equal(r.status, 200);
-  assert.equal(r.body.worker_version, 2);
+  assert.equal(r.body.worker_version, 3);
   assert.equal((await c.call('GET', '/v1/state', undefined, 'otra-clave')).status, 401);
   assert.equal((await c.call('GET', '/v1/state', undefined, hash)).status, 401, 'the hash is not a key');
   // the key's name is taken once
@@ -95,7 +95,7 @@ test('an empty cloud says so', async () => {
   const { status, body } = await call('GET', '/v1/state');
   assert.equal(status, 200);
   assert.deepEqual(body, {
-    protocol: 1, worker_version: 2, writer: null, last_op: 0, last_op_hash: null,
+    protocol: 1, worker_version: 3, writer: null, last_op: 0, last_op_hash: null,
     last_decision: 0, tables: {},
   });
 });
@@ -172,6 +172,8 @@ test('export gives back what came in, by pages', async () => {
     pins: [{ memory: 1, at: 5 }],
     reviews: [{ memory: 2, at: 6 }],
     relations: [{ source: 1, target: 2, relation: 'Supersedes', by: 'judge', confidence: 0.5, at: 8 }],
+    sectors: [{ id: 1, name: 'Trabajo', color: '#3366ff', at: 9 }],
+    sector_memories: [{ sector: 1, memory: 2, at: 9 }],
   };
   const typed = TYPED;
   await putTables(c, tables);
@@ -188,16 +190,16 @@ test('export gives back what came in, by pages', async () => {
   const sent = [
     ...typedRows(['scopes', 'actors']),
     ...ops, ...decs,
-    ...typedRows(['blocks', 'block_memories', 'feedback', 'pins', 'reviews', 'relations']),
+    ...typedRows(['blocks', 'block_memories', 'feedback', 'pins', 'reviews', 'relations', 'sectors', 'sector_memories']),
   ];
 
   const { pages, header, got } = await exportAll(c, 2);
   assert.ok(pages.length > 1);
   assert.deepEqual(pages[0].slice(0, 3).map((r) => r.type), ['header', 'scope', 'actor']);
-  assert.deepEqual(pages.at(-1).slice(-6).map((r) => r.type), ['block', 'block_memory', 'feedback', 'pin', 'review', 'relation']);
+  assert.deepEqual(pages.at(-1).slice(-8).map((r) => r.type), ['block', 'block_memory', 'feedback', 'pin', 'review', 'relation', 'sector', 'sector_memory']);
   assert.deepEqual(
     { ...header, exported_at: 0 },
-    { type: 'header', format: 'clio-memory-export', format_version: '1.1.0', schema_version: 2, exported_at: 0 },
+    { type: 'header', format: 'clio-memory-export', format_version: '1.2.0', schema_version: 2, exported_at: 0 },
   );
   assert.ok(Number.isInteger(header.exported_at) && header.exported_at > 1.7e9 && header.exported_at < 1e11);
   assert.deepEqual(got, sent);
@@ -295,6 +297,7 @@ const smallTables = (m, other) => ({
   reviews: [{ memory: m, at: 1 }, { memory: other, at: 1 }],
   feedback: [{ id: 1, memory: m, actor: 2, signal: 'Wrong', at: 1, spent: false }, { id: 2, memory: other, actor: 2, signal: 'Wrong', at: 1, spent: false }],
   block_memories: [{ block: 1, position: 0, memory: m }, { block: 1, position: 1, memory: other }],
+  sector_memories: [{ sector: 1, memory: m, at: 1 }, { sector: 1, memory: other, at: 1 }],
   relations: [
     { source: m, target: other, relation: 'Supersedes', by: 'judge', confidence: 0.5, at: 1 },
     { source: other, target: m, relation: 'Supersedes', by: 'judge', confidence: 0.5, at: 1 },
@@ -343,6 +346,7 @@ test('a purge takes the row, the pins and the relations', async () => {
   assert.deepEqual(await ids('SELECT memory FROM reviews'), [{ memory: 2 }]);
   assert.deepEqual(await ids('SELECT memory FROM feedback'), [{ memory: 2 }]);
   assert.deepEqual(await ids('SELECT memory FROM block_memories'), [{ memory: 2 }]);
+  assert.deepEqual(await ids('SELECT memory FROM sector_memories'), [{ memory: 2 }]);
   assert.deepEqual(await ids('SELECT source, target FROM relations'), [{ source: 2, target: 7 }]);
   // the purge itself stays in the log, and the other memories' operations keep their text
   assert.equal(await count(c, 'operations'), 4);

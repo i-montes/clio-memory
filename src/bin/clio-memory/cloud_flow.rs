@@ -853,6 +853,12 @@ fn finish_hive(
             ),
         );
     }
+    // A daemon started before would go on answering from this machine's file (it read no hive
+    // when it started) and holds it open while it is set aside: it stops, and the next agent
+    // call starts it again, in the hive.
+    if let Err(e) = crate::stop_daemon(data) {
+        return fail(screen, "memoria", format!("{e}: no se tocó nada"));
+    }
     if let Err(e) = cloud::save(data, &cfg) {
         return fail(screen, "nube", e);
     }
@@ -1370,8 +1376,17 @@ pub(crate) const ASIDE: &str = "antes-de-unir";
 /// `memory.db` and its `-wal` and `-shm` into `ASIDE/<now>/`, so no earlier one is overwritten.
 fn set_aside(data: &Path) -> Result<PathBuf, String> {
     let now = clio_memory::Clock::now(&clio_memory::SystemClock);
-    let dir = data.join(ASIDE).join(now.to_string());
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let aside = data.join(ASIDE);
+    let dir = aside.join(now.to_string());
+    let private = clio_memory::agent::memory::private_dir;
+    private(&dir)?;
+    // the ones set aside by a version that made them readable by others (0755) are closed too
+    private(&aside)?;
+    for old in std::fs::read_dir(&aside).into_iter().flatten().flatten() {
+        if old.path().is_dir() {
+            private(&old.path())?;
+        }
+    }
     let mut moved = Vec::new();
     for end in ["", "-wal", "-shm"] {
         let name = format!("{DB_FILE}{end}");

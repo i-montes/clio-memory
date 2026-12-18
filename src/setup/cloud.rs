@@ -132,6 +132,11 @@ impl Wrangler {
         if out.status.success() {
             return Ok(stdout);
         }
+        // with --json, Wrangler says why on stdout, as JSON (its notes first: the error's own text
+        // is only "a request failed"), and its stderr has only the log's path
+        if let Some(why) = json_error(&stdout) {
+            return Err(format!("{what}: {why}"));
+        }
         let stderr = String::from_utf8_lossy(&out.stderr);
         let text = if stderr.trim().is_empty() {
             stdout.as_str()
@@ -149,7 +154,21 @@ impl Wrangler {
             last.chars().take(300).collect::<String>()
         ))
     }
+}
 
+/// The reason in a `--json` error of Wrangler (`{"error": {"text", "notes": [{"text"}]}}`).
+fn json_error(stdout: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let e = v.get("error")?;
+    let notes = e["notes"].as_array().into_iter().flatten();
+    let said: Vec<&str> = notes
+        .filter_map(|n| n["text"].as_str())
+        .chain(e["text"].as_str())
+        .collect();
+    (!said.is_empty()).then(|| said.join(" / "))
+}
+
+impl Wrangler {
     /// A fresh empty folder to run in.
     fn bare(&self, args: &[&str]) -> Result<String, String> {
         self.run(&Scratch::new(None)?.0, args, None)
@@ -553,6 +572,26 @@ fn worker_url(out: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_json_error_says_its_notes() {
+        // as Wrangler 4.169 prints a refused INSERT with --json
+        let out = r#"{
+  "error": {
+    "text": "A request to the Cloudflare API (/accounts/x/d1/database/y/query) failed.",
+    "notes": [{ "text": "UNIQUE constraint failed: device_keys.device: SQLITE_CONSTRAINT" }],
+    "kind": "error",
+    "code": 7500
+  }
+}"#;
+        let said = json_error(out).expect("an error");
+        assert!(
+            said.starts_with("UNIQUE constraint failed: device_keys.device"),
+            "{said}"
+        );
+        assert_eq!(json_error(r#"[{"results":[],"success":true}]"#), None);
+        assert_eq!(json_error("✘ [ERROR] no"), None);
+    }
 
     #[test]
     fn sql_strings_are_quoted() {

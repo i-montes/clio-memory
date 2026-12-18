@@ -247,7 +247,8 @@ pub struct Memory {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn private_dir(dir: &Path) -> Res<()> {
+/// `dir` (and the folders it needs) made readable by its owner only (0700), also when it was there.
+pub fn private_dir(dir: &Path) -> Res<()> {
     crate::platform::private_dir_builder()
         .recursive(true)
         .create(dir)

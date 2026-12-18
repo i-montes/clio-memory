@@ -292,7 +292,11 @@ case "$1 $2" in
   "d1 execute") case "$*" in
       *"INSERT INTO device_keys"*) printf '%s\n' "$*" >> "$d/keys"
         if [ -f "$d/taken" ]; then while read -r name; do
-          case "$*" in *"'$name', unixepoch()"*) echo "✘ [ERROR] UNIQUE constraint failed: device_keys.device: SQLITE_CONSTRAINT" >&2; exit 1;; esac
+          case "$*" in *"'$name', unixepoch()"*)
+            # as the real one with --json: the reason in a note of a JSON error on stdout, and
+            # only the log's path on stderr
+            printf '{{\n  "error": {{\n    "text": "A request to the Cloudflare API (/accounts/a/d1/database/{id}/query) failed.",\n    "notes": [\n      {{\n        "text": "UNIQUE constraint failed: device_keys.device: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE) [code: 7500]"\n      }}\n    ],\n    "kind": "error",\n    "code": 7500,\n    "accountTag": "a"\n  }}\n}}\n'
+            echo "🪵  Logs were written to \"/tmp/wrangler.log\"" >&2; exit 1;; esac
         done < "$d/taken"; fi
         echo '[{{"results":[],"success":true}}]';;
       *"DELETE FROM device_keys"*) printf '%s\n' "$*" >> "$d/removed"; echo '[{{"results":[],"success":true}}]';;

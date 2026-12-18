@@ -189,7 +189,7 @@ impl Remote {
             .iter()
             .map(|(id, h)| (id.to_string(), json!(h)))
             .collect();
-        req["pending"] = json!({"id": p.id, "at": p.at, "hashes": hashes});
+        req["pending"] = json!({"id": p.key(), "at": p.at, "hashes": hashes});
         let out = self.post("/v1/call", &req)?;
         self.saw(&out);
         if let Some(why) = out.get("error").and_then(Value::as_str) {

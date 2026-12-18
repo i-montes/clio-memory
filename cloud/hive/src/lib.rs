@@ -617,6 +617,8 @@ impl Hive {
                 "pin" => "pins",
                 "review" => "reviews",
                 "relation" => "relations",
+                "sector" => "sectors",
+                "sector_memory" => "sector_memories",
                 _ => continue, // the header, and the uses D1 does not keep
             };
             if let Value::Array(rows) = tables
@@ -636,6 +638,8 @@ impl Hive {
             "pins",
             "reviews",
             "relations",
+            "sectors",
+            "sector_memories",
         ] {
             tables.entry(t).or_insert_with(|| json!([]));
         }

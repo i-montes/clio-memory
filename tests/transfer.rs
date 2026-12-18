@@ -382,7 +382,7 @@ fn export_writes_a_versioned_header_then_typed_lines_in_order() {
     assert_eq!(kind(header), "header");
     assert_eq!(header["format"], "clio-memory-export");
     assert_eq!(header["format_version"], EXPORT_FORMAT_VERSION);
-    assert_eq!(EXPORT_FORMAT_VERSION, "1.1.0");
+    assert_eq!(EXPORT_FORMAT_VERSION, "1.2.0");
     assert_eq!(header["schema_version"], 2);
     assert_eq!(header["exported_at"], 1000);
 
@@ -678,15 +678,15 @@ fn import_rejects_a_different_major_a_newer_minor_and_a_different_schema_version
     let text = export_text(&f.engine);
     for (from, to) in [
         (
-            "\"format_version\":\"1.1.0\"",
+            "\"format_version\":\"1.2.0\"",
             "\"format_version\":\"2.0.0\"",
         ),
         (
-            "\"format_version\":\"1.1.0\"",
             "\"format_version\":\"1.2.0\"",
+            "\"format_version\":\"1.3.0\"",
         ),
         (
-            "\"format_version\":\"1.1.0\"",
+            "\"format_version\":\"1.2.0\"",
             "\"format_version\":\"banana\"",
         ),
         ("\"schema_version\":2", "\"schema_version\":3"),
@@ -702,15 +702,15 @@ fn import_rejects_a_different_major_a_newer_minor_and_a_different_schema_version
     }
     // a newer patch of the same minor is fine, and so is an export of the schema before (1.0)
     let patched = text.replacen(
-        "\"format_version\":\"1.1.0\"",
-        "\"format_version\":\"1.1.7\"",
+        "\"format_version\":\"1.2.0\"",
+        "\"format_version\":\"1.2.7\"",
         1,
     );
     let (_dir, _p, restored, _) = target();
     restored.import(&mut patched.as_bytes()).unwrap();
     let older = text
         .replacen(
-            "\"format_version\":\"1.1.0\"",
+            "\"format_version\":\"1.2.0\"",
             "\"format_version\":\"1.0.0\"",
             1,
         )
@@ -1118,6 +1118,8 @@ fn t21_no_telemetry_table_exists_and_the_schema_is_the_expected_set() {
             "relations",
             "reviews",
             "scopes",
+            "sector_memories",
+            "sectors",
             "usage",
             "vectors",
         ]

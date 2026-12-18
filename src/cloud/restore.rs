@@ -258,7 +258,8 @@ pub fn without(fetched: Fetched, now: i64) -> Result<Vec<String>, String> {
         ExportRecord::Pin { memory, .. }
         | ExportRecord::Review { memory, .. }
         | ExportRecord::Feedback { memory, .. }
-        | ExportRecord::BlockMemory { memory, .. } => !hit(memory),
+        | ExportRecord::BlockMemory { memory, .. }
+        | ExportRecord::SectorMemory { memory, .. } => !hit(memory),
         ExportRecord::Relation { source, target, .. } => !hit(source) && !hit(target),
         _ => true,
     });

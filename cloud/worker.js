@@ -2,9 +2,9 @@
 // in D1. Runs on Cloudflare Workers: no node: imports here.
 
 const PROTOCOL = 1;
-const WORKER_VERSION = 2;
+const WORKER_VERSION = 3;
 const EXPORT_FORMAT = 'clio-memory-export';
-const EXPORT_FORMAT_VERSION = '1.1.0';
+const EXPORT_FORMAT_VERSION = '1.2.0';
 const SCHEMA_VERSION = 2;
 
 // D1's limits (developers.cloudflare.com/d1/platform/limits): 50 queries per Worker invocation on
@@ -32,6 +32,9 @@ const TABLES = {
     cols: ['source', 'target', 'relation', 'by', 'confidence', 'at'],
     order: 'source, target',
   },
+  // Worker version 3: the person's sectors
+  sectors: { type: 'sector', cols: ['id', 'name', 'color', 'at'], order: 'id' },
+  sector_memories: { type: 'sector_memory', cols: ['sector', 'memory', 'at'], order: 'sector, at, memory' },
 };
 
 const OP_COLS = ['id', 'scope', 'kind', 'memory', 'changes', 'actor', 'reason', 'at', 'reverts', 'trace_id'];
@@ -327,7 +330,7 @@ export async function postOps(request, db) {
   if (purges.length > 0) {
     // `purge_one` and `fold::forget`: the memory's row and what names it
     const IN = 'IN (SELECT value FROM json_each(?))';
-    for (const w of ['memories WHERE id', 'pins WHERE memory', 'reviews WHERE memory', 'feedback WHERE memory', 'block_memories WHERE memory']) {
+    for (const w of ['memories WHERE id', 'pins WHERE memory', 'reviews WHERE memory', 'feedback WHERE memory', 'block_memories WHERE memory', 'sector_memories WHERE memory']) {
       stmts.push(db.prepare(`DELETE FROM ${w} ${IN}`).bind(gone));
     }
     // a relation names both memories: it goes when either does
@@ -450,7 +453,7 @@ export async function exportPage(_request, db, url) {
   records.push(...ops.map((r) => r.record), ...decisions.map((r) => r.record));
   let next = null;
   if (opsDone && decRows.length < limit - ops.length && decisions.length === decRows.length) {
-    await small(['blocks', 'block_memories', 'feedback', 'pins', 'reviews', 'relations']);
+    await small(['blocks', 'block_memories', 'feedback', 'pins', 'reviews', 'relations', 'sectors', 'sector_memories']);
   } else {
     next = { op: ops.at(-1)?.id ?? op, decision: decisions.at(-1)?.id ?? decision };
   }

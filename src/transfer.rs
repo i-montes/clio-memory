@@ -9,11 +9,11 @@ use crate::error::{Error, Result};
 
 use crate::model::{
     ActorId, ActorKind, Block, BlockId, DecisionRecord, ExportSummary, MemoryId, MemoryType,
-    Operation, Relation, ScopeId, Signal,
+    Operation, Relation, ScopeId, SectorId, Signal,
 };
 
 /// Semver of the file format. A reader accepts the same major version and not a newer minor.
-pub const EXPORT_FORMAT_VERSION: &str = "1.1.0";
+pub const EXPORT_FORMAT_VERSION: &str = "1.2.0";
 pub(crate) const EXPORT_FORMAT: &str = "clio-memory-export";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +77,18 @@ pub(crate) enum ExportRecord {
         confidence: f32,
         at: i64,
     },
+    /// Format 1.2: the person's sectors and their memories.
+    Sector {
+        id: SectorId,
+        name: String,
+        color: String,
+        at: i64,
+    },
+    SectorMemory {
+        sector: SectorId,
+        memory: MemoryId,
+        at: i64,
+    },
 }
 
 impl ExportRecord {
@@ -86,7 +98,9 @@ impl ExportRecord {
             | Self::BlockMemory { .. }
             | Self::Pin { .. }
             | Self::Review { .. }
-            | Self::Relation { .. } => {}
+            | Self::Relation { .. }
+            | Self::Sector { .. }
+            | Self::SectorMemory { .. } => {}
             Self::Scope { .. } => summary.scopes += 1,
             Self::Actor { .. } => summary.actors += 1,
             Self::Operation(_) => summary.operations += 1,

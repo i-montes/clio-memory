@@ -15,7 +15,7 @@ use crate::model::{
     MemoryId, MemoryRow, MemoryType, Neighbor, NewOperation, OpId, OpKind, OpenMode, Operation,
     Origin, Outcome, Proposal, PurgeOutcome, Question, QueueStats, Quota, Recall, RecallHit,
     RecallOpts, Relation, RelationRow, RevertReport, RunOpts, RunReport, ScopeId, ScopeInfo,
-    SearchOpts, Signal, State, Stats, Tombstone,
+    SearchOpts, Sector, SectorId, Signal, State, Stats, Tombstone,
 };
 use crate::normalize::{content_hash, normalize};
 #[cfg(not(target_family = "wasm"))]
@@ -59,6 +59,39 @@ fn is_permanent(e: &Error) -> bool {
 }
 
 /// `s` cut to at most `max` bytes at a character boundary.
+const MAX_SECTORS: usize = 100;
+const MAX_SECTOR_MEMORIES: usize = 10_000;
+const MAX_SECTOR_NAME_CHARS: usize = 60;
+
+/// Why a sector's name or color is refused, if it is: also what an import checks.
+pub(crate) fn sector_refusal(name: &str, color: &str) -> Option<&'static str> {
+    let hex = color.len() == 7
+        && color.starts_with('#')
+        && color[1..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if name.trim().is_empty() || name != name.trim() {
+        Some("a sector needs a name, without spaces around it")
+    } else if name.chars().count() > MAX_SECTOR_NAME_CHARS || name.chars().any(char::is_control) {
+        Some("a sector name is at most 60 characters, on one line")
+    } else if find_secret(name) {
+        Some("the sector name looks like a key or token")
+    } else if !hex {
+        Some("a sector color is #rrggbb")
+    } else {
+        None
+    }
+}
+
+/// The name trimmed and the color in lowercase, or why not.
+fn sector_fields(name: &str, color: &str) -> Result<(String, String)> {
+    let (name, color) = (name.trim().to_owned(), color.trim().to_ascii_lowercase());
+    match sector_refusal(&name, &color) {
+        Some(why) => Err(Error::Sector(why)),
+        None => Ok((name, color)),
+    }
+}
+
 fn clip(s: &str, max: usize) -> String {
     let mut end = max.min(s.len());
     while !s.is_char_boundary(end) {
@@ -2431,6 +2464,96 @@ impl Engine {
 
     pub fn blocks(&self, scope: ScopeId) -> Result<Vec<Block>> {
         self.store.blocks(scope)
+    }
+
+    /// Creates a sector (person only): a name, unique case aside, and a color `#rrggbb`.
+    pub fn create_sector(&self, name: &str, color: &str, actor: ActorId) -> Result<SectorId> {
+        let _g = self.write_guard();
+        self.require_person(actor)?;
+        let (name, color) = sector_fields(name, color)?;
+        if self.store.sectors()?.len() >= MAX_SECTORS {
+            return Err(Error::Sector("there are already 100 sectors"));
+        }
+        self.store.create_sector(&name, &color, self.clock.now())
+    }
+
+    /// Renames a sector and gives it a color (person only); pass the ones it has to keep them.
+    pub fn update_sector(
+        &self,
+        id: SectorId,
+        name: &str,
+        color: &str,
+        actor: ActorId,
+    ) -> Result<()> {
+        let _g = self.write_guard();
+        self.require_person(actor)?;
+        let (name, color) = sector_fields(name, color)?;
+        self.store.update_sector(id, &name, &color)
+    }
+
+    /// Deletes a sector (person only); its memories stay as they are.
+    pub fn delete_sector(&self, id: SectorId, actor: ActorId) -> Result<()> {
+        let _g = self.write_guard();
+        self.require_person(actor)?;
+        self.store.delete_sector(id)
+    }
+
+    /// Puts memories in a sector and takes others out (person only). Each one added must exist
+    /// and be active; one taken out need not exist. A rejected change changes nothing.
+    pub fn change_sector(
+        &self,
+        id: SectorId,
+        add: &[MemoryId],
+        remove: &[MemoryId],
+        actor: ActorId,
+    ) -> Result<()> {
+        let _g = self.write_guard();
+        self.require_person(actor)?;
+        let sector = self
+            .store
+            .sectors()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or(Error::NotFound)?;
+        for m in add {
+            if self.store.get(*m)?.state != State::Active {
+                return Err(Error::InvalidState);
+            }
+        }
+        let mut after: HashSet<MemoryId> = sector.members.into_iter().collect();
+        after.extend(add);
+        if after.len() - remove.iter().filter(|m| after.contains(m)).count() > MAX_SECTOR_MEMORIES {
+            return Err(Error::Sector("a sector holds at most 10000 memories"));
+        }
+        self.store.change_sector(id, add, remove, self.clock.now())
+    }
+
+    /// Every sector, by id, each memory followed to its current version (an update keeps it in
+    /// the sector); one archived, forgotten or purged since is left out.
+    pub fn sectors(&self) -> Result<Vec<Sector>> {
+        let mut out = self.store.sectors()?;
+        for s in &mut out {
+            let mut seen = HashSet::new();
+            let mut members = Vec::new();
+            for m in std::mem::take(&mut s.members) {
+                if let Some(row) = self.current(m)?
+                    && seen.insert(row.id)
+                {
+                    members.push(row.id);
+                }
+            }
+            s.members = members;
+        }
+        Ok(out)
+    }
+
+    /// The sectors memory `id` (or the version it replaced) is in.
+    pub fn sectors_of(&self, id: MemoryId) -> Result<Vec<Sector>> {
+        Ok(self
+            .sectors()?
+            .into_iter()
+            .filter(|s| s.members.contains(&id))
+            .collect())
     }
 
     pub fn get(&self, id: MemoryId) -> Result<MemoryRow> {

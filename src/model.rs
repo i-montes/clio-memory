@@ -6,7 +6,7 @@ macro_rules! id {
         pub struct $name(pub i64);
     )*};
 }
-id!(ScopeId, MemoryId, OpId, ActorId, BlockId);
+id!(ScopeId, MemoryId, OpId, ActorId, BlockId, SectorId);
 
 /// What a memory is about, for searching, for the review cycle and for where it belongs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -419,6 +419,20 @@ pub struct Block {
     pub scope: ScopeId,
     pub name: String,
     pub budget_tokens: usize,
+}
+
+/// A sector: a group of memories the person named and colored, across projects. A memory can be
+/// in several. Configuration, like blocks: not in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sector {
+    pub id: SectorId,
+    pub name: String,
+    /// `#rrggbb`, lowercase.
+    pub color: String,
+    pub at: i64,
+    /// The memories as they were added, oldest first (`Engine::sectors` follows each to its
+    /// current version).
+    pub members: Vec<MemoryId>,
 }
 
 /// What goes into the prompt at the start of a session.

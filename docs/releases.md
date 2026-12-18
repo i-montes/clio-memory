@@ -17,6 +17,16 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.22.0
+
+- **Sectores.** Grupos de memorias con nombre y color (`#rrggbb`), de cualquier proyecto; una memoria puede estar en varios. Los escribe solo la persona, desde la biblioteca:
+  - `Engine::create_sector`, `update_sector` (nombre y color), `delete_sector` (las memorias se quedan) y `change_sector(id, añadir, quitar)`.
+  - `Engine::sectors()` los lista con sus memorias. Cada memoria se sigue hasta su versión actual, así que una actualización la mantiene en el sector; una archivada, olvidada o purgada sale. `sectors_of(memoria)` dice en cuáles está una memoria.
+  - Se rechazan un nombre vacío, uno de más de 60 caracteres, uno repetido (sin importar mayúsculas) y uno que parece una llave. Hay como mucho 100 sectores y 10.000 memorias en cada uno.
+- **Viajan con lo demás.** El export pasa al formato 1.2, con líneas `sector` y `sector_memory`. Un clio-memory anterior no importa ese formato. Suben a la nube desde la versión 3 del Worker: la despliega `clio-memory update` (o `setup cloud`) en el equipo que escribe, y `cloud status` avisa mientras tanto. A un Worker anterior no se le mandan, y lo demás sigue subiendo.
+- **No van en el registro de operaciones,** igual que los bloques y los pines: un cambio de sector no se revierte.
+- **El archivo sigue en el esquema 2.** Las tablas nuevas se crean al abrirlo para escribir, y un Clio con un motor anterior lo sigue abriendo.
+
 ### v0.21.2
 
 Lo que encontró la prueba contra Cloudflare de verdad (un Worker y una colmena de la v0.20.0, actualizados por un equipo de la v0.21.1 que se une por Wrangler):

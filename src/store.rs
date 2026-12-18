@@ -3,7 +3,7 @@ use crate::model::{
     ActorId, ActorInfo, ActorKind, Block, BlockId, Check, Choice, DeciderMode, DecisionRecord,
     DecisionStatus, ExportSummary, Hit, JobKind, JobRecord, JobState, MemoryId, MemoryRow,
     MemoryType, NewOperation, OpId, Operation, QueueStats, Quota, RelationRow, ScopeId, ScopeInfo,
-    SearchOpts, Signal, State, Stats, Tombstone,
+    SearchOpts, Sector, SectorId, Signal, State, Stats, Tombstone,
 };
 use crate::transfer::ExportRecord;
 use crate::vector::VectorIndex;
@@ -325,6 +325,23 @@ pub trait Store: VectorIndex + Send + Sync {
     /// Replaces the block's memory list; position is the order given.
     fn set_block_memories(&self, block: BlockId, memories: &[MemoryId]) -> Result<()>;
     fn block_memories(&self, block: BlockId) -> Result<Vec<MemoryId>>;
+
+    /// `Error::Sector` when another sector has the name (case aside).
+    fn create_sector(&self, name: &str, color: &str, at: i64) -> Result<SectorId>;
+    /// Renames and recolors; `NotFound` for a sector that is not there.
+    fn update_sector(&self, id: SectorId, name: &str, color: &str) -> Result<()>;
+    /// The sector and its places; `NotFound` for a sector that is not there.
+    fn delete_sector(&self, id: SectorId) -> Result<()>;
+    /// Adds and takes out memories in one transaction; adding one already in is a no-op.
+    fn change_sector(
+        &self,
+        id: SectorId,
+        add: &[MemoryId],
+        remove: &[MemoryId],
+        at: i64,
+    ) -> Result<()>;
+    /// Every sector, by id, with its memories as stored.
+    fn sectors(&self) -> Result<Vec<Sector>>;
 
     /// Drops the projection and index and refolds the whole log in one transaction.
     fn rebuild_projection(&self) -> Result<()>;

@@ -321,6 +321,10 @@ pub struct D1Head {
     /// Its last operation (0 without one) and that operation's hash (`meta.last_op_hash`).
     pub last_op: i64,
     pub last_op_hash: Option<String>,
+    /// The Worker's address and version, as its last deploy wrote them in `meta` (v0.21.0 on;
+    /// none from an older deploy).
+    pub url: Option<String>,
+    pub worker_version: Option<u32>,
 }
 
 /// D1's writer and last operation, with a read-only `--command`. A database without the tables yet
@@ -329,7 +333,9 @@ pub fn d1_head(w: &Wrangler, database_id: &str) -> Result<D1Head, String> {
     let dir = Scratch::new(Some(database_id))?;
     let sql = "SELECT (SELECT name FROM devices WHERE writer = 1) AS writer, \
                (SELECT COALESCE(MAX(id), 0) FROM operations) AS last_op, \
-               (SELECT value FROM meta WHERE key = 'last_op_hash') AS last_op_hash";
+               (SELECT value FROM meta WHERE key = 'last_op_hash') AS last_op_hash, \
+               (SELECT value FROM meta WHERE key = 'url') AS url, \
+               (SELECT value FROM meta WHERE key = 'worker_version') AS worker_version";
     let out = match w.run(
         &dir.0,
         &[
@@ -356,26 +362,156 @@ pub fn d1_head(w: &Wrangler, database_id: &str) -> Result<D1Head, String> {
             .as_i64()
             .ok_or("wrangler contestó algo que no se entiende: sin last_op")?,
         last_op_hash: text("last_op_hash"),
+        url: text("url"),
+        worker_version: text("worker_version").and_then(|v| v.parse().ok()),
     })
 }
 
+/// SQL's quoting of `text` as a string literal.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// One write to the database with `--command`, in a folder bound to it.
+fn execute(w: &Wrangler, database_id: &str, sql: &str) -> Result<String, String> {
+    let dir = Scratch::new(Some(database_id))?;
+    w.run(
+        &dir.0,
+        &[
+            "d1",
+            "execute",
+            NAME,
+            "--remote",
+            "--json",
+            "--yes",
+            "--command",
+            sql,
+        ],
+        None,
+    )
+}
+
+/// The schema of this binary applied to the database (`CREATE … IF NOT EXISTS`: safe again).
+pub fn apply_schema(w: &Wrangler, database_id: &str) -> Result<(), String> {
+    let dir = Scratch::new(Some(database_id))?;
+    w.run(
+        &dir.0,
+        &[
+            "d1",
+            "execute",
+            NAME,
+            "--remote",
+            "--file",
+            "schema.sql",
+            "--yes",
+        ],
+        None,
+    )
+    .map(drop)
+}
+
+/// A device's own key into `device_keys`: only `hash` (the key's sha256, hex), under the first
+/// of `names` no other key holds. The name it got.
+pub fn add_key(
+    w: &Wrangler,
+    database_id: &str,
+    hash: &str,
+    names: impl IntoIterator<Item = String>,
+) -> Result<String, String> {
+    let mut last = String::new();
+    for name in names {
+        let sql = format!(
+            "INSERT INTO device_keys(hash, device, at) VALUES ({}, {}, unixepoch())",
+            quoted(hash),
+            quoted(&name)
+        );
+        match execute(w, database_id, &sql) {
+            Ok(_) => return Ok(name),
+            // another device has that name: the next one
+            Err(e) if e.contains("UNIQUE") && e.contains("device_keys.device") => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(format!("no quedó un nombre libre para este equipo: {last}"))
+}
+
+/// Whether `hash` (a key's sha256, hex) is a device's own key in `device_keys`: a device that
+/// joined with one never sets it as the Worker's `CLIO_TOKEN` (that would cut off every device
+/// holding the Worker's own). A database without the table has none.
+pub fn has_key(w: &Wrangler, database_id: &str, hash: &str) -> Result<bool, String> {
+    let sql = format!(
+        "SELECT COUNT(*) AS n FROM device_keys WHERE hash = {}",
+        quoted(hash)
+    );
+    match execute(w, database_id, &sql) {
+        Ok(out) => Ok(json_of(&out)?[0]["results"][0]["n"].as_i64().unwrap_or(0) > 0),
+        Err(e) if e.contains("no such table") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// A key's sha256, in hex: what `device_keys` keeps of it.
+pub fn key_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a deploy notes in `meta` for a device that joins through Wrangler: the Worker's address
+/// and its version.
+fn note_deploy(w: &Wrangler, database_id: &str, url: &str) -> Result<(), String> {
+    let sql = format!(
+        "INSERT INTO meta(key, value) VALUES ('url', {}), ('worker_version', '{}') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        quoted(url),
+        crate::cloud::WORKER_VERSION
+    );
+    execute(w, database_id, &sql).map(drop)
+}
+
+/// How a deploy goes: the token, set as the secret `CLIO_TOKEN` (none: the secret already there
+/// stays, as for a device that joins with its own key and never holds it), and the address the
+/// cloud is known by (none: the one `deploy` printed), which goes into `meta`.
+#[derive(Clone, Copy, Default)]
+pub struct Deploy<'a> {
+    pub token: Option<&'a str>,
+    pub url: Option<&'a str>,
+}
+
 /// The Worker, deployed with the files of this binary bound to `database_id`: the schema applied
-/// (`CREATE … IF NOT EXISTS`), `deploy`, then the token as the secret `CLIO_TOKEN`. Its address:
-/// the first `https://….workers.dev` `deploy` printed.
-pub fn deploy(w: &Wrangler, database_id: &str, token: &str) -> Result<String, String> {
-    deploy_in(w, &Scratch::new(Some(database_id))?, token)
+/// (`CREATE … IF NOT EXISTS`), `deploy`, the token as the secret `CLIO_TOKEN`, then its address
+/// and version in `meta`. Its address: the first `https://….workers.dev` `deploy` printed.
+pub fn deploy(w: &Wrangler, database_id: &str, how: Deploy) -> Result<String, String> {
+    deploy_in(w, &Scratch::new(Some(database_id))?, database_id, how)
+}
+
+/// Whether this binary carries the hive's files.
+pub fn has_hive() -> bool {
+    HIVE_FILES.is_some()
 }
 
 /// `deploy`, with the hive (delivery 2) in place of the Worker of delivery 1, under the same
 /// name: its Durable Object keeps the memory, and the database stays its readable copy.
-pub fn deploy_hive(w: &Wrangler, database_id: &str, token: &str) -> Result<String, String> {
+pub fn deploy_hive(w: &Wrangler, database_id: &str, how: Deploy) -> Result<String, String> {
     let files = HIVE_FILES.ok_or(
         "este clio-memory no trae la colmena: compílalo con `--features hive-worker` (cloud/hive/package.sh primero)",
     )?;
-    deploy_in(w, &Scratch::with(&files, Some(database_id))?, token)
+    deploy_in(
+        w,
+        &Scratch::with(&files, Some(database_id))?,
+        database_id,
+        how,
+    )
 }
 
-fn deploy_in(w: &Wrangler, dir: &Scratch, token: &str) -> Result<String, String> {
+fn deploy_in(
+    w: &Wrangler,
+    dir: &Scratch,
+    database_id: &str,
+    how: Deploy,
+) -> Result<String, String> {
     w.run(
         &dir.0,
         &[
@@ -392,7 +528,10 @@ fn deploy_in(w: &Wrangler, dir: &Scratch, token: &str) -> Result<String, String>
     let out = w.run(&dir.0, &["deploy"], None)?;
     let url =
         worker_url(&out).ok_or("wrangler deploy no dijo la dirección del Worker (…workers.dev)")?;
-    w.run(&dir.0, &["secret", "put", "CLIO_TOKEN"], Some(token))?;
+    if let Some(token) = how.token {
+        w.run(&dir.0, &["secret", "put", "CLIO_TOKEN"], Some(token))?;
+    }
+    note_deploy(w, database_id, how.url.unwrap_or(&url))?;
     Ok(url)
 }
 
@@ -408,6 +547,12 @@ fn worker_url(out: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_strings_are_quoted() {
+        assert_eq!(quoted("ana"), "'ana'");
+        assert_eq!(quoted("o'neil"), "'o''neil'");
+    }
 
     #[test]
     fn the_workers_address_is_the_first_workers_dev() {

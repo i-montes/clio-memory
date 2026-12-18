@@ -172,7 +172,7 @@ PATH=/usr/bin:/bin
 config=$(cat)
 printf '%s\n----\n' "$config" >> '{log}'
 writer=null
-worker_version=1
+worker_version=2
 protocol=1
 last_op=0
 last_op_hash=null
@@ -221,7 +221,11 @@ pub fn link_fake_cloud(data: &Path) {
 
 /// What the fake `wrangler` finds when it starts. Each is a file in its folder (`session`,
 /// `database`, `deploy-fails`, `writer`), so a test can add or take one away between runs; so is
-/// D1's last operation, `<dir>/last_op` (`<id> <last_op_hash>`; none: an empty log).
+/// D1's last operation, `<dir>/last_op` (`<id> <last_op_hash>`; none: an empty log), what the
+/// last deploy wrote in `meta` (`<dir>/meta_url`, `<dir>/meta_version`) and the device names
+/// `device_keys` already holds (`<dir>/taken`, one a line). The keys it was given go to
+/// `<dir>/keys`, the writes to `meta` to `<dir>/meta`; the hashes `device_keys` holds, as a
+/// lookup sees them, are in `<dir>/own_keys` (one a line).
 #[derive(Default)]
 pub struct WranglerOpts {
     /// `whoami` answers (else only after `login`).
@@ -285,10 +289,21 @@ case "$1 $2" in
   "d1 list") if [ -f "$d/database" ]; then echo '[{{"uuid":"{id}","name":"clio-memory"}}]'; else echo '[]'; fi;;
   "d1 create") touch "$d/database"; echo "Successfully created DB 'clio-memory'";;
   "d1 execute") case "$*" in
-      *--command*) w=$(cat "$d/writer" 2>/dev/null); n=0; h=null
+      *"INSERT INTO device_keys"*) printf '%s\n' "$*" >> "$d/keys"
+        if [ -f "$d/taken" ]; then while read -r name; do
+          case "$*" in *"'$name', unixepoch()"*) echo "✘ [ERROR] UNIQUE constraint failed: device_keys.device: SQLITE_CONSTRAINT" >&2; exit 1;; esac
+        done < "$d/taken"; fi
+        echo '[{{"results":[],"success":true}}]';;
+      *"FROM device_keys WHERE hash"*) n=0
+        for h in $(cat "$d/own_keys" 2>/dev/null); do case "$*" in *"'$h'"*) n=1;; esac; done
+        printf '[{{"results":[{{"n":%s}}],"success":true}}]' "$n";;
+      *"INSERT INTO meta"*) printf '%s\n' "$*" >> "$d/meta"; echo '[{{"results":[],"success":true}}]';;
+      *--command*) w=$(cat "$d/writer" 2>/dev/null); n=0; h=null; u=null; v=null
         if [ -n "$w" ]; then w="\"$w\""; else w=null; fi
         if [ -f "$d/last_op" ]; then read -r n h < "$d/last_op"; h="\"$h\""; fi
-        printf '[{{"results":[{{"writer":%s,"last_op":%s,"last_op_hash":%s}}],"success":true}}]' "$w" "$n" "$h";;
+        if [ -f "$d/meta_url" ]; then u="\"$(cat "$d/meta_url")\""; fi
+        if [ -f "$d/meta_version" ]; then v="\"$(cat "$d/meta_version")\""; fi
+        printf '[{{"results":[{{"writer":%s,"last_op":%s,"last_op_hash":%s,"url":%s,"worker_version":%s}}],"success":true}}]' "$w" "$n" "$h" "$u" "$v";;
       *) cp schema.sql "$d/schema.applied";;
     esac;;
   "deploy ") if [ -f "$d/deploy-fails" ]; then echo "A request to the Cloudflare API failed." >&2; exit 1; fi

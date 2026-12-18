@@ -536,9 +536,14 @@ fn uninstall(
             gone.push(Step {
                 agent: None,
                 what: "datos".into(),
-                outcome: memory
-                    .remove()
-                    .map(|()| format!("memoria borrada: {}", memory.what())),
+                outcome: memory.remove().map(|()| {
+                    let mut said = format!("memoria borrada: {}", memory.what());
+                    if let Some(left) = memory.cloud_left() {
+                        said.push_str("; ");
+                        said.push_str(&left);
+                    }
+                    said
+                }),
             });
         }
         gone
@@ -560,25 +565,44 @@ fn uninstall(
 }
 
 /// What `--data` deletes: the memory file with what SQLite and the locks keep beside it, and
-/// the sleep's folder (its state, reports and nightly copies of the file), and on a machine
-/// joined to the hive its local copy and its pending writes. Nothing else of the folder they are
-/// in: Clio keeps its own data there (its vault among it).
+/// the sleep's folder (its state, reports and nightly copies of the file), on a machine joined to
+/// the hive its local copy and its pending writes, the memories set aside when joining a cloud,
+/// and the cloud's link (`cloud.json` holds its key: left behind, it would be a key nobody
+/// minds). Nothing else of the folder they are in: Clio keeps its own data there (its vault
+/// among it). The Worker and the database in Cloudflare stay.
 struct MemoryFiles {
     db: std::path::PathBuf,
     files: Vec<std::path::PathBuf>,
     sleep: std::path::PathBuf,
-    /// The hive's local copy and the writes made without a connection (delivery 3).
-    hive: [std::path::PathBuf; 2],
+    /// The hive's local copy and the writes made without a connection (delivery 3), and the
+    /// memories set aside by a join (`antes-de-unir/`).
+    folders: [std::path::PathBuf; 3],
+    /// The writes made without a connection that never reached the hive: they go with it.
+    pending: usize,
+    /// A cloud was connected (`cloud.json` was there).
+    cloud: bool,
 }
 
 impl MemoryFiles {
     /// For the person: the file and the sleep's copies.
     fn what(&self) -> String {
+        let lost = match self.pending {
+            0 => String::new(),
+            1 => " (1 escritura sin subir a la nube se pierde)".into(),
+            n => format!(" ({n} escrituras sin subir a la nube se pierden)"),
+        };
         format!(
-            "la memoria: {} y las copias del sueño en {}",
+            "la memoria: {} y las copias del sueño en {}{lost}",
             self.db.display(),
             self.sleep.display()
         )
+    }
+
+    /// The line after the memory went: what stays in Cloudflare, when a cloud was connected.
+    fn cloud_left(&self) -> Option<String> {
+        self.cloud.then(|| {
+            "el Worker y la base siguen en tu cuenta de Cloudflare: `wrangler delete --name clio-memory` y `wrangler d1 delete clio-memory` los borran".into()
+        })
     }
 
     /// Deletes them; one that is not there is already gone.
@@ -591,7 +615,7 @@ impl MemoryFiles {
                 _ => {}
             }
         }
-        for dir in &self.hive {
+        for dir in &self.folders {
             remove_folder(dir)?;
         }
         remove_folder(&self.sleep)
@@ -625,18 +649,29 @@ fn memory_files(db: &std::path::Path) -> Result<MemoryFiles, String> {
                 "daemon.log",
                 "temis.json",
                 "offline",
+                "cloud.json",
+                "cloud-state.json",
+                "cloud.lock",
             ]
             .map(|f| data.join(f)),
+        )
+        // the file a join to the hive set aside, with its log
+        .chain(
+            ["", "-wal", "-shm"]
+                .map(|end| data.join(format!("{}{end}", clio_memory::cloud::join::SET_ASIDE))),
         )
         .collect();
     Ok(MemoryFiles {
         db: db.to_path_buf(),
         files,
         sleep: clio_memory::sleep::sleep_dir(data),
-        hive: [
+        folders: [
             clio_memory::cloud::copy::dir(data),
             clio_memory::cloud::pending::dir(data),
+            data.join(cloud_flow::ASIDE),
         ],
+        pending: clio_memory::cloud::pending::list(data).len(),
+        cloud: clio_memory::cloud::config_path(data).exists(),
     })
 }
 

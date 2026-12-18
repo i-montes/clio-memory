@@ -140,8 +140,9 @@ fn without_a_session_it_logs_in_first() {
     let o = m.run(&["setup", "cloud"]);
     assert_eq!(code(&o), 0, "{}", said(&o));
     let calls = m.wrangler();
-    let first: Vec<&str> = calls.iter().take(3).map(|c| c[0].as_str()).collect();
-    assert_eq!(first, ["whoami", "login", "whoami"], "{calls:?}");
+    // the menu looks for a session first (only `whoami`), then the guided setup logs in
+    let first: Vec<&str> = calls.iter().take(4).map(|c| c[0].as_str()).collect();
+    assert_eq!(first, ["whoami", "whoami", "login", "whoami"], "{calls:?}");
     // Wrangler's own output never reaches ours: only the link, for when the browser does not open
     assert!(
         said(&o).contains("entra a: https://dash.cloudflare.com/oauth2/auth?state=prueba"),
@@ -526,7 +527,8 @@ fn a_cloud_with_another_devices_memory_is_refused() {
     assert!(m.saved().is_none());
     assert!(posted_ops(&m.bin).is_empty());
 
-    // with Wrangler: it is seen in D1 before the Worker's token is replaced
+    // with Wrangler: it is seen in D1, and this device joins it with a key of its own (the
+    // Worker's token is never replaced); the restore then reads the cloud (the fake has no export)
     let m = machine();
     m.remember("una memoria de este equipo");
     fake_wrangler(
@@ -539,12 +541,107 @@ fn a_cloud_with_another_devices_memory_is_refused() {
         },
     );
     let o = m.run(&["setup", "cloud"]);
-    assert_eq!(code(&o), 1, "{}", said(&o));
-    assert!(said(&o).contains(REFUSED), "{}", said(&o));
+    assert!(said(&o).contains("su propia llave"), "{}", said(&o));
+    let calls = m.wrangler();
+    assert_eq!(count(&calls, &["secret"]), 0, "{calls:?}");
+    let keys = std::fs::read_to_string(m.bin.join("keys")).unwrap();
+    assert_eq!(keys.lines().count(), 1, "{keys}");
+    assert!(
+        keys.contains(&format!("'{}', unixepoch()", this_device())),
+        "{keys}"
+    );
+    assert!(
+        cloud_calls(&m.bin).iter().any(|c| c.contains("/v1/export")),
+        "the restore ran"
+    );
+}
+
+// Through Wrangler, a device joins with a key of its own: only the key's sha256 goes into D1,
+// under a name no other device holds; a Worker that already knows keys is not deployed again.
+#[test]
+fn a_device_joins_through_wrangler_with_its_own_key() {
+    let m = machine();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("otro"),
+            ..WranglerOpts::default()
+        },
+    );
+    std::fs::write(m.bin.join("meta_url"), "https://memoria.mia.test").unwrap();
+    std::fs::write(m.bin.join("meta_version"), "2").unwrap();
+    let me = this_device();
+    std::fs::write(m.bin.join("taken"), format!("{me}\n")).unwrap();
+    let o = m.run(&["setup", "cloud"]);
     let calls = m.wrangler();
     assert_eq!(count(&calls, &["deploy"]), 0, "{calls:?}");
     assert_eq!(count(&calls, &["secret"]), 0, "{calls:?}");
-    assert!(m.saved().is_none());
+    assert!(said(&o).contains(&format!("como «{me}-2»")), "{}", said(&o));
+    // the second try got the name; each carried a 64-hex hash, never a key the cloud was given
+    let keys = std::fs::read_to_string(m.bin.join("keys")).unwrap();
+    assert_eq!(keys.lines().count(), 2, "{keys}");
+    let hash = keys
+        .split('\'')
+        .find(|w| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap();
+    // the cloud was asked at the address meta has, with a token that is not the hash
+    let curl = cloud_calls(&m.bin);
+    assert!(
+        curl.iter()
+            .any(|c| c.contains("https://memoria.mia.test/v1/state")),
+        "{curl:?}"
+    );
+    assert!(curl.iter().all(|c| !c.contains(hash)), "{curl:?}");
+    assert!(!said(&o).contains(hash), "{}", said(&o));
+
+    // a cloud of a newer clio-memory is left alone: no key, no deploy
+    let m2 = machine();
+    fake_wrangler(
+        &m2.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("otro"),
+            ..WranglerOpts::default()
+        },
+    );
+    std::fs::write(m2.bin.join("meta_url"), "https://memoria.mia.test").unwrap();
+    std::fs::write(m2.bin.join("meta_version"), "99").unwrap();
+    let o = m2.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 1, "{}", said(&o));
+    assert!(said(&o).contains("más nueva"), "{}", said(&o));
+    assert!(!m2.bin.join("keys").exists());
+    assert_eq!(count(&m2.wrangler(), &["deploy"]), 0);
+}
+
+// Every deploy notes the Worker's address and version in D1's meta (a device that joins through
+// Wrangler reads them there).
+#[test]
+fn a_deploy_notes_its_address_and_version() {
+    let m = machine();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            ..WranglerOpts::default()
+        },
+    );
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    let meta = std::fs::read_to_string(m.bin.join("meta")).unwrap();
+    assert!(
+        meta.contains(&format!("('url', '{FAKE_WORKER_URL}')")),
+        "{meta}"
+    );
+    assert!(
+        meta.contains(&format!(
+            "('worker_version', '{}')",
+            clio_memory::cloud::WORKER_VERSION
+        )),
+        "{meta}"
+    );
 }
 
 #[test]
@@ -691,6 +788,36 @@ fn an_old_worker_is_redeployed_with_the_same_token() {
     let o = m.run(&["setup", "cloud"]);
     assert_eq!(code(&o), 0, "{}", said(&o));
     assert_eq!(count(&m.wrangler(), &["deploy"]), 1);
+}
+
+// A device that joined with a key of its own (and writes, after taking over) deploys an older
+// Worker again without setting the secret: its key is not the Worker's CLIO_TOKEN.
+#[test]
+fn a_device_with_its_own_key_never_sets_the_workers_secret() {
+    let m = machine();
+    fake_wrangler(
+        &m.bin,
+        WranglerOpts {
+            session: true,
+            database: true,
+            writer: Some("portatil"),
+            ..WranglerOpts::default()
+        },
+    );
+    link_at(&m.data, FAKE_WORKER_URL);
+    let token = "ab".repeat(32);
+    std::fs::write(
+        m.bin.join("own_keys"),
+        clio_memory::setup::cloud::key_hash(&token),
+    )
+    .unwrap();
+    std::fs::write(m.bin.join("old"), "").unwrap();
+    let o = m.run(&["setup", "cloud"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    let calls = m.wrangler();
+    assert_eq!(count(&calls, &["deploy"]), 1, "{calls:?}");
+    assert_eq!(count(&calls, &["secret"]), 0, "{calls:?}");
+    assert!(!m.bin.join("secret").exists());
 }
 
 #[test]
@@ -854,11 +981,19 @@ fn setup_ask_by_jsonl_asks_with_ids_and_a_closed_stdin_answers_nothing() {
         lines[0],
         serde_json::json!({"kind": "hello", "protocol": 1})
     );
-    assert_eq!(lines[1]["key"], "cloud.question");
-    assert_eq!(lines[1]["options"][2]["key"], "cloud.none");
+    // Wrangler is on the PATH: a note while it looks for a session, so Clio has something to show
+    assert_eq!(lines[1]["kind"], "note");
+    assert_eq!(lines[2]["key"], "cloud.question");
+    // no session: the first option makes a cloud
+    assert_eq!(lines[2]["options"][0]["key"], "cloud.create");
+    assert_eq!(lines[2]["options"][2]["key"], "cloud.none");
     assert_eq!(lines.last().unwrap()["kind"], "done");
     assert!(!m.data.join("cloud.json").exists());
-    assert!(m.wrangler().is_empty());
+    assert!(
+        m.wrangler().iter().all(|c| c[0] == "whoami"),
+        "{:?}",
+        m.wrangler()
+    );
 
     // «Conectar» with a code that is not one: the note on how to get it, the secret, a failed step
     let lines = ask_jsonl(
@@ -868,12 +1003,12 @@ fn setup_ask_by_jsonl_asks_with_ids_and_a_closed_stdin_answers_nothing() {
     let kinds: Vec<&str> = lines.iter().map(|l| l["kind"].as_str().unwrap()).collect();
     assert_eq!(
         kinds,
-        ["hello", "choose", "note", "secret", "step", "done"],
+        ["hello", "note", "choose", "note", "secret", "step", "done"],
         "{lines:?}"
     );
-    assert_eq!(lines[3]["key"], "cloud.link_code");
-    assert_eq!(lines[4]["ok"], false);
+    assert_eq!(lines[4]["key"], "cloud.link_code");
     assert_eq!(lines[5]["ok"], false);
+    assert_eq!(lines[6]["ok"], false);
     assert!(!m.data.join("cloud.json").exists());
 
     // «No»: answered, so no longer pending
@@ -1037,21 +1172,16 @@ fn a_database_named_like_this_device_with_another_log_is_not_reused() {
     );
     std::fs::write(m.bin.join("writer"), &me).unwrap();
     std::fs::write(m.bin.join("last_op"), format!("1 {}", "0".repeat(64))).unwrap();
+    std::fs::write(m.bin.join("meta_url"), FAKE_WORKER_URL).unwrap();
+    std::fs::write(m.bin.join("meta_version"), "2").unwrap();
     let o = m.run(&["setup", "cloud"]);
     assert_eq!(code(&o), 1, "{}", said(&o));
-    assert!(
-        said(&o).contains(&format!("esta nube ya guarda la memoria de «{me}»")),
-        "{}",
-        said(&o)
-    );
+    // another machine's cloud: this one joins it with its own key, under another name
+    assert!(said(&o).contains(&format!("como «{me}-2»")), "{}", said(&o));
     let calls = m.wrangler();
     for words in [&["deploy"][..], &["secret"], &["d1", "create"]] {
         assert_eq!(count(&calls, words), 0, "{words:?}: {calls:?}");
     }
-    assert!(
-        !calls.iter().any(|c| c.contains(&"--file".to_owned())),
-        "{calls:?}"
-    );
     assert!(m.saved().is_none());
 }
 

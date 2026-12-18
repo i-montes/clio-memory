@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import worker from './worker.js';
 import { d1 } from './d1-shim.mjs';
 
@@ -67,12 +68,34 @@ test('without the token nothing answers', async () => {
   assert.equal((await c.call('GET', '/nada')).status, 404);
 });
 
+test('a device key opens the cloud, by its hash; another key does not', async () => {
+  const c = cloud();
+  const key = 'clave-del-portatil';
+  const hash = createHash('sha256').update(key).digest('hex');
+  assert.equal((await c.call('GET', '/v1/state', undefined, key)).status, 401, 'not there yet');
+  c.DB.exec(`INSERT INTO device_keys(hash, device, at) VALUES ('${hash}', 'portatil', 1)`);
+  const r = await c.call('GET', '/v1/state', undefined, key);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.worker_version, 2);
+  assert.equal((await c.call('GET', '/v1/state', undefined, 'otra-clave')).status, 401);
+  assert.equal((await c.call('GET', '/v1/state', undefined, hash)).status, 401, 'the hash is not a key');
+  // the key's name is taken once
+  assert.throws(() => c.DB.exec(`INSERT INTO device_keys(hash, device, at) VALUES ('x', 'portatil', 2)`));
+});
+
+test('without the table of device keys, a device key is a no, not an error', async () => {
+  const c = cloud();
+  c.DB.exec('DROP TABLE device_keys');
+  assert.equal((await c.call('GET', '/v1/state', undefined, 'cualquiera')).status, 401);
+  assert.equal((await c.call('GET', '/v1/state')).status, 200, 'CLIO_TOKEN still opens it');
+});
+
 test('an empty cloud says so', async () => {
   const { call } = cloud();
   const { status, body } = await call('GET', '/v1/state');
   assert.equal(status, 200);
   assert.deepEqual(body, {
-    protocol: 1, worker_version: 1, writer: null, last_op: 0, last_op_hash: null,
+    protocol: 1, worker_version: 2, writer: null, last_op: 0, last_op_hash: null,
     last_decision: 0, tables: {},
   });
 });

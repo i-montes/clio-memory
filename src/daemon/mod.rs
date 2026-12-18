@@ -64,6 +64,8 @@ pub struct Daemon {
     embedding: Arc<AtomicBool>,
     /// Hands the backlog to that thread (each session's writes call it).
     backlog: Arc<dyn Fn() + Send + Sync>,
+    /// On a machine joined to the hive: told the hive's last operation after each call.
+    copy: Option<Arc<dyn Fn(i64) + Send + Sync>>,
 }
 
 /// Marks the end of a request, also when it panics: the daemon must not look busy forever.
@@ -86,6 +88,7 @@ impl Daemon {
         let last = Arc::new(AtomicI64::new(clock.now()));
         let embedding = Arc::new(AtomicBool::new(false));
         let backlog = backlog(&data, &model, &clock, &last, &embedding);
+        let copy = hive_keeper(&data);
         Self {
             data,
             home,
@@ -96,6 +99,7 @@ impl Daemon {
             busy: AtomicUsize::new(0),
             embedding,
             backlog,
+            copy,
         }
     }
 
@@ -209,10 +213,13 @@ impl Daemon {
             let env = req["project_env"].as_str();
             let project;
             (project, note) = project_in(&self.data, cwd, &self.home, env);
-            let session = Session::new(self.data.clone(), project, actor_of(client))
+            let mut session = Session::new(self.data.clone(), project, actor_of(client))
                 .with_model(self.model.clone())
                 .with_clock(self.clock.clone())
                 .with_backlog(self.backlog.clone());
+            if let Some(copy) = &self.copy {
+                session = session.with_copy(copy.clone());
+            }
             (session, now)
         });
         *used = now;
@@ -333,6 +340,59 @@ fn backlog(
             running.store(false, Ordering::SeqCst);
         }
     })
+}
+
+/// Delivery 3, on a machine joined to the hive: a round with it (`cloud::offline::tend`) when a
+/// call saw the hive ahead of the local copy, every minute while something waits (no connection,
+/// or pending writes), and every 10 minutes anyway. One round at a time, never in a call's way.
+fn hive_keeper(data: &Path) -> Option<Arc<dyn Fn(i64) + Send + Sync>> {
+    use crate::cloud::{Answer, copy, offline, pending, remote::Remote};
+    let cfg = match crate::cloud::load(data) {
+        Ok(Answer::Yes(cfg)) if cfg.hive => cfg,
+        _ => return None,
+    };
+    let known = Arc::new(AtomicI64::new(copy::seq(data)));
+    let running = Arc::new(AtomicBool::new(false));
+    let round: Arc<dyn Fn(Option<i64>) + Send + Sync> = {
+        let data = data.to_path_buf();
+        Arc::new(move |seq| {
+            if seq.is_some_and(|s| s <= known.load(Ordering::SeqCst))
+                || running.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+            let (data, cfg, known, done_flag) =
+                (data.clone(), cfg.clone(), known.clone(), running.clone());
+            let spawned = std::thread::Builder::new().spawn(move || {
+                let remote = Remote::joining(cfg, PathBuf::from("curl"));
+                let now = crate::clock::SystemClock.now();
+                let done = catch_unwind(AssertUnwindSafe(|| offline::tend(&data, &remote, now)));
+                // no connection is what this round waits out, not news for the log
+                if let Ok(Err(why)) = done
+                    && why != crate::cloud::remote::OFFLINE
+                {
+                    eprintln!("clio-memory daemon: colmena: {why}");
+                }
+                known.store(copy::seq(&data), Ordering::SeqCst);
+                done_flag.store(false, Ordering::SeqCst);
+            });
+            if spawned.is_err() {
+                running.store(false, Ordering::SeqCst);
+            }
+        })
+    };
+    let ticking = (round.clone(), data.to_path_buf());
+    let _ = std::thread::Builder::new().spawn(move || {
+        let (round, data) = ticking;
+        for tick in 1_u64.. {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            let waiting = offline::since(&data).is_some() || !pending::list(&data).is_empty();
+            if waiting || tick % 10 == 0 {
+                round(None);
+            }
+        }
+    });
+    Some(Arc::new(move |seq| round(Some(seq))))
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {

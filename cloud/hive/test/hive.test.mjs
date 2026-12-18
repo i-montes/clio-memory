@@ -108,4 +108,38 @@ const copied = page.records.find((x) => x.type === "operation" && x.memory === p
 assert.equal(copied?.device, "portatil");
 assert.ok(page.records.some((x) => x.type === "scope"));
 
+// a machine's local copy, page by page (delivery 3): every operation up to the hive's seq
+r = await req("GET", "/v1/copy?after=0&decisions=0");
+assert.equal(r.status, 200);
+assert.equal(r.body.more, false);
+assert.equal(r.body.last_op, (await req("GET", "/v1/state")).body.seq);
+assert.ok(r.body.lines.some((l) => JSON.parse(l).type === "scope"));
+r = await req("GET", `/v1/copy?after=${r.body.last_op}&decisions=${r.body.last_decision}`);
+assert.ok(!r.body.lines.some((l) => JSON.parse(l).type === "operation"));
+
+// a write made without a connection goes up once, at its moment
+const offline = { device: "portatil", model: undefined };
+const at = Math.floor(Date.now() / 1000) - 3600;
+const pend = (tool, args, pending) => call(tool, args, { ...offline, pending: { at, ...pending } });
+r = await pend("memory_save", { text: "El riego de la terraza es a las siete", kind: "semantic" }, { id: "p1" });
+const watered = Number(/\(m(\d+)/.exec(r.body.answer)[1]);
+const seqAfter = r.body.seq;
+const again = await pend("memory_save", { text: "El riego de la terraza es a las siete", kind: "semantic" }, { id: "p1" });
+assert.equal(again.body.answer, r.body.answer);
+assert.equal(again.body.repeated, true);
+assert.equal(again.body.seq, seqAfter);
+// another machine's p1 is another write
+r = await call("memory_save", { text: "Las persianas se suben a las ocho", kind: "semantic" }, { device: "sobremesa", model: undefined, pending: { id: "p1", at } });
+assert.match(r.body.answer, /^saved/);
+
+// a pending change of a memory that changed meanwhile never steps on it
+r = await pend("memory_update", { id: watered, text: "El riego de la terraza es a las ocho" }, { id: "p2", hashes: { [watered]: "otra-huella" } });
+assert.match(r.body.answer, new RegExp(`para revisar junto a m${watered}`));
+r = await call("memory_get", { id: watered });
+assert.match(r.body.answer, /a las siete/);
+r = await pend("memory_forget", { id: watered }, { id: "p3", hashes: { [watered]: "otra-huella" } });
+assert.match(r.body.error, /cambió en otro equipo/);
+r = await pend("memory_save", { text: "x", kind: "semantic" }, { id: "p4", at: Math.floor(Date.now() / 1000) + 3600 });
+assert.equal(r.status, 400);
+
 console.log(`ok: seq ${seq0} → ${(await req("GET", "/v1/state")).body.seq}`);

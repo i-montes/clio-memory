@@ -636,6 +636,7 @@ fn the_persons_orders_refuse_an_agent() {
         ],
         &["cloud", "link", "--force"],
         &["cloud", "status"],
+        &["cloud", "pending", "drop", "p1"],
     ] {
         let mut cmd = m.cmd(args);
         cmd.env("CLIO_MEMORY_AGENT", "codex");
@@ -774,6 +775,44 @@ fn bad_uses_of_setup_cloud_are_usage_errors() {
         let o = m.run(args);
         assert_eq!(code(&o), 2, "{args:?}: {}", said(&o));
     }
+}
+
+// Delivery 3: the person sees what was written without the hive, and can drop one.
+#[test]
+fn cloud_pending_lists_and_drops_the_writes_that_wait() {
+    let m = machine();
+    let o = m.run(&["cloud", "pending"]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(
+        said(&o).contains("no hay escrituras pendientes"),
+        "{}",
+        said(&o)
+    );
+    let args = serde_json::json!({"text": "Las persianas se suben a las ocho", "kind": "semantic"});
+    let id = clio_memory::cloud::pending::add(
+        &m.data,
+        clio_memory::cloud::pending::Pending {
+            id: String::new(),
+            tool: "memory_save".into(),
+            args: args.as_object().cloned().unwrap(),
+            at: 1,
+            project: None,
+            actor: "mcp:prueba".into(),
+            hashes: Vec::new(),
+        },
+    )
+    .unwrap();
+    let o = m.run(&["cloud", "pending"]);
+    assert!(
+        said(&o).contains(&format!("[{id}] memory_save Las persianas")),
+        "{}",
+        said(&o)
+    );
+    let o = m.run(&["cloud", "pending", "drop", &id]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    assert!(clio_memory::cloud::pending::list(&m.data).is_empty());
+    let o = m.run(&["cloud", "pending", "drop", "p9"]);
+    assert_eq!(code(&o), 1, "{}", said(&o));
 }
 
 #[test]

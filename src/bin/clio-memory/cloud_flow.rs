@@ -1281,10 +1281,24 @@ pub fn status(data: &Path) -> Result<Vec<String>, String> {
         }
     };
     if cfg.hive {
+        let now = clio_memory::Clock::now(&clio_memory::SystemClock);
+        let waiting = clio_memory::cloud::pending::list(data).len();
         return Ok(vec![
             "nube: la memoria está en la colmena (cada llamada va a ella)".into(),
             format!("url: {}", cfg.url),
             format!("equipo: {}", cfg.device),
+            match clio_memory::cloud::offline::since(data) {
+                Some(at) => format!("sin conexión desde hace {}", ago(now - at)),
+                None => "conexión: sí".into(),
+            },
+            format!(
+                "copia local: hasta la operación {}",
+                clio_memory::cloud::copy::seq(data)
+            ),
+            match waiting {
+                1 => "pendiente: 1 escritura (`clio-memory cloud pending`)".to_owned(),
+                n => format!("pendiente: {n} escrituras"),
+            },
         ]);
     }
     let st = cloud::state(data);
@@ -1318,6 +1332,18 @@ pub fn status(data: &Path) -> Result<Vec<String>, String> {
 }
 
 /// `hace 12 s`, `hace 5 min`, `hace 3 h`, `hace 2 días`.
+/// `cloud pending`: what was written without a connection, or with `drop`, that one discarded.
+pub fn pending(data: &Path, drop: Option<&str>) -> Result<Vec<String>, String> {
+    use clio_memory::cloud::pending;
+    if let Some(id) = drop {
+        pending::drop_one(data, id)?;
+        return Ok(vec![format!("{id} descartada: no sube nunca")]);
+    }
+    Ok(vec![pending::shown(data).unwrap_or_else(|| {
+        "no hay escrituras pendientes".to_owned()
+    })])
+}
+
 pub(crate) fn ago(secs: i64) -> String {
     match secs.max(0) {
         s if s < 60 => format!("hace {s} s"),

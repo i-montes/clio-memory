@@ -177,6 +177,7 @@ fn main() -> ExitCode {
                 | args::Command::CloudLink { .. }
                 | args::Command::SetupAsk { .. }
                 | args::Command::CloudStatus
+                | args::Command::CloudPending { .. }
                 | args::Command::CloudSync),
             actor,
             db,
@@ -559,12 +560,15 @@ fn uninstall(
 }
 
 /// What `--data` deletes: the memory file with what SQLite and the locks keep beside it, and
-/// the sleep's folder (its state, reports and nightly copies of the file). Nothing else of the
-/// folder they are in: Clio keeps its own data there (its vault among it).
+/// the sleep's folder (its state, reports and nightly copies of the file), and on a machine
+/// joined to the hive its local copy and its pending writes. Nothing else of the folder they are
+/// in: Clio keeps its own data there (its vault among it).
 struct MemoryFiles {
     db: std::path::PathBuf,
     files: Vec<std::path::PathBuf>,
     sleep: std::path::PathBuf,
+    /// The hive's local copy and the writes made without a connection (delivery 3).
+    hive: [std::path::PathBuf; 2],
 }
 
 impl MemoryFiles {
@@ -586,6 +590,9 @@ impl MemoryFiles {
                 }
                 _ => {}
             }
+        }
+        for dir in &self.hive {
+            remove_folder(dir)?;
         }
         remove_folder(&self.sleep)
     }
@@ -611,12 +618,25 @@ fn memory_files(db: &std::path::Path) -> Result<MemoryFiles, String> {
             name.push(suffix);
             std::path::PathBuf::from(name)
         })
-        .chain(["daemon.sock", "daemon.lock", "daemon.log", "temis.json"].map(|f| data.join(f)))
+        .chain(
+            [
+                "daemon.sock",
+                "daemon.lock",
+                "daemon.log",
+                "temis.json",
+                "offline",
+            ]
+            .map(|f| data.join(f)),
+        )
         .collect();
     Ok(MemoryFiles {
         db: db.to_path_buf(),
         files,
         sleep: clio_memory::sleep::sleep_dir(data),
+        hive: [
+            clio_memory::cloud::copy::dir(data),
+            clio_memory::cloud::pending::dir(data),
+        ],
     })
 }
 
@@ -796,6 +816,9 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
         }
         args::Command::CloudStatus => return done(cloud_flow::status(data)),
         args::Command::CloudSync => return done(cloud_flow::sync(data)),
+        args::Command::CloudPending { drop } => {
+            return done(cloud_flow::pending(data, drop.as_deref()));
+        }
         args::Command::SetupCloud {
             url,
             allow_http,

@@ -61,7 +61,8 @@ pub fn persons_only(
         Command::SetupCloud { .. }
         | Command::SetupAsk { .. }
         | Command::CloudLink { .. }
-        | Command::CloudStatus => true,
+        | Command::CloudStatus
+        | Command::CloudPending { .. } => true,
         _ => false,
     };
     if persons && !as_person && caller().agent != "cli" {

@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use clio_memory::{
-    Clock, Embedder, Engine, Error, MemoryId, Result, SqlCache, SqlHost, SqlValue, Vectors, agent,
-    tools,
+    Clock, Embedder, Engine, Error, MemoryId, MemoryType, Relation, Result, SqlCache, SqlHost,
+    SqlValue, State, Vectors, agent, tools,
 };
 use js_sys::{Array, Uint8Array};
 use serde_json::{Value, json};
@@ -158,6 +158,112 @@ impl Clock for JsClock {
     }
 }
 
+/// A write a machine made without a connection, now going up: `pending: {id, at, hashes?}`.
+/// `hashes` maps each memory it changes to its `content_hash` as that machine saw it.
+struct Pending {
+    id: String,
+    at: i64,
+    hashes: Vec<(i64, String)>,
+}
+
+/// How long the hive remembers a pending write it applied, so a repeated one is not applied again.
+const PENDING_DAYS: i64 = 30;
+
+impl Pending {
+    fn of(v: &Value) -> std::result::Result<Option<Self>, JsError> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        let id = v["id"]
+            .as_str()
+            .filter(|i| !i.is_empty() && i.len() <= 32)
+            .ok_or_else(|| fail("pending.id is required"))?;
+        let now = JsClock.now();
+        let at = v["at"]
+            .as_i64()
+            .filter(|t| *t > 0 && *t <= now + 60)
+            .ok_or_else(|| fail("pending.at must be a past moment"))?;
+        let hashes = match &v["hashes"] {
+            Value::Null => Vec::new(),
+            Value::Object(m) => m
+                .iter()
+                .map(|(k, h)| Some((k.parse().ok()?, h.as_str()?.to_owned())))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| fail("pending.hashes maps memory ids to hashes"))?,
+            _ => return Err(fail("pending.hashes maps memory ids to hashes")),
+        };
+        Ok(Some(Self {
+            id: id.to_owned(),
+            at,
+            hashes,
+        }))
+    }
+}
+
+/// What became of memory `row`, when it is no longer active.
+fn ended(row: &clio_memory::MemoryRow) -> String {
+    let id = row.id.0;
+    match (row.state, row.replaced_by) {
+        (State::Replaced, Some(by)) => format!("m{id} ya no está: la reemplazó m{}", by.0),
+        (State::Quarantine, _) => format!("m{id} está en cuarentena"),
+        _ => format!("m{id} ya no está activa"),
+    }
+}
+
+/// A pending write that changes memories: applied only over what its machine saw. An update of a
+/// memory another machine changed meanwhile is saved as a new one, in conflict with it (to be
+/// reviewed); any other change of such a memory, or of one no longer active, is not applied.
+fn guarded(
+    session: &mut tools::Session,
+    tool: &str,
+    args: &Value,
+    hashes: &[(i64, String)],
+) -> std::result::Result<String, String> {
+    let mut changed = None;
+    {
+        let memory = session.memory().ok_or("no memory")?;
+        for (id, hash) in hashes {
+            let row = memory
+                .engine()
+                .get(MemoryId(*id))
+                .map_err(|_| format!("m{id} ya no existe: no se aplicó"))?;
+            if row.state != State::Active {
+                return Err(format!("{}: no se aplicó", ended(&row)));
+            }
+            if row.content_hash != *hash {
+                changed = Some(row);
+                break;
+            }
+        }
+    }
+    let Some(row) = changed else {
+        return session.call(tool, args);
+    };
+    let old = row.id.0;
+    if tool != "memory_update" {
+        return Err(format!(
+            "m{old} cambió en otro equipo mientras tanto: no se aplicó"
+        ));
+    }
+    let mut save = args.as_object().cloned().unwrap_or_default();
+    save.remove("id");
+    let kind = match row.kind {
+        MemoryType::Procedural => "procedural",
+        _ => "semantic",
+    };
+    save.insert("kind".into(), json!(kind));
+    let said = session.call("memory_save", &Value::Object(save))?;
+    if let (Some(new), Some(memory)) = (session.twin_due(), session.memory()) {
+        memory
+            .engine()
+            .relate(new, row.id, Relation::ConflictsWith, "pendiente", 1.0)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(format!(
+        "{said} · m{old} cambió en otro equipo mientras tanto: esto quedó como memoria nueva, para revisar junto a m{old}"
+    ))
+}
+
 /// The model every machine of the hive computes vectors with.
 const MODEL: &str = clio_memory::GRANITE_Q8_ID;
 const DIM: usize = 384;
@@ -237,8 +343,8 @@ impl Caller {
         &self,
         cache: &SqlCache,
         vector: Option<Vec<f32>>,
+        clock: Arc<dyn Clock>,
     ) -> std::result::Result<tools::Session, JsError> {
-        let clock: Arc<dyn Clock> = Arc::new(JsClock);
         let mut engine =
             Engine::over_sql_for(Box::new(DoHost), clock.clone(), cache, self.device.clone())
                 .map_err(fail)?;
@@ -306,6 +412,9 @@ fn seq(session: &tools::Session) -> i64 {
 /// Operations handed to the copy in D1 at a time: the rest goes in the next round.
 const MAX_COPY: usize = 500;
 
+/// Operations (and decisions) in one page of `GET /v1/copy`.
+const COPY_PAGE: usize = 300;
+
 /// The engine of one memory, inside its Durable Object.
 #[wasm_bindgen]
 pub struct Hive {
@@ -321,11 +430,16 @@ impl Hive {
         let cache = SqlCache::default();
         // The schema, the first time.
         Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &cache).map_err(fail)?;
+        DoHost
+            .batch("CREATE TABLE IF NOT EXISTS pending_applied(device TEXT NOT NULL, id TEXT NOT NULL, out TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(device, id))")
+            .map_err(fail)?;
         Ok(Hive { cache })
     }
 
-    /// `POST /v1/call`: `{tool, args, actor, project?, device?, model?, vector?}` →
-    /// `{answer | error, embed, twin?, seq}`. `vector` is the query's, for a search.
+    /// `POST /v1/call`: `{tool, args, actor, project?, device?, model?, vector?, pending?}` →
+    /// `{answer | error, embed, twin?, seq}`. `vector` is the query's, for a search. `pending`
+    /// (a write made without a connection) runs at its moment, over the memories as its machine
+    /// saw them, and once: repeated, it gets the first answer again.
     pub fn call(&self, request: &str) -> std::result::Result<String, JsError> {
         let cost = Cost::start();
         let req: Value = serde_json::from_str(request).map_err(fail)?;
@@ -337,12 +451,65 @@ impl Hive {
             Value::Null => None,
             v => Some(floats(v).ok_or_else(|| fail("vector must be numbers"))?),
         };
-        let mut session = caller.session(&self.cache, vector)?;
+        let pending = Pending::of(&req["pending"])?;
+        let device = caller.device.clone().unwrap_or_default();
+        if let Some(p) = &pending
+            && let Some(first) = DoHost
+                .query(
+                    "SELECT out FROM pending_applied WHERE device = ?1 AND id = ?2",
+                    &[SqlValue::Text(device.clone()), SqlValue::Text(p.id.clone())],
+                )
+                .map_err(fail)?
+                .into_iter()
+                .flatten()
+                .next()
+        {
+            let SqlValue::Text(first) = first else {
+                return Err(fail("pending_applied.out is not text"));
+            };
+            let mut out: Value = serde_json::from_str(&first).map_err(fail)?;
+            let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)
+                .map_err(fail)?;
+            out["embed"] = json!([]);
+            out["seq"] = json!(engine.last_op().map_err(fail)?);
+            out["repeated"] = json!(true);
+            return Ok(out.to_string());
+        }
+        let clock: Arc<dyn Clock> = match &pending {
+            // its quota and its dates are those of when it was written
+            Some(p) => Arc::new(clio_memory::FixedClock::new(p.at)),
+            None => Arc::new(JsClock),
+        };
+        let mut session = caller.session(&self.cache, vector, clock)?;
         let before = seq(&session);
-        let mut out = match session.call(tool, &req["args"]) {
+        let answered = match &pending {
+            Some(p) if !p.hashes.is_empty() => guarded(&mut session, tool, &req["args"], &p.hashes),
+            _ => session.call(tool, &req["args"]),
+        };
+        let mut out = match answered {
             Ok(answer) => json!({ "answer": answer }),
             Err(error) => json!({ "error": error }),
         };
+        if let Some(p) = &pending {
+            let now = JsClock.now();
+            DoHost
+                .execute(
+                    "DELETE FROM pending_applied WHERE at < ?1",
+                    &[SqlValue::Int(now - PENDING_DAYS * 86_400)],
+                )
+                .map_err(fail)?;
+            DoHost
+                .execute(
+                    "INSERT INTO pending_applied(device, id, out, at) VALUES (?1, ?2, ?3, ?4)",
+                    &[
+                        SqlValue::Text(device),
+                        SqlValue::Text(p.id.clone()),
+                        SqlValue::Text(out.to_string()),
+                        SqlValue::Int(now),
+                    ],
+                )
+                .map_err(fail)?;
+        }
         let after = seq(&session);
         // Only a write can leave a memory waiting for its vector (looking costs a scan).
         out["embed"] = if after == before {
@@ -383,7 +550,7 @@ impl Hive {
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| fail("each vector is [memory id, [numbers]]"))?;
-        let session = caller.session(&self.cache, None)?;
+        let session = caller.session(&self.cache, None, Arc::new(JsClock))?;
         let memory = session.memory().ok_or_else(|| fail("no memory"))?;
         let given = Vectors::given(MODEL, DIM, given).map_err(fail)?;
         let stored = memory.engine().store_vectors(given).map_err(fail)?;
@@ -474,6 +641,46 @@ impl Hive {
         }
         let more = engine.last_op().map_err(fail)? > last;
         Ok(json!({ "last_op": last, "ops": ops, "tables": tables, "more": more }).to_string())
+    }
+
+    /// `GET /v1/copy?after=N&decisions=M`: the export for a machine's local copy, a page at a
+    /// time: the header and the small tables whole, and at most `COPY_PAGE` operations after
+    /// `after` and decisions after `decisions`. `{lines, last_op, last_decision, more}`.
+    pub fn copy(&self, after_op: f64, after_decision: f64) -> std::result::Result<String, JsError> {
+        let engine = Engine::over_sql_cached(Box::new(DoHost), Arc::new(JsClock), &self.cache)
+            .map_err(fail)?;
+        let mut out = Vec::new();
+        engine
+            .export_since(after_op as i64, after_decision as i64, &mut out)
+            .map_err(fail)?;
+        let (mut lines, mut more) = (Vec::new(), false);
+        let (mut ops, mut decisions) = (0, 0);
+        let (mut last_op, mut last_decision) = (after_op as i64, after_decision as i64);
+        for line in String::from_utf8_lossy(&out).lines() {
+            let record: Value = serde_json::from_str(line).map_err(fail)?;
+            let (count, last) = match record["type"].as_str() {
+                Some("operation") => (&mut ops, &mut last_op),
+                Some("decision") => (&mut decisions, &mut last_decision),
+                _ => {
+                    lines.push(line.to_owned());
+                    continue;
+                }
+            };
+            if *count == COPY_PAGE {
+                more = true;
+                continue;
+            }
+            *count += 1;
+            *last = record["id"].as_i64().unwrap_or(*last);
+            lines.push(line.to_owned());
+        }
+        Ok(json!({
+            "lines": lines,
+            "last_op": last_op,
+            "last_decision": last_decision,
+            "more": more,
+        })
+        .to_string())
     }
 
     /// `POST /v1/import`: `{piece, last, text}`, a machine's whole export in pieces (each under

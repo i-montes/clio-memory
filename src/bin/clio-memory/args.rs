@@ -83,6 +83,9 @@ agents:
   cloud status                connected or not, the URL, this device, the last upload, what is
                               pending and the last error (a person only)
   cloud sync                  upload now what the cloud lacks (at most 30 s)
+  cloud pending [drop ID]     on a device joined to the hive: what was written without a
+                              connection and goes up when it is back; drop ID (p3) discards one
+                              (a person only)
   uninstall [--agents LIST] [--models] [--data] [--yes]
                               take clio-memory out of the agents: the MCP server, the skill (only
                               ours) and the instructions line; with no --agents, out of all of
@@ -261,6 +264,10 @@ pub enum Command {
     },
     CloudStatus,
     CloudSync,
+    /// `cloud pending [drop ID]`: the writes made without a connection to the hive, or one dropped.
+    CloudPending {
+        drop: Option<String>,
+    },
     /// `update`: the installer again, then `setup --yes`.
     Update,
     /// `uninstall`: from `agents` (None: everything), and the models and the data on request.
@@ -715,7 +722,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                 (["link"], force) => Command::CloudLink { force },
                 (["status"], false) => Command::CloudStatus,
                 (["sync"], false) => Command::CloudSync,
-                _ => return usage("cloud link [--force], cloud status or cloud sync"),
+                (["pending"], false) => Command::CloudPending { drop: None },
+                (["pending", "drop", id], false) => Command::CloudPending {
+                    drop: Some((*id).to_owned()),
+                },
+                _ => {
+                    return usage(
+                        "cloud link [--force], cloud status, cloud sync or cloud pending [drop ID]",
+                    );
+                }
             }
         }
         "setup" if rest.0.iter().any(|a| a == "--pending" || a == "--ask") => {

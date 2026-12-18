@@ -2,8 +2,11 @@
 //! and the pass that uploads what the cloud lacks.
 
 mod config;
+pub mod copy;
 pub mod http;
 pub mod join;
+pub mod offline;
+pub mod pending;
 pub mod remote;
 pub mod restore;
 mod sync;

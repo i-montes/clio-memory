@@ -2243,3 +2243,19 @@ impl Store for SqliteStore {
         fold::rebuild(&mut conn)
     }
 }
+
+/// Delivery 3: the vectors of `from` (the local copy that is going) into `to` (the one that
+/// replaces it), for each memory that is there with the same text. How many.
+pub fn carry_vectors(to: &Path, from: &Path) -> Result<usize> {
+    let conn = Connection::open(to)?;
+    conn.execute("ATTACH DATABASE ?1 AS old", params![from.to_string_lossy()])?;
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO vectors(memory, model, dim, vec)
+         SELECT v.memory, v.model, v.dim, v.vec FROM old.vectors v
+         JOIN old.memories o ON o.id = v.memory
+         JOIN memories m ON m.id = v.memory AND m.content_hash = o.content_hash",
+        [],
+    )?;
+    conn.execute("DETACH DATABASE old", [])?;
+    Ok(n)
+}

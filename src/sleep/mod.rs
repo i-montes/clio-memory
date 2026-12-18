@@ -169,6 +169,10 @@ pub fn run_judged(
 ) -> Result<Slept, String> {
     if !opts.dry_run {
         crate::cloud::sync_each(data, 10);
+        // a machine joined to the hive: what waits goes up, and its copy catches up
+        if let Some(Err(why)) = crate::cloud::offline::tend_if_hive(data) {
+            eprintln!("clio-memory: colmena: {why}");
+        }
     }
     let slept = sleep_once(data, model, merger, judge, opts);
     if !opts.dry_run && slept.is_ok() {

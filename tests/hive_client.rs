@@ -152,7 +152,11 @@ fn the_hives_refusal_and_silence_come_back_as_errors() {
         "no puedo leer m9"
     );
     let (mut s, _, _dir) = session(None, |_, _| Err("curl: (28) timeout".into()));
-    assert_eq!(s.call("memory_context", &json!({})).unwrap_err(), OFFLINE);
+    // with no copy yet, there is nothing to answer from
+    assert_eq!(
+        s.call("memory_context", &json!({})).unwrap_err(),
+        format!("{OFFLINE}, y este equipo todavía no tiene una copia de la memoria")
+    );
     let (mut s, _, _dir) = session(None, |_, _| {
         Ok((426, json!({"error": "protocol", "protocol": 3})))
     });
@@ -359,4 +363,148 @@ fn joining_stops_when_the_hive_is_out_of_reach() {
     let remote = Remote::with_call(cfg(), Box::new(|_, _, _, _| Err("curl: timeout".into())));
     assert_eq!(bring(&remote, dir.path(), None).unwrap_err(), OFFLINE);
     assert!(dir.path().join("memory.db").exists());
+}
+
+/// The export of a file with one memory, as the hive's `/v1/copy` would serve it; the memory's id.
+fn one_memory_export() -> (Vec<String>, i64) {
+    use clio_memory::agent::memory::DB_FILE;
+    let src = tempfile::tempdir().unwrap();
+    let mut s = Session::new(
+        src.path().to_path_buf(),
+        Some("demo".into()),
+        "mcp:claude".into(),
+    );
+    s.call(
+        "memory_save",
+        &json!({"text": "El riego de la terraza es a las siete", "kind": "semantic"}),
+    )
+    .unwrap();
+    let engine = clio_memory::Engine::open(
+        &src.path().join(DB_FILE),
+        clio_memory::OpenMode::ReadOnly,
+        Arc::new(clio_memory::SystemClock),
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    engine.export(&mut out).unwrap();
+    let lines = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (lines, engine.last_op().unwrap())
+}
+
+// Delivery 3: without the hive, reads come from the local copy and writes wait as pending ones;
+// when it answers again they go up first, in order, each with its id, its moment and the hash of
+// what it changes; the next context says how it went.
+#[test]
+fn without_the_hive_the_copy_answers_and_writes_wait_their_turn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (lines, last) = one_memory_export();
+    let online = Arc::new(AtomicBool::new(false));
+    let seen: Seen = Arc::default();
+    let (up, log, copy) = (online.clone(), seen.clone(), lines.clone());
+    let remote = Remote::with_call(
+        cfg(),
+        Box::new(move |_, method, path, body| {
+            if !up.load(Ordering::SeqCst) {
+                return Err("curl: (7) no route to host".into());
+            }
+            let body: Value = serde_json::from_str(body.unwrap_or("null")).unwrap();
+            log.lock()
+                .unwrap()
+                .push((format!("{method} {path}"), body.clone()));
+            let answer = match path {
+                "/v1/state" => json!({"seq": last}),
+                p if p.starts_with("/v1/copy") => {
+                    json!({"lines": copy, "last_op": last, "last_decision": 0, "more": false})
+                }
+                _ if body.get("pending").is_some() => {
+                    json!({"answer": "saved: it is memory now (m20, semántico)", "embed": [], "seq": last})
+                }
+                _ => json!({"answer": "desde la colmena", "embed": [], "seq": last}),
+            };
+            Ok((200, answer.to_string()))
+        }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    clio_memory::cloud::copy::rebuild(dir.path(), &lines).unwrap();
+    let clock = Arc::new(clio_memory::FixedClock::new(1_000_000));
+    let mut s = Session::new(
+        dir.path().to_path_buf(),
+        Some("demo".into()),
+        "mcp:claude".into(),
+    )
+    .with_remote(remote)
+    .with_clock(clock.clone());
+
+    let found = s
+        .call("memory_search", &json!({"query": "riego terraza"}))
+        .unwrap();
+    assert!(
+        found.starts_with("sin conexión: memoria hasta el "),
+        "{found}"
+    );
+    assert!(found.contains("a las siete"), "{found}");
+    let p1 = s
+        .call(
+            "memory_save",
+            &json!({"text": "Las persianas se suben a las ocho", "kind": "semantic"}),
+        )
+        .unwrap();
+    assert_eq!(p1, "pendiente p1: sube al volver la conexión");
+    let id = 1;
+    let p2 = s
+        .call(
+            "memory_update",
+            &json!({"id": id, "text": "El riego es a las ocho"}),
+        )
+        .unwrap();
+    assert_eq!(p2, "pendiente p2: sube al volver la conexión");
+    let context = s.call("memory_context", &json!({})).unwrap();
+    assert!(
+        context.contains("[p1] memory_save Las persianas"),
+        "{context}"
+    );
+    // within the minute, the hive is not even tried
+    online.store(true, Ordering::SeqCst);
+    assert!(
+        s.call("memory_get", &json!({"id": id}))
+            .unwrap()
+            .starts_with("sin conexión")
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    clock.set(1_000_061);
+    let answer = s
+        .call(
+            "memory_save",
+            &json!({"text": "Otra cosa", "kind": "semantic"}),
+        )
+        .unwrap();
+    assert!(answer.starts_with("desde la colmena"), "{answer}");
+    let calls: Vec<(String, Value)> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| p == "POST /v1/call")
+        .cloned()
+        .collect();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls[0].1["pending"]["id"], "p1");
+    assert_eq!(calls[0].1["pending"]["at"], 1_000_000);
+    assert_eq!(calls[1].1["pending"]["id"], "p2");
+    assert!(
+        calls[1].1["pending"]["hashes"][id.to_string()].is_string(),
+        "{:?}",
+        calls[1].1
+    );
+    assert!(calls[2].1.get("pending").is_none());
+    assert!(clio_memory::cloud::pending::list(dir.path()).is_empty());
+    let context = s.call("memory_context", &json!({})).unwrap();
+    assert!(
+        context.starts_with("Al volver la conexión: 2 subidas (p1→m20, p2→m20)"),
+        "{context}"
+    );
 }

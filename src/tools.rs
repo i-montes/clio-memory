@@ -230,7 +230,23 @@ pub struct Session {
     /// On a machine joined to the hive: every call but `memory_current_project` goes to it.
     #[cfg(not(target_family = "wasm"))]
     remote: Option<crate::cloud::remote::Remote>,
+    /// The daemon's: told the hive's last operation after each call it answered, so the local
+    /// copy catches up (delivery 3) without the call waiting for it.
+    #[cfg(not(target_family = "wasm"))]
+    copy: Option<Arc<dyn Fn(i64) + Send + Sync>>,
 }
+
+/// The tools that write: without a connection they are kept as pending writes (delivery 3).
+#[cfg(not(target_family = "wasm"))]
+const WRITES: [&str; 7] = [
+    "memory_save",
+    "memory_update",
+    "memory_session_summary",
+    "memory_consolidate",
+    "memory_forget",
+    "memory_pin",
+    "memory_revert",
+];
 
 /// The memory one call works on: opened for it (the file), or the session's own (the hive).
 enum Opened<'a> {
@@ -269,6 +285,7 @@ impl Session {
             engine: None,
             twin_due: None,
             remote,
+            copy: None,
         }
     }
 
@@ -292,6 +309,8 @@ impl Session {
             twin_due: None,
             #[cfg(not(target_family = "wasm"))]
             remote: None,
+            #[cfg(not(target_family = "wasm"))]
+            copy: None,
         }
     }
 
@@ -318,6 +337,14 @@ impl Session {
     #[must_use]
     pub fn with_backlog(mut self, backlog: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.backlog = Some(backlog);
+        self
+    }
+
+    /// Told the hive's last operation after each call the hive answered (the daemon's copy).
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn with_copy(mut self, copy: Arc<dyn Fn(i64) + Send + Sync>) -> Self {
+        self.copy = Some(copy);
         self
     }
 
@@ -704,10 +731,130 @@ impl Session {
         answer
     }
 
-    /// A call on a machine joined to the hive: the hive answers, and this machine computes the
-    /// vectors (the query's, and those of what the call wrote) when it has the hive's model.
+    /// A call on a machine joined to the hive. When the hive does not answer, the local copy does
+    /// (a read) or the call is kept as a pending write; for a minute after that, without trying
+    /// the hive again. A write waits for the pending ones to go up first, so the order holds.
     #[cfg(not(target_family = "wasm"))]
     fn over_the_hive(
+        &self,
+        remote: &crate::cloud::remote::Remote,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<String, String> {
+        use crate::cloud::{offline, pending, remote::OFFLINE};
+        let now = self.clock.now();
+        let write = WRITES.contains(&name);
+        let mut reachable = !offline::paused(&self.data, now);
+        if reachable && write && !pending::list(&self.data).is_empty() {
+            let _ = offline::tend(&self.data, remote, now);
+            // one left behind: this write goes after it
+            reachable = pending::list(&self.data).is_empty();
+        }
+        if reachable {
+            match self.hive_call(remote, name, args) {
+                Err(e) if e == OFFLINE => offline::mark(&self.data, now),
+                answered => {
+                    if answered.is_ok() {
+                        offline::clear(&self.data);
+                        if let Some(copy) = &self.copy {
+                            copy(remote.seq());
+                        }
+                    }
+                    return answered.map(|a| {
+                        // said once, by the context
+                        let report = (name == "memory_context")
+                            .then(|| pending::take_report(&self.data))
+                            .flatten();
+                        match report {
+                            Some(r) => format!("{r}\n{a}"),
+                            None => a,
+                        }
+                    });
+                }
+            }
+        }
+        self.answer_offline(name, args, now)
+    }
+
+    /// Without the hive: a read from the local copy, saying how old it is; a write kept as pending,
+    /// with the hash of each memory it changes as the copy has it.
+    #[cfg(not(target_family = "wasm"))]
+    fn answer_offline(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        now: i64,
+    ) -> Result<String, String> {
+        use crate::agent::memory::DB_FILE;
+        use crate::cloud::{copy, pending, remote::OFFLINE};
+        let dir = copy::dir(&self.data);
+        let db = dir.join(DB_FILE);
+        if WRITES.contains(&name) {
+            let ids: Vec<i64> = match name {
+                "memory_update" | "memory_forget" | "memory_pin" => {
+                    args.get("id").and_then(Value::as_i64).into_iter().collect()
+                }
+                "memory_consolidate" => {
+                    merge_ids(args.get("ids").and_then(Value::as_str).unwrap_or_default())
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            let engine = crate::Engine::open(&db, crate::OpenMode::ReadOnly, self.clock.clone());
+            let hashes = ids
+                .into_iter()
+                .filter_map(|id| {
+                    let row = engine.as_ref().ok()?.get(MemoryId(id)).ok()?;
+                    Some((id, row.content_hash))
+                })
+                .collect();
+            let id = pending::add(
+                &self.data,
+                pending::Pending {
+                    id: String::new(),
+                    tool: name.to_owned(),
+                    args: args.clone(),
+                    at: now,
+                    project: self.project.clone(),
+                    actor: self.actor.clone(),
+                    hashes,
+                },
+            )?;
+            return Ok(format!("pendiente {id}: sube al volver la conexión"));
+        }
+        if !db.exists() {
+            return Err(format!(
+                "{OFFLINE}, y este equipo todavía no tiene una copia de la memoria"
+            ));
+        }
+        let mut local = Session::new(dir, self.project.clone(), self.actor.clone())
+            .with_model(self.model.clone())
+            .with_clock(self.clock.clone());
+        let answer = local.call(name, &Value::Object(args.clone()))?;
+        let when = std::fs::metadata(&db)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let mut out = format!(
+            "sin conexión: memoria hasta el {} {:02}:{:02} UTC\n{answer}",
+            civil_date(when),
+            when.rem_euclid(86_400) / 3600,
+            when.rem_euclid(3600) / 60
+        );
+        if matches!(name, "memory_context" | "memory_search")
+            && let Some(p) = pending::shown(&self.data)
+        {
+            out.push_str("\n\n");
+            out.push_str(&p);
+        }
+        Ok(out)
+    }
+
+    /// A call the hive answers; this machine computes the vectors (the query's, and those of what
+    /// the call wrote) when it has the hive's model.
+    #[cfg(not(target_family = "wasm"))]
+    fn hive_call(
         &self,
         remote: &crate::cloud::remote::Remote,
         name: &str,

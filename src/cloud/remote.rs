@@ -24,6 +24,8 @@ const IMPORT_PIECE: usize = 400 * 1024;
 pub struct Remote {
     cfg: Config,
     call: Box<Call>,
+    /// The hive's last operation, as its last answer said (0 before one).
+    seq: std::sync::atomic::AtomicI64,
 }
 
 /// Who calls, as the hive signs it.
@@ -34,6 +36,11 @@ pub struct Caller<'a> {
 
 impl Remote {
     /// The real hive, through `curl`.
+    /// The config this hive was made from.
+    pub fn cfg(&self) -> &Config {
+        &self.cfg
+    }
+
     pub fn new(cfg: Config) -> Self {
         Self::with_call(cfg, curl_call(PathBuf::from("curl"), MAX_TIME))
     }
@@ -44,7 +51,11 @@ impl Remote {
     }
 
     pub fn with_call(cfg: Config, call: Box<Call>) -> Self {
-        Self { cfg, call }
+        Self {
+            cfg,
+            call,
+            seq: std::sync::atomic::AtomicI64::new(0),
+        }
     }
 
     /// `GET /v1/state`: `{protocol, seq, model}`.
@@ -123,6 +134,7 @@ impl Remote {
             req["vector"] = json!(vector.first());
         }
         let mut out = self.post("/v1/call", &req)?;
+        self.saw(&out);
         if let Some(why) = out.get("error").and_then(Value::as_str) {
             return Err(why.to_owned());
         }
@@ -162,6 +174,44 @@ impl Remote {
         Ok(answer)
     }
 
+    /// A write made without a connection (`pending::Pending`), now going up: the hive runs it at
+    /// its moment, over the memories as this machine saw them, and only once.
+    pub fn call_pending(
+        &self,
+        who: &Caller,
+        p: &super::pending::Pending,
+    ) -> Result<String, String> {
+        let mut req = self.signed(who, None);
+        req["tool"] = json!(p.tool);
+        req["args"] = json!(p.args);
+        let hashes: Map<String, Value> = p
+            .hashes
+            .iter()
+            .map(|(id, h)| (id.to_string(), json!(h)))
+            .collect();
+        req["pending"] = json!({"id": p.id, "at": p.at, "hashes": hashes});
+        let out = self.post("/v1/call", &req)?;
+        self.saw(&out);
+        if let Some(why) = out.get("error").and_then(Value::as_str) {
+            return Err(why.to_owned());
+        }
+        out["answer"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "la colmena contestó algo que no se entiende".to_owned())
+    }
+
+    /// The hive's last operation, as its last answer to a call said (0 before one).
+    pub fn seq(&self) -> i64 {
+        self.seq.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn saw(&self, out: &Value) {
+        if let Some(s) = out["seq"].as_i64() {
+            self.seq.fetch_max(s, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     fn vectors(
         &self,
         who: &Caller,
@@ -199,6 +249,11 @@ impl Remote {
             req["model"] = json!(e.model_id());
         }
         req
+    }
+
+    /// `GET path`: the hive's JSON answer.
+    pub fn get(&self, path: &str) -> Result<Value, String> {
+        self.send("GET", path, None)
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, String> {

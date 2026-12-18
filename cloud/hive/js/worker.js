@@ -56,6 +56,11 @@ export class Memory extends DurableObject {
     const { pathname } = new URL(request.url);
     try {
       if (pathname === "/v1/state") return json(JSON.parse(this.hive.state()));
+      if (pathname === "/v1/copy") {
+        // a machine's local copy, page by page (delivery 3)
+        const q = new URL(request.url).searchParams;
+        return json(JSON.parse(this.hive.copy(Number(q.get("after") ?? 0), Number(q.get("decisions") ?? 0))));
+      }
       const body = await request.text();
       const started = performance.now();
       if (pathname === "/v1/import") {
@@ -132,7 +137,7 @@ export class Memory extends DurableObject {
   }
 }
 
-const ROUTES = new Set(["GET /v1/state", "POST /v1/call", "POST /v1/vectors", "POST /v1/import", "GET /v1/export"]);
+const ROUTES = new Set(["GET /v1/state", "GET /v1/copy", "POST /v1/call", "POST /v1/vectors", "POST /v1/import", "GET /v1/export"]);
 
 export default {
   async fetch(request, env) {

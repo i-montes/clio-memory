@@ -450,6 +450,12 @@ pub fn has_key(w: &Wrangler, database_id: &str, hash: &str) -> Result<bool, Stri
     }
 }
 
+/// A device's key out of `device_keys` again (a join that did not end with it).
+pub fn remove_key(w: &Wrangler, database_id: &str, hash: &str) -> Result<(), String> {
+    let sql = format!("DELETE FROM device_keys WHERE hash = {}", quoted(hash));
+    execute(w, database_id, &sql).map(drop)
+}
+
 /// A key's sha256, in hex: what `device_keys` keeps of it.
 pub fn key_hash(token: &str) -> String {
     use sha2::{Digest, Sha256};

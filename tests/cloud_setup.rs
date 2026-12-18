@@ -554,6 +554,18 @@ fn a_cloud_with_another_devices_memory_is_refused() {
         cloud_calls(&m.bin).iter().any(|c| c.contains("/v1/export")),
         "the restore ran"
     );
+    // the restore failed and no cloud.json holds the key: its row goes again (a run again gets
+    // the same name, not `-2`)
+    assert!(m.saved().is_none());
+    let hash = keys
+        .split('\'')
+        .find(|w| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap();
+    let removed = std::fs::read_to_string(m.bin.join("removed")).unwrap();
+    assert!(
+        removed.contains(&format!("WHERE hash = '{hash}'")),
+        "{removed}"
+    );
 }
 
 // Through Wrangler, a device joins with a key of its own: only the key's sha256 goes into D1,

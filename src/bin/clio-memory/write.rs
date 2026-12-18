@@ -59,7 +59,7 @@ pub fn persons_only(
         Command::SetupTemis { .. } => true,
         // the cloud keeps the whole memory, and its token reads and writes it
         Command::SetupCloud { .. }
-        | Command::SetupAsk
+        | Command::SetupAsk { .. }
         | Command::CloudLink { .. }
         | Command::CloudStatus => true,
         _ => false,

@@ -57,8 +57,11 @@ agents:
                               before Temis answered with it
   setup --pending             the setup's questions never answered, one id per line (today
                               memory.cloud); asks and writes nothing
-  setup --ask                 asks them, once each and only in a terminal (a person only), as
-                              `clio update` does
+  setup --ask [--protocol jsonl]
+                              asks them, once each and only in a terminal (a person only), as
+                              `clio update` does; --protocol jsonl asks them as JSON lines on
+                              standard output, answered on standard input (for Clio; see
+                              docs/protocolo-setup.md)
   setup cloud [--check | --remove | --url URL --token-stdin [--allow-http]
               | --restore [--allow-http] | --ask]
                               keep the memory also in a Cloudflare Worker with a D1 database in
@@ -247,8 +250,11 @@ pub enum Command {
     },
     /// `setup --pending`: the ids of the setup's questions never answered, one per line.
     SetupPending,
-    /// `setup --ask`: every pending question, asked once and only in a terminal (a person only).
-    SetupAsk,
+    /// `setup --ask`: every pending question, asked once and only in a terminal (a person only);
+    /// with `--protocol jsonl` (`jsonl`), as JSON lines on stdout answered on stdin, for Clio.
+    SetupAsk {
+        jsonl: bool,
+    },
     /// `cloud link`: the link code, to a terminal unless `force`.
     CloudLink {
         force: bool,
@@ -715,13 +721,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
         "setup" if rest.0.iter().any(|a| a == "--pending" || a == "--ask") => {
             let pending = rest.switch("--pending");
             let ask = rest.switch("--ask");
+            let jsonl = match rest.flag("--protocol")?.as_deref() {
+                None => false,
+                Some("jsonl") if ask => true,
+                Some(_) => return usage("--protocol takes jsonl, and only with setup --ask"),
+            };
             if !rest.0.is_empty() || pending == ask {
-                return usage("setup --pending or setup --ask, alone");
+                return usage("setup --pending or setup --ask [--protocol jsonl], alone");
             }
             if pending {
                 Command::SetupPending
             } else {
-                Command::SetupAsk
+                Command::SetupAsk { jsonl }
             }
         }
         "setup" => {

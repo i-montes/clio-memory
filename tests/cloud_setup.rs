@@ -142,6 +142,13 @@ fn without_a_session_it_logs_in_first() {
     let calls = m.wrangler();
     let first: Vec<&str> = calls.iter().take(3).map(|c| c[0].as_str()).collect();
     assert_eq!(first, ["whoami", "login", "whoami"], "{calls:?}");
+    // Wrangler's own output never reaches ours: only the link, for when the browser does not open
+    assert!(
+        said(&o).contains("entra a: https://dash.cloudflare.com/oauth2/auth?state=prueba"),
+        "{}",
+        said(&o)
+    );
+    assert!(!said(&o).contains("Opening a link"), "{}", said(&o));
 }
 
 #[test]
@@ -619,6 +626,7 @@ fn the_persons_orders_refuse_an_agent() {
         &["setup", "cloud", "--remove"],
         &["setup", "cloud", "--ask"],
         &["setup", "--ask"],
+        &["setup", "--ask", "--protocol", "jsonl"],
         &[
             "setup",
             "cloud",
@@ -760,6 +768,8 @@ fn bad_uses_of_setup_cloud_are_usage_errors() {
         &["setup", "--pending", "--yes"],
         &["setup", "--pending", "model"],
         &["setup", "--pending", "--agents", "codex"],
+        &["setup", "--pending", "--protocol", "jsonl"],
+        &["setup", "--ask", "--protocol", "xml"],
     ] {
         let o = m.run(args);
         assert_eq!(code(&o), 2, "{args:?}: {}", said(&o));
@@ -780,6 +790,54 @@ fn setup_pending_lists_the_cloud_until_it_is_answered() {
     assert_eq!(code(&o), 0, "{}", said(&o));
     assert_eq!(String::from_utf8_lossy(&o.stdout), "memory.cloud\n");
     clio_memory::cloud::decline(&m.data).unwrap();
+    let o = m.run(&["setup", "--pending"]);
+    assert_eq!((code(&o), o.stdout.is_empty()), (0, true), "{}", said(&o));
+}
+
+/// `setup --ask --protocol jsonl` with `answers` on stdin: the JSON lines it printed.
+fn ask_jsonl(m: &Machine, answers: &str) -> Vec<serde_json::Value> {
+    let o = m.run_with(m.cmd(&["setup", "--ask", "--protocol", "jsonl"]), answers);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
+}
+
+// Clio asks the cloud's question in its own screen: by JSON lines, with no terminal.
+#[test]
+fn setup_ask_by_jsonl_asks_with_ids_and_a_closed_stdin_answers_nothing() {
+    let m = machine();
+    fake_wrangler(&m.bin, WranglerOpts::default());
+    let lines = ask_jsonl(&m, "");
+    assert_eq!(
+        lines[0],
+        serde_json::json!({"kind": "hello", "protocol": 1})
+    );
+    assert_eq!(lines[1]["key"], "cloud.question");
+    assert_eq!(lines[1]["options"][2]["key"], "cloud.none");
+    assert_eq!(lines.last().unwrap()["kind"], "done");
+    assert!(!m.data.join("cloud.json").exists());
+    assert!(m.wrangler().is_empty());
+
+    // «Conectar» with a code that is not one: the note on how to get it, the secret, a failed step
+    let lines = ask_jsonl(
+        &m,
+        "{\"id\":1,\"answer\":1}\n{\"id\":2,\"answer\":\"no-es-un-codigo\"}\n",
+    );
+    let kinds: Vec<&str> = lines.iter().map(|l| l["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        ["hello", "choose", "note", "secret", "step", "done"],
+        "{lines:?}"
+    );
+    assert_eq!(lines[3]["key"], "cloud.link_code");
+    assert_eq!(lines[4]["ok"], false);
+    assert_eq!(lines[5]["ok"], false);
+    assert!(!m.data.join("cloud.json").exists());
+
+    // «No»: answered, so no longer pending
+    ask_jsonl(&m, "{\"id\":1,\"answer\":2}\n");
     let o = m.run(&["setup", "--pending"]);
     assert_eq!((code(&o), o.stdout.is_empty()), (0, true), "{}", said(&o));
 }

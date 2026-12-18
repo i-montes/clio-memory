@@ -256,6 +256,7 @@ clio-memory setup temis --url URL   # que el sueño pregunte a un servidor Temis
 clio-memory setup cloud       # guarda la memoria también en tu cuenta de Cloudflare
 clio-memory setup --pending   # las preguntas del setup que nunca respondiste (una por línea)
 clio-memory setup --ask       # las hace, una vez cada una y solo en una terminal (así actualiza `clio update`)
+                              # con --protocol jsonl, por líneas JSON para Clio (docs/protocolo-setup.md)
 clio-memory cloud status      # si la nube está conectada y qué falta por subir
 clio-memory doctor           # la salud de la memoria y de cada agente que encuentra
 clio-memory uninstall        # la quita de los agentes (ver «Desinstalar»)

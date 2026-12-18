@@ -57,7 +57,7 @@ pub fn offer(screen: &mut dyn Screen, env: &Env, terminal: bool) {
                 let _ = connect(screen, env);
             }
             Some(1) => {
-                let _ = join_by_code(screen, env, read_code);
+                let _ = join_by_code(screen, env);
             }
             Some(_) => match cloud::decline(&env.data) {
                 Ok(()) => screen.note(
@@ -164,17 +164,12 @@ pub(crate) fn hostname() -> String {
 }
 
 /// The menu's options: a cloud of its own, the one another device has, none.
-const CREATE: &str = "Sí, crear mi nube en Cloudflare (es mi primer equipo)";
-const JOIN: &str = "Conectar a la nube que ya tengo en otro equipo";
-const NONE: &str = "No, la memoria se queda solo en este equipo";
+pub(crate) const CREATE: &str = "Sí, crear mi nube en Cloudflare (es mi primer equipo)";
+pub(crate) const JOIN: &str = "Conectar a la nube que ya tengo en otro equipo";
+pub(crate) const NONE: &str = "No, la memoria se queda solo en este equipo";
 
 /// How to get the link code, said before it is asked for.
 const HOW_TO_LINK: &str = "Para conectar este equipo necesitas el código de enlace de tu otro equipo. Allí, en una terminal, corre:\n\n    clio-memory cloud link\n\nCopia la línea que muestra (empieza por https:// y lleva un #) y pégala aquí. Es la llave de tu memoria: llévala tú, no la mandes por chat ni por correo.";
-
-/// The prompt that reads the link code, without echo.
-fn read_code() -> Result<String, String> {
-    crate::read_token("Código de enlace")
-}
 
 /// The way to the menu's join, for the messages that send the person there.
 fn join_hint(other: &str) -> String {
@@ -184,17 +179,13 @@ fn join_hint(other: &str) -> String {
 }
 
 /// `setup cloud` with nothing else: a device without a cloud chooses between starting one and
-/// joining the one another device has (with the link code `code` reads), so nobody needs
-/// `--restore` or `--url`. A device already connected goes on to `connect`.
-pub fn guided(
-    screen: &mut dyn Screen,
-    env: &Env,
-    code: impl FnOnce() -> Result<String, String>,
-) -> Result<Config, String> {
+/// joining the one another device has (with the link code), so nobody needs `--restore` or
+/// `--url`. A device already connected goes on to `connect`.
+pub fn guided(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     if !matches!(cloud::load(&env.data), Ok(Answer::Yes(_))) {
-        match screen.choose("¿Qué quieres hacer?", &[CREATE, JOIN], 0) {
+        match screen.choose(MENU, &[CREATE, JOIN], 0) {
             Some(0) => {}
-            Some(_) => return join_by_code(screen, env, code),
+            Some(_) => return join_by_code(screen, env),
             None => return fail(screen, "nube", "cancelado: no se cambió nada"),
         }
     }
@@ -202,20 +193,52 @@ pub fn guided(
 }
 
 /// The menu's join: how to get the code, then the code into the hive or the cloud's restore.
-fn join_by_code(
-    screen: &mut dyn Screen,
-    env: &Env,
-    code: impl FnOnce() -> Result<String, String>,
-) -> Result<Config, String> {
+fn join_by_code(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     screen.note(HOW_TO_LINK);
+    let Some(code) = screen.secret(CODE) else {
+        return fail(screen, "nube", "cancelado: no se cambió nada");
+    };
     if hive_wanted() {
-        let (url, token) = match code().and_then(|c| cloud::parse_link(&c, false)) {
+        let (url, token) = match cloud::parse_link(&code, false) {
             Ok(pair) => pair,
             Err(e) => return fail(screen, "nube", e),
         };
         return join(screen, env, &url, &token, false);
     }
-    restore(screen, env, code, false)
+    restore(screen, env, || Ok(code), false)
+}
+
+/// `setup cloud`'s menu, and the prompt for the link code.
+const MENU: &str = "¿Qué quieres hacer?";
+const CODE: &str = "Código de enlace";
+const ACCOUNT: &str = "¿En cuál de tus cuentas de Cloudflare va la nube?";
+const DEVICE: &str = "¿Con qué nombre aparece este equipo en la nube?";
+const UPLOAD_ANYWAY: &str = "¿Subir la memoria igual?";
+const SET_ASIDE_OWN: &str = "¿Apartarla y traer la memoria de la nube?";
+const WITHOUT_SECRETS: &str = "¿restaurar sin";
+const TAKE_OVER: &str = "¿Este equipo pasa a ser el que escribe?";
+
+/// The stable id of a question or an option the cloud's flow shows, for `--protocol jsonl`
+/// (its texts are Spanish and may change; these do not). `None` for any other text.
+pub fn key_of(text: &str) -> Option<&'static str> {
+    [
+        (QUESTION, "cloud.question"),
+        (CREATE, "cloud.create"),
+        (JOIN, "cloud.join"),
+        (NONE, "cloud.none"),
+        (MENU, "cloud.menu"),
+        (CODE, "cloud.link_code"),
+        (ACCOUNT, "cloud.account"),
+        (DEVICE, "cloud.device"),
+        (UPLOAD_ANYWAY, "cloud.upload_secrets"),
+        (SET_ASIDE_OWN, "cloud.set_aside"),
+        (WITHOUT_SECRETS, "cloud.restore_without_secrets"),
+        (TAKE_OVER, "cloud.take_over"),
+    ]
+    .into_iter()
+    // some questions start with what they count («2 memorias…: ¿restaurar sin ellas?»)
+    .find(|(said, _)| text.starts_with(said) || text.contains(&format!(": {said}")))
+    .map(|(_, key)| key)
 }
 
 /// The guided connection to the person's own Cloudflare (steps 1–7 of «El setup guiado»). Each
@@ -725,7 +748,7 @@ fn session(screen: &mut dyn Screen, w: &Wrangler) -> Result<(), String> {
         );
     }
     screen.note("Wrangler abre el navegador para entrar a tu cuenta de Cloudflare (en una máquina sin navegador, pon CLOUDFLARE_API_TOKEN).");
-    if let Err(e) = wrangler::login(w) {
+    if let Err(e) = wrangler::login(w, &mut |url| screen.open_url(url)) {
         return fail(screen, "sesión", e);
     }
     if !wrangler::logged_in(w) {
@@ -750,20 +773,14 @@ fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, Stri
     if accounts.len() < 2 {
         return Ok(None);
     }
-    let listed: Vec<String> = accounts
+    let names: Vec<String> = accounts
         .iter()
-        .enumerate()
-        .map(|(i, (name, _))| format!("  {}. {}", i + 1, crate::output::from_cloud(name)))
+        .map(|(name, _)| crate::output::from_cloud(name))
         .collect();
-    screen.note(&format!(
-        "Tu sesión de Wrangler ve {} cuentas de Cloudflare:\n{}",
-        accounts.len(),
-        listed.join("\n")
-    ));
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let chosen = screen
-        .input("¿En cuál va la nube? (su número)", "")
-        .and_then(|a| a.trim().parse::<usize>().ok())
-        .and_then(|n| accounts.get(n.checked_sub(1)?));
+        .choose(ACCOUNT, &names, 0)
+        .and_then(|n| accounts.get(n));
     match chosen {
         Some((name, id)) => {
             step(screen, "cuenta", Ok(crate::output::from_cloud(name)))?;
@@ -773,7 +790,7 @@ fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, Stri
             screen,
             "cuenta",
             format!(
-                "no se eligió una de las {} cuentas: no se creó nada. Vuelve a correr `clio-memory setup cloud` y escribe su número, o pon CLOUDFLARE_ACCOUNT_ID",
+                "no se eligió una de las {} cuentas: no se creó nada. Vuelve a correr `clio-memory setup cloud` y elige una, o pon CLOUDFLARE_ACCOUNT_ID",
                 accounts.len()
             ),
         ),
@@ -782,7 +799,7 @@ fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, Stri
 
 /// Step 3: this machine's name in the cloud, cleaned like an agent's signature.
 fn ask_device(screen: &mut dyn Screen, default: &str) -> Result<String, String> {
-    match screen.input("¿Con qué nombre aparece este equipo en la nube?", default) {
+    match screen.input(DEVICE, default) {
         Some(name) => Ok(cloud::device_name(&name)),
         None => fail(screen, "nube", "cancelado: no se cambió nada"),
     }
@@ -821,7 +838,7 @@ fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
         ));
     }
     screen.note(&note);
-    match screen.confirm("¿Subir la memoria igual?", false) {
+    match screen.confirm(UPLOAD_ANYWAY, false) {
         Some(true) => Ok(()),
         _ => fail(
             screen,
@@ -903,7 +920,7 @@ pub fn restore(
             "Este equipo ya tiene memoria propia. Se aparta en {} (no se borra) y en su lugar queda la de «{shown}»; lo de aquí no se junta con la nube.",
             data.join(ASIDE).display()
         ));
-        if screen.confirm("¿Apartarla y traer la memoria de la nube?", true) != Some(true) {
+        if screen.confirm(SET_ASIDE_OWN, true) != Some(true) {
             return fail(screen, "memoria", "cancelado: no se tocó nada");
         }
     }
@@ -985,7 +1002,7 @@ pub fn restore(
             format!("{e}: la memoria quedó aquí, pero sin conectar a la nube; {again}"),
         );
     }
-    let question = format!("¿Este equipo pasa a ser el que escribe? «{shown}» dejará de subir.");
+    let question = format!("{TAKE_OVER} «{shown}» dejará de subir.");
     if screen.confirm(&question, false) != Some(true) {
         let quiet = format!("este equipo no sube nada mientras «{shown}» sea el que escribe");
         let why = match left_out {

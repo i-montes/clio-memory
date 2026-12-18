@@ -812,6 +812,7 @@ impl Session {
                 &self.data,
                 pending::Pending {
                     id: String::new(),
+                    nonce: String::new(),
                     tool: name.to_owned(),
                     args: args.clone(),
                     at: now,

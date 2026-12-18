@@ -793,6 +793,7 @@ fn cloud_pending_lists_and_drops_the_writes_that_wait() {
         &m.data,
         clio_memory::cloud::pending::Pending {
             id: String::new(),
+            nonce: String::new(),
             tool: "memory_save".into(),
             args: args.as_object().cloned().unwrap(),
             at: 1,

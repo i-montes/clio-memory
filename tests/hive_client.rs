@@ -492,9 +492,14 @@ fn without_the_hive_the_copy_answers_and_writes_wait_their_turn() {
         .cloned()
         .collect();
     assert_eq!(calls.len(), 3, "{calls:?}");
-    assert_eq!(calls[0].1["pending"]["id"], "p1");
+    // the hive's key is the id with this folder's mark: another machine's p1 is another write
+    let key = calls[0].1["pending"]["id"].as_str().unwrap().to_owned();
+    assert!(key.starts_with("p1-") && key.len() == 19, "{key}");
     assert_eq!(calls[0].1["pending"]["at"], 1_000_000);
-    assert_eq!(calls[1].1["pending"]["id"], "p2");
+    assert_eq!(
+        calls[1].1["pending"]["id"].as_str().unwrap(),
+        key.replacen("p1-", "p2-", 1)
+    );
     assert!(
         calls[1].1["pending"]["hashes"][id.to_string()].is_string(),
         "{:?}",

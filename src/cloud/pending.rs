@@ -15,6 +15,8 @@ pub const DIR: &str = "pending";
 /// The next number, which never goes back: the hive remembers a pending id for 30 days.
 const NEXT: &str = ".next";
 const LOCK: &str = ".lock";
+/// Random, made once per data folder.
+const NONCE: &str = ".nonce";
 /// What the hive refused, kept for the person (30 days).
 pub const REJECTED: &str = "rejected";
 /// What the last upload did, said once by the next `memory_context`.
@@ -24,8 +26,12 @@ const KEEP_REJECTED: i64 = 30 * 86_400;
 /// One write made without a connection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Pending {
-    /// `p3`: what the agent was told, and the hive's key for it (with the device).
+    /// `p3`: what the agent was told.
     pub id: String,
+    /// This data folder's own mark (`.nonce`), so the hive's key for it (`id` with it, by device)
+    /// is never another machine's, even when two have the same name. Given by `add`.
+    #[serde(default)]
+    pub nonce: String,
     pub tool: String,
     pub args: Map<String, Value>,
     /// When it was written: the hive runs it at this moment.
@@ -58,10 +64,31 @@ pub fn add(data: &Path, mut p: Pending) -> Result<String, String> {
         .and_then(|n| n.trim().parse::<u64>().ok())
         .unwrap_or(1);
     p.id = format!("p{next}");
+    p.nonce = nonce(&d)?;
     let text = serde_json::to_string(&p).map_err(|e| e.to_string())?;
     write_private(&path_of(data, next), &text)?;
     write_private(&d.join(NEXT), &(next + 1).to_string())?;
     Ok(p.id)
+}
+
+/// This folder's mark, made the first time.
+fn nonce(d: &Path) -> Result<String, String> {
+    if let Ok(n) = std::fs::read_to_string(d.join(NONCE))
+        && n.trim().len() == 16
+    {
+        return Ok(n.trim().to_owned());
+    }
+    let bytes = crate::platform::random_bytes().map_err(|e| e.to_string())?;
+    let n: String = bytes[..8].iter().map(|b| format!("{b:02x}")).collect();
+    write_private(&d.join(NONCE), &n)?;
+    Ok(n)
+}
+
+impl Pending {
+    /// What the hive remembers it by: `p3-<nonce>`.
+    pub fn key(&self) -> String {
+        format!("{}-{}", self.id, self.nonce)
+    }
 }
 
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
@@ -248,6 +275,7 @@ mod tests {
     fn write(text: &str) -> Pending {
         Pending {
             id: String::new(),
+            nonce: String::new(),
             tool: "memory_save".into(),
             args: json!({"text": text, "kind": "semantic"})
                 .as_object()
@@ -268,8 +296,19 @@ mod tests {
         drop_one(t.path(), "p2").expect("dropped");
         // a dropped (or uploaded) id is never given again
         assert_eq!(add(t.path(), write("tres")).expect("p3"), "p3");
-        let ids: Vec<String> = list(t.path()).into_iter().map(|(_, p)| p.id).collect();
+        let all = list(t.path());
+        let ids: Vec<&str> = all.iter().map(|(_, p)| p.id.as_str()).collect();
         assert_eq!(ids, ["p1", "p3"]);
+        // one mark for the folder, another folder's is another
+        assert_eq!(all[0].1.nonce.len(), 16);
+        assert_eq!(all[0].1.nonce, all[1].1.nonce);
+        let other = tempfile::tempdir().expect("dir");
+        let theirs = add(other.path(), write("uno")).expect("p1");
+        let (_, theirs) = list(other.path())
+            .into_iter()
+            .find(|(_, p)| p.id == theirs)
+            .expect("p1");
+        assert_ne!(theirs.key(), all[0].1.key());
         assert!(shown(t.path()).is_some_and(|s| s.contains("[p3] memory_save tres")));
         assert!(drop_one(t.path(), "p9").is_err());
     }

@@ -281,7 +281,7 @@ fi
 case "$1 $2" in
   "whoami --json") [ -f "$d/session" ] || {{ echo "You are not authenticated. Please run wrangler login." >&2; exit 1; }}
     echo '{{"loggedIn":true}}';;
-  "login "*) touch "$d/session";;
+  "login "*) echo "Opening a link in your default browser: https://dash.cloudflare.com/oauth2/auth?state=prueba"; touch "$d/session";;
   "d1 list") if [ -f "$d/database" ]; then echo '[{{"uuid":"{id}","name":"clio-memory"}}]'; else echo '[]'; fi;;
   "d1 create") touch "$d/database"; echo "Successfully created DB 'clio-memory'";;
   "d1 execute") case "$*" in

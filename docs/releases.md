@@ -17,6 +17,12 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.20.0
+
+- **Clio hace las preguntas del setup en su propia pantalla.** `clio-memory setup --ask --protocol jsonl` saca cada pregunta como una línea JSON con una clave estable (`cloud.question`, `cloud.join`…) y lee las respuestas por stdin. No necesita terminal. El código de enlace llega como `secret`, nunca en argumentos. Formato en [protocolo-setup.md](protocolo-setup.md).
+- **Wrangler ya no escribe en la terminal al abrir la sesión.** Su salida va por una tubería, y si el navegador no se abre, se muestra el enlace para entrar a Cloudflare.
+- **La cuenta de Cloudflare se elige en un menú.** Antes se escribía su número.
+
 ### v0.19.3
 
 - **La pregunta de la nube tiene tres respuestas:** «Sí, crear mi nube», «Conectar a la nube que ya tengo en otro equipo» y «No». Conectar explica primero cómo sacar el código de enlace en el otro equipo (`clio-memory cloud link`) y luego lo pide. Antes había que decir que sí y elegir en un segundo menú.

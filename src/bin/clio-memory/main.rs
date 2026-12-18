@@ -9,6 +9,7 @@ mod cloud_flow;
 mod commands;
 mod output;
 mod palette;
+mod protocol;
 mod questions;
 mod setup_flow;
 /// The integration tests' fake programs (`wrangler`, `curl`), for the flow's own tests.
@@ -174,7 +175,7 @@ fn main() -> ExitCode {
             command:
                 ref command @ (args::Command::SetupCloud { .. }
                 | args::Command::CloudLink { .. }
-                | args::Command::SetupAsk
+                | args::Command::SetupAsk { .. }
                 | args::Command::CloudStatus
                 | args::Command::CloudSync),
             actor,
@@ -766,7 +767,24 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
             }));
         }
         // every pending question, for `clio update`: same rules, and it never fails it
-        args::Command::SetupAsk => {
+        // Clio asks them in its own screen: no terminal needed, and it never fails `clio update`
+        args::Command::SetupAsk { jsonl: true } => {
+            let mut screen = protocol::Jsonl::new(std::io::stdin().lock(), std::io::stdout());
+            match machine(data) {
+                Ok(env) => questions::ask(&mut screen, &env),
+                Err(e) => setup_flow::Screen::step(
+                    &mut screen,
+                    &clio_memory::setup::plan::Step {
+                        agent: None,
+                        what: "equipo".into(),
+                        outcome: Err(e),
+                    },
+                ),
+            }
+            screen.finish();
+            return ExitCode::SUCCESS;
+        }
+        args::Command::SetupAsk { jsonl: false } => {
             let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
             if asks && let Ok(env) = machine(data) {
                 questions::ask(&mut setup_flow::Plain { asks }, &env);
@@ -832,9 +850,7 @@ fn cloud(command: &args::Command, data: &std::path::Path) -> ExitCode {
                 Err(e) => Err(e),
             }
         }
-        None => cloud_flow::guided(&mut screen, &env, || {
-            read_token("Código de enlace (`clio-memory cloud link` en el otro equipo)")
-        }),
+        None => cloud_flow::guided(&mut screen, &env),
     };
     match connected {
         Ok(cfg) => {

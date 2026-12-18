@@ -168,18 +168,70 @@ pub fn logged_in(w: &Wrangler) -> bool {
     })
 }
 
-/// `wrangler login` on the person's terminal: it opens the browser.
-pub fn login(w: &Wrangler) -> Result<(), String> {
+/// `wrangler login`: it opens the browser itself. Its output goes through a pipe (standard output
+/// may be `--protocol jsonl`'s), and the first `https://` link it prints goes to `on_url`.
+pub fn login(w: &Wrangler, on_url: &mut dyn FnMut(&str)) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
     let dir = Scratch::new(None)?;
-    let status = w
+    let mut child = w
         .command(&dir.0, &["login"])
-        .status()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("wrangler login: no se pudo correr: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("wrangler login no abrió la sesión ({status})"))
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|pipe| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        })
+    })
+    .collect();
+    drop(tx);
+    let mut said = false;
+    let mut last = Vec::new();
+    for line in rx {
+        if !said && let Some(url) = url_in(&line) {
+            on_url(url);
+            said = true;
+        }
+        last.push(line);
     }
+    readers.into_iter().for_each(|r| drop(r.join()));
+    let status = child.wait().map_err(|e| format!("wrangler login: {e}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let lines: Vec<&str> = last
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let tail = lines[lines.len().saturating_sub(2)..].join(" / ");
+    Err(format!(
+        "wrangler login no abrió la sesión ({status}): {tail}"
+    ))
+}
+
+/// The first `https://` link in `line`, up to the first space.
+fn url_in(line: &str) -> Option<&str> {
+    let start = line.find("https://")?;
+    line[start..].split_whitespace().next()
 }
 
 /// The accounts the session sees, as (name, id), from `whoami --json`.
@@ -369,6 +421,17 @@ mod tests {
             Some("https://clio-memory.ana.workers.dev")
         );
         assert_eq!(worker_url("https://example.com only"), None);
+    }
+
+    #[test]
+    fn the_login_link_is_the_first_https_word() {
+        assert_eq!(
+            url_in(
+                "Opening a link in your default browser: https://dash.cloudflare.com/oauth2/auth?a=b&c=d"
+            ),
+            Some("https://dash.cloudflare.com/oauth2/auth?a=b&c=d")
+        );
+        assert_eq!(url_in("Attempting to login via OAuth..."), None);
     }
 
     #[test]

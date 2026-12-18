@@ -76,6 +76,16 @@ pub trait Screen {
         let n = answer.trim().parse::<usize>().ok()?.checked_sub(1)?;
         (n < options.len()).then_some(n)
     }
+    /// A line that is never shown back (a link code), from the terminal without echo, or from
+    /// standard input without one.
+    fn secret(&mut self, question: &str) -> Option<String> {
+        crate::read_token(question).ok().filter(|s| !s.is_empty())
+    }
+    /// A page the person has to open (Wrangler's login): Wrangler opens the browser itself, so
+    /// a screen only says where, for when it cannot.
+    fn open_url(&mut self, url: &str) {
+        self.note(&format!("Si el navegador no se abre, entra a: {url}"));
+    }
     fn step(&mut self, step: &Step);
     /// A download of `label` starts (`total` bytes, when known): the returned function gets the
     /// bytes so far, many times a second.
@@ -817,6 +827,8 @@ mod tests {
         inputs: Vec<String>,
         /// The menus shown by `choose`, answered by number from `inputs`.
         chosen: Vec<String>,
+        /// The answer to `secret` (the link code), once; past it, a cancel.
+        secret: Option<String>,
     }
 
     impl Screen for Script {
@@ -857,6 +869,9 @@ mod tests {
                 .parse()
                 .ok()?;
             (1..=options.len()).contains(&n).then(|| n - 1)
+        }
+        fn secret(&mut self, _: &str) -> Option<String> {
+            self.secret.take()
         }
         fn step(&mut self, step: &Step) {
             self.steps.push(step.clone());
@@ -1359,12 +1374,11 @@ mod tests {
             ..Script::default()
         };
         cloud_run(&mut s, &env, false, true);
-        assert!(
-            s.notes
-                .iter()
-                .any(|n| n.contains("1. Cuenta A") && n.contains("2. Cuenta B")),
-            "{:?}",
-            s.notes
+        // the accounts are a menu of their own, after the cloud's question
+        assert_eq!(s.chosen.len(), 2, "{:?}", s.chosen);
+        assert_eq!(
+            crate::cloud_flow::key_of(&s.chosen[1]),
+            Some("cloud.account")
         );
         let cuenta = s
             .steps
@@ -1436,7 +1450,8 @@ mod tests {
     fn with_two_accounts_and_no_choice_nothing_is_created() {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
-            inputs: vec!["1".into()],
+            // create, then the account's menu cancelled (no option 0)
+            inputs: vec!["1".into(), "0".into()],
             ..Script::default()
         };
         cloud_run(&mut s, &env, false, true);
@@ -1582,8 +1597,11 @@ mod tests {
             inputs: vec!["2".into()],
             ..Script::default()
         };
-        let joined = crate::cloud_flow::guided(&mut s, &env, || Ok(cloud::link(&a.cfg)))
-            .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
+        let joined = {
+            s.secret = Some(cloud::link(&a.cfg));
+            crate::cloud_flow::guided(&mut s, &env)
+        }
+        .unwrap_or_else(|e| panic!("{e}: {:?}", s.steps));
         assert_eq!(joined.url, a.cfg.url);
         assert!(restored_engine(&env).get(kept).is_ok());
         // how to get the code is said before it is asked for

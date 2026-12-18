@@ -183,7 +183,7 @@ En esta versión **escribe un solo equipo**. Otro equipo puede traer la memoria 
 
 «Conectar» explica cómo sacar el código de enlace en el otro equipo (`clio-memory cloud link`), lo pide y sigue como en [Unir otro equipo](#unir-otro-equipo).
 
-Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. `clio update` cuenta las preguntas sin responder con `clio-memory setup --pending` y las hace con `clio-memory setup --ask`, solo en una terminal; `clio-memory setup cloud --ask` pregunta únicamente esta. Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
+Es la única pregunta que también sale con `--yes` (así corre `update` a `setup`), siempre que haya terminal. Sin terminal no se pregunta nunca. `clio update` cuenta las preguntas sin responder con `clio-memory setup --pending` y las hace con `clio-memory setup --ask`, solo en una terminal; `clio-memory setup cloud --ask` pregunta únicamente esta. Clio la hace en su propia pantalla con `clio-memory setup --ask --protocol jsonl` ([protocolo-setup.md](protocolo-setup.md)). Después de un no, no vuelve a salir; `clio-memory setup cloud` conecta la nube cuando quieras. La respuesta queda en `<datos>/cloud.json`.
 
 ### Los pasos
 

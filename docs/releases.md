@@ -17,6 +17,14 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.21.0
+
+- **Conectar otro equipo sin el código de enlace.** Si en este equipo hay `wrangler` con sesión de Cloudflare, la primera opción de la pregunta de la nube es «Sí, con mi cuenta de Cloudflare». Si en esa cuenta ya está la nube de otro equipo, este se une a ella con **su propia llave**: en la base solo queda su sha256 (tabla `device_keys`), nunca la llave, y el `CLIO_TOKEN` del Worker no se toca. Después sigue igual que al unirse con el código: trae la memoria, o en la colmena sube la suya. Si en esa cuenta no está la nube, pregunta si crearla allí o usar el código. El código de enlace sigue funcionando.
+- **El Worker acepta una llave por equipo** (versión 2 del Worker; la colmena también dice su versión). Cada despliegue anota en la base la dirección del Worker y su versión. Un Worker anterior se actualiza solo: lo despliega el `setup` del equipo que escribe o, sin tocar su clave, el del equipo que se une. Si falta la tabla, una llave de equipo recibe un no (401), no un error.
+- **El nombre del equipo ya no se pregunta.** Se usa el de la máquina; si otro equipo ya lo tiene, se le agrega `-2`, `-3`… En `--protocol jsonl` sale la clave `cloud.device` y entran `cloud.connect_account`, `cloud.no_cloud_here` y `cloud.create_here`. Antes de las llamadas a Wrangler sale un `note`, para que Clio no se quede sin nada que mostrar.
+- **`uninstall --data` borra también el enlace a la nube** (`cloud.json`, que tiene la llave, y `cloud-state.json`), la memoria apartada al unirse (`antes-de-unir/` y `memory.db.antes-de-la-colmena`) y dice cuántas escrituras sin subir se pierden. El Worker y la base siguen en Cloudflare, y la salida dice cómo borrarlos.
+- **`setup cloud --remove` avisa** que la llave propia de un equipo sigue valiendo en la nube. Todavía no hay forma de revocarla desde clio-memory.
+
 ### v0.20.0
 
 - **Clio hace las preguntas del setup en su propia pantalla.** `clio-memory setup --ask --protocol jsonl` saca cada pregunta como una línea JSON con una clave estable (`cloud.question`, `cloud.join`…) y lee las respuestas por stdin. No necesita terminal. El código de enlace llega como `secret`, nunca en argumentos. Formato en [protocolo-setup.md](protocolo-setup.md).

@@ -62,7 +62,12 @@ CREATE INDEX IF NOT EXISTS relations_target ON relations(target);
 -- The machines that upload; the first one is number 0 and the writer.
 CREATE TABLE IF NOT EXISTS devices(
     name TEXT PRIMARY KEY, number INTEGER UNIQUE, joined_at INTEGER, writer INTEGER);
--- last_op_hash, and hash:<table> for each small table the engine uploaded.
+-- Each device's own key (v0.21.0), besides the Worker's CLIO_TOKEN: only its sha256 (hex), never
+-- the key. A device's name is taken once: a second device of that name gets -2, -3…
+CREATE TABLE IF NOT EXISTS device_keys(
+    hash TEXT PRIMARY KEY, device TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
+-- last_op_hash, hash:<table> for each small table the engine uploaded, and url and
+-- worker_version, which every deploy writes (a device that joins through Wrangler reads them).
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- A small table too big for one request, piece by piece until its last piece replaces it.
 CREATE TABLE IF NOT EXISTS staged(

@@ -52,34 +52,54 @@ pub fn offer(screen: &mut dyn Screen, env: &Env, terminal: bool) {
         Err(e) => {
             let _ = step(screen, "nube", Err(e));
         }
-        Ok(Answer::Unasked) => match screen.choose(QUESTION, &[CREATE, JOIN, NONE], 2) {
-            Some(0) => {
-                let _ = connect(screen, env);
-            }
-            Some(1) => {
-                let _ = join_by_code(screen, env);
-            }
-            Some(_) => match cloud::decline(&env.data) {
-                Ok(()) => screen.note(
-                    "No se sube nada a la nube; `clio-memory setup cloud` la conecta cuando quieras.",
-                ),
-                Err(e) => {
-                    let _ = step(screen, "nube", Err(e));
-                }
-            },
-            // cancelled: asked again next time
-            None => {}
-        },
+        Ok(Answer::Unasked) => ask(screen, env),
         Ok(Answer::Yes(cfg)) => {
             let seen = cloud::state(&env.data).worker_version;
-            let version = seen.or_else(|| version_of(&ask_state(&curl_of(env), &cfg, 10).ok()?));
+            let version = seen.or_else(|| {
+                let state = ask_state(&curl_of(env), &cfg, 10).ok()?;
+                if cfg.hive {
+                    Some(hive_version(&state))
+                } else {
+                    version_of(&state)
+                }
+            });
             if version.is_some_and(|v| v < WORKER_VERSION) {
-                screen.note("El Worker de tu nube es de una versión anterior: se despliega el de esta.");
+                screen.note(
+                    "El Worker de tu nube es de una versión anterior: se despliega el de esta.",
+                );
                 let _ = connect(screen, env);
             }
         }
         Ok(Answer::No) => {}
     }
+}
+
+/// The cloud's question, never answered before: its answer is done here.
+fn ask(screen: &mut dyn Screen, env: &Env) {
+    let first = own(screen, env);
+    match screen.choose(QUESTION, &[first, JOIN, NONE], 2) {
+        Some(0) => {
+            let _ = connect_as(screen, env, first == CONNECT_ACCOUNT);
+        }
+        Some(1) => {
+            let _ = join_by_code(screen, env);
+        }
+        Some(_) => match cloud::decline(&env.data) {
+            Ok(()) => screen.note(
+                "No se sube nada a la nube; `clio-memory setup cloud` la conecta cuando quieras.",
+            ),
+            Err(e) => {
+                let _ = step(screen, "nube", Err(e));
+            }
+        },
+        // cancelled: asked again next time
+        None => {}
+    }
+}
+
+/// A hive's Worker version: its state says it from version 2 on; one that does not is version 1.
+fn hive_version(state: &Value) -> u32 {
+    version_of(state).unwrap_or(1)
 }
 
 fn version_of(state: &Value) -> Option<u32> {
@@ -165,8 +185,29 @@ pub(crate) fn hostname() -> String {
 
 /// The menu's options: a cloud of its own, the one another device has, none.
 pub(crate) const CREATE: &str = "Sí, crear mi nube en Cloudflare (es mi primer equipo)";
+/// In place of `CREATE` when Wrangler already has a session here: the cloud in that account is
+/// found and used (this device gets its own key), or one is made there.
+pub(crate) const CONNECT_ACCOUNT: &str =
+    "Sí, con mi cuenta de Cloudflare (usa la nube que ya tengo ahí, o crea una)";
 pub(crate) const JOIN: &str = "Conectar a la nube que ya tengo en otro equipo";
 pub(crate) const NONE: &str = "No, la memoria se queda solo en este equipo";
+
+/// The menu's first option: `CONNECT_ACCOUNT` when `wrangler` is on the `PATH` with a session
+/// (only `whoami`, no browser, no `npx` download), else `CREATE`. Both go to `connect`.
+fn own(screen: &mut dyn Screen, env: &Env) -> &'static str {
+    let path = std::env::join_paths(&env.path).unwrap_or_default();
+    match wrangler::find_wrangler(&path) {
+        Some(w) if w.prefix.is_empty() => {
+            screen.note("Buscando tu sesión de Cloudflare…");
+            if wrangler::logged_in(&w) {
+                CONNECT_ACCOUNT
+            } else {
+                CREATE
+            }
+        }
+        _ => CREATE,
+    }
+}
 
 /// How to get the link code, said before it is asked for.
 const HOW_TO_LINK: &str = "Para conectar este equipo necesitas el código de enlace de tu otro equipo. Allí, en una terminal, corre:\n\n    clio-memory cloud link\n\nCopia la línea que muestra (empieza por https:// y lleva un #) y pégala aquí. Es la llave de tu memoria: llévala tú, no la mandes por chat ni por correo.";
@@ -183,8 +224,9 @@ fn join_hint(other: &str) -> String {
 /// `--url`. A device already connected goes on to `connect`.
 pub fn guided(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     if !matches!(cloud::load(&env.data), Ok(Answer::Yes(_))) {
-        match screen.choose(MENU, &[CREATE, JOIN], 0) {
-            Some(0) => {}
+        let first = own(screen, env);
+        match screen.choose(MENU, &[first, JOIN], 0) {
+            Some(0) => return connect_as(screen, env, first == CONNECT_ACCOUNT),
             Some(_) => return join_by_code(screen, env),
             None => return fail(screen, "nube", "cancelado: no se cambió nada"),
         }
@@ -212,7 +254,9 @@ fn join_by_code(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
 const MENU: &str = "¿Qué quieres hacer?";
 const CODE: &str = "Código de enlace";
 const ACCOUNT: &str = "¿En cuál de tus cuentas de Cloudflare va la nube?";
-const DEVICE: &str = "¿Con qué nombre aparece este equipo en la nube?";
+const NO_CLOUD_HERE: &str =
+    "No hay una nube de clio-memory en esta cuenta de Cloudflare. ¿Qué hago?";
+const CREATE_HERE: &str = "Crearla en esta cuenta (es mi primer equipo)";
 const UPLOAD_ANYWAY: &str = "¿Subir la memoria igual?";
 const SET_ASIDE_OWN: &str = "¿Apartarla y traer la memoria de la nube?";
 const WITHOUT_SECRETS: &str = "¿restaurar sin";
@@ -224,12 +268,14 @@ pub fn key_of(text: &str) -> Option<&'static str> {
     [
         (QUESTION, "cloud.question"),
         (CREATE, "cloud.create"),
+        (CONNECT_ACCOUNT, "cloud.connect_account"),
+        (NO_CLOUD_HERE, "cloud.no_cloud_here"),
+        (CREATE_HERE, "cloud.create_here"),
         (JOIN, "cloud.join"),
         (NONE, "cloud.none"),
         (MENU, "cloud.menu"),
         (CODE, "cloud.link_code"),
         (ACCOUNT, "cloud.account"),
-        (DEVICE, "cloud.device"),
         (UPLOAD_ANYWAY, "cloud.upload_secrets"),
         (SET_ASIDE_OWN, "cloud.set_aside"),
         (WITHOUT_SECRETS, "cloud.restore_without_secrets"),
@@ -245,6 +291,12 @@ pub fn key_of(text: &str) -> Option<&'static str> {
 /// step looks first at whether it is done: a `cloud.json` whose Worker answers at this version
 /// needs nothing deployed; an existing database is reused; its token and its device stay.
 pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
+    connect_as(screen, env, false)
+}
+
+/// `connect`; `from_account` when the person chose `CONNECT_ACCOUNT`: an account without the
+/// cloud asks first whether to make it there (the cloud may be in another account).
+fn connect_as(screen: &mut dyn Screen, env: &Env, from_account: bool) -> Result<Config, String> {
     let data = &env.data;
     let curl = curl_of(env);
     let saved = match cloud::load(data) {
@@ -254,7 +306,8 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     };
     match &saved {
         Some(cfg) => match ask_state(&curl, cfg, 30) {
-            Ok(state) if cfg.hive => {
+            // a hive whose state says no version is of before device keys: deployed again below
+            Ok(state) if cfg.hive && hive_version(&state) >= WORKER_VERSION => {
                 step(
                     screen,
                     "Worker",
@@ -317,7 +370,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
     };
     let device = match &saved {
         Some(cfg) => cfg.device.clone(),
-        None => ask_device(screen, &cloud::device_name(&hostname()))?,
+        None => cloud::device_name(&hostname()),
     };
 
     let id = match wrangler::database_id(&w) {
@@ -333,13 +386,23 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             // Without a `cloud.json`, an empty log that names this device (a claim whose
             // `cloud.json` was lost, or removed with `--remove`) is this device's to use. With
             // one, a D1 with nobody writing can be another account's: `--remove` first.
-            let ours = local_mark(data, head.last_op) == head.last_op_hash
-                && match (&saved, &head.writer) {
-                    (Some(cfg), Some(writer)) => *writer == cfg.device,
-                    (Some(_), None) => false,
-                    (None, None) => true,
-                    (None, Some(writer)) => *writer == device,
-                };
+            // A device joined to the hive: the hive, which copies into D1 as «colmena», is its
+            // cloud (its own log is not D1's).
+            let our_hive = saved.as_ref().is_some_and(|c| c.hive)
+                && head.writer.as_deref() == Some(HIVE_WRITER);
+            let ours = our_hive
+                || local_mark(data, head.last_op) == head.last_op_hash
+                    && match (&saved, &head.writer) {
+                        (Some(cfg), Some(writer)) => *writer == cfg.device,
+                        (Some(_), None) => false,
+                        (None, None) => true,
+                        (None, Some(writer)) => *writer == device,
+                    };
+            // a cloud another device keeps, in this account: this one joins it with a key of its own
+            if !ours && saved.is_none() && head.writer.is_some() {
+                let hive = head.writer.as_deref() == Some(HIVE_WRITER);
+                return join_by_account(screen, env, &w, &id, &head, hive);
+            }
             if !ours && head.writer.as_deref() == Some(HIVE_WRITER) {
                 return fail(
                     screen,
@@ -397,6 +460,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
                 ),
             );
         }
+        Ok(None) if from_account && !create_here(screen)? => return join_by_code(screen, env),
         Ok(None) => match wrangler::create_database(&w) {
             Ok(id) => {
                 step(screen, "base", Ok(format!("{} creada", wrangler::NAME)))?;
@@ -412,10 +476,25 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
             Err(e) => return fail(screen, "Worker", e),
         },
     };
-    let deployed = if hive_wanted() {
-        wrangler::deploy_hive(&w, &id, &token)
+    // A device that joined with a key of its own deploys again without setting the secret: its
+    // key is not the Worker's, and the devices that hold the Worker's own must keep it.
+    let own_key = match &saved {
+        Some(_) => match wrangler::has_key(&w, &id, &wrangler::key_hash(&token)) {
+            Ok(own) => own,
+            Err(e) => return fail(screen, "llave", e),
+        },
+        None => false,
+    };
+    let how = wrangler::Deploy {
+        token: (!own_key).then_some(token.as_str()),
+        url: saved.as_ref().map(|c| c.url.as_str()),
+    };
+    // a hive already connected is deployed again as a hive
+    let hive = hive_wanted() || saved.as_ref().is_some_and(|c| c.hive);
+    let deployed = if hive {
+        wrangler::deploy_hive(&w, &id, how)
     } else {
-        wrangler::deploy(&w, &id, &token)
+        wrangler::deploy(&w, &id, how)
     };
     let printed = match deployed {
         Ok(url) => {
@@ -432,7 +511,7 @@ pub fn connect(screen: &mut dyn Screen, env: &Env) -> Result<Config, String> {
         token,
         device,
         account: w.account.clone(),
-        hive: hive_wanted(),
+        hive,
     };
     match ask_state(&curl, &cfg, 30) {
         Ok(state) if cfg.hive => finish_hive(screen, env, &curl, cfg, &state),
@@ -471,28 +550,185 @@ pub fn join(
         Ok(_) => None,
         Err(e) => return fail(screen, "nube", e),
     };
-    let device = match saved {
-        Some(cfg) => cfg.device,
-        None => {
-            secrets(screen, &env.data)?;
-            ask_device(screen, &cloud::device_name(&hostname()))?
-        }
-    };
-    // joined with the link code: this device never deploys
-    let cfg = Config {
-        url,
-        token,
-        device,
+    let named = saved.as_ref().map(|cfg| cfg.device.clone());
+    if saved.is_none() {
+        secrets(screen, &env.data)?;
+    }
+    join_as(screen, env, &url, &token, named, hive_wanted())
+}
+
+/// `join` once the link is read: `device` is this device's name when it already has one (its
+/// `cloud.json`, or the key it just got); without one, the machine's, beside the cloud's writer.
+fn join_as(
+    screen: &mut dyn Screen,
+    env: &Env,
+    url: &str,
+    token: &str,
+    device: Option<String>,
+    hive: bool,
+) -> Result<Config, String> {
+    // joined with the link code or a key of its own: this device never deploys
+    let mut cfg = Config {
+        url: url.to_owned(),
+        token: token.to_owned(),
+        device: device.clone().unwrap_or_default(),
         account: None,
-        hive: hive_wanted(),
+        hive,
     };
     let curl = curl_of(env);
-    match ask_state(&curl, &cfg, 30) {
-        Ok(state) if cfg.hive => finish_hive(screen, env, &curl, cfg, &state),
-        Ok(state) => finish(screen, &env.data, &curl, cfg, &state),
-        Err(e) => fail(screen, "nube", format!("{e}: no se guardó nada")),
+    let state = match ask_state(&curl, &cfg, 30) {
+        Ok(state) => state,
+        Err(e) => return fail(screen, "nube", format!("{e}: no se guardó nada")),
+    };
+    if device.is_none() {
+        // a machine named like the cloud's writer would take its place: it gets `-2`
+        let writer = state["writer"].as_str().unwrap_or_default();
+        cfg.device = device_beside(screen, writer, cloud::device_name(&hostname()))?;
+    }
+    if cfg.hive {
+        finish_hive(screen, env, &curl, cfg, &state)
+    } else {
+        finish(screen, &env.data, &curl, cfg, &state)
     }
 }
+
+/// With `CONNECT_ACCOUNT` chosen and no cloud in the account: making one there, or the link
+/// (the cloud may be in another account). `true` to make it.
+fn create_here(screen: &mut dyn Screen) -> Result<bool, String> {
+    match screen.choose(NO_CLOUD_HERE, &[CREATE_HERE, JOIN], 0) {
+        Some(0) => Ok(true),
+        Some(_) => Ok(false),
+        None => fail(screen, "nube", "cancelado: no se creó nada"),
+    }
+}
+
+/// The cloud another device keeps in this account, joined through Wrangler without the link: a
+/// key of this device's own (only its sha256 goes into D1, `device_keys`, under a name no other
+/// device holds), the Worker deployed again only when it is older than this binary's (its
+/// `CLIO_TOKEN` untouched), then the same join as with the link: the restore, or the hive.
+fn join_by_account(
+    screen: &mut dyn Screen,
+    env: &Env,
+    w: &Wrangler,
+    id: &str,
+    head: &wrangler::D1Head,
+    hive: bool,
+) -> Result<Config, String> {
+    let other = crate::output::from_cloud(head.writer.as_deref().unwrap_or_default());
+    step(
+        screen,
+        "base",
+        Ok(format!(
+            "{} ya está en tu cuenta, con la memoria de «{other}»: este equipo se une con su propia llave",
+            wrangler::NAME
+        )),
+    )?;
+    if head.worker_version.is_some_and(|v| v > WORKER_VERSION) {
+        return fail(
+            screen,
+            "Worker",
+            "la nube de tu cuenta es de una versión más nueva de clio-memory: actualízalo aquí (`clio-memory update`) y vuelve a correrlo",
+        );
+    }
+    let current = head.worker_version.is_some_and(|v| v >= WORKER_VERSION) && head.url.is_some();
+    if !current && hive && !wrangler::has_hive() {
+        return fail(
+            screen,
+            "Worker",
+            format!(
+                "la colmena de tu cuenta es de una versión anterior y este clio-memory no la trae para actualizarla: elige «{JOIN}» (el código sale de `clio-memory cloud link` en un equipo de la colmena)"
+            ),
+        );
+    }
+    screen.note("Preparando la llave de este equipo en tu cuenta de Cloudflare…");
+    if let Err(e) = wrangler::apply_schema(w, id) {
+        return fail(screen, "base", e);
+    }
+    let token = match cloud::new_token() {
+        Ok(t) => t,
+        Err(e) => return fail(screen, "llave", e),
+    };
+    let hash = wrangler::key_hash(&token);
+    let writer = head.writer.clone().unwrap_or_default();
+    let host = cloud::device_name(&hostname());
+    let names = cloud::device_names(&host).filter(|n| *n != writer);
+    let device = match wrangler::add_key(w, id, &hash, names) {
+        Ok(name) => name,
+        Err(e) => return fail(screen, "llave", e),
+    };
+    step(
+        screen,
+        "llave",
+        Ok(format!(
+            "este equipo entra con su propia llave, como «{}»",
+            crate::output::from_cloud(&device)
+        )),
+    )?;
+    let url = match (&head.url, current) {
+        (Some(url), true) => url.clone(),
+        _ => {
+            let how = wrangler::Deploy {
+                token: None,
+                url: head.url.as_deref(),
+            };
+            let deployed = if hive {
+                wrangler::deploy_hive(w, id, how)
+            } else {
+                wrangler::deploy(w, id, how)
+            };
+            match deployed {
+                Ok(printed) => {
+                    step(
+                        screen,
+                        "Worker",
+                        Ok(format!("actualizado en {printed} (su clave no se tocó)")),
+                    )?;
+                    head.url.clone().unwrap_or(printed)
+                }
+                Err(e) => return fail(screen, "Worker", e),
+            }
+        }
+    };
+    // a Worker just deployed, or a key just written, may take a moment to be seen
+    let probe = Config {
+        url: url.clone(),
+        token: token.clone(),
+        device: device.clone(),
+        account: None,
+        hive,
+    };
+    let curl = curl_of(env);
+    let mut tries = 0;
+    while let Err(e) = ask_state(&curl, &probe, 30) {
+        tries += 1;
+        if tries >= KEY_TRIES {
+            return fail(
+                screen,
+                "llave",
+                format!(
+                    "{e}: la nube de tu cuenta no acepta todavía la llave de este equipo; vuelve a correr `clio-memory setup cloud` en un momento"
+                ),
+            );
+        }
+        std::thread::sleep(KEY_WAIT);
+    }
+    if hive {
+        secrets(screen, &env.data)?;
+        join_as(screen, env, &url, &token, Some(device), true)
+    } else {
+        restore_as(
+            screen,
+            env,
+            || Ok(format!("{url}#{token}")),
+            false,
+            Some(device),
+        )
+    }
+}
+
+/// How many times, and how far apart, a key just written is tried before giving up.
+const KEY_TRIES: u32 = 10;
+const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A Worker that answered: whose memory it keeps, then `cloud.json` and the first upload.
 fn finish(
@@ -797,14 +1033,6 @@ fn account(screen: &mut dyn Screen, w: &Wrangler) -> Result<Option<String>, Stri
     }
 }
 
-/// Step 3: this machine's name in the cloud, cleaned like an agent's signature.
-fn ask_device(screen: &mut dyn Screen, default: &str) -> Result<String, String> {
-    match screen.input(DEVICE, default) {
-        Some(name) => Ok(cloud::device_name(&name)),
-        None => fail(screen, "nube", "cancelado: no se cambió nada"),
-    }
-}
-
 /// Before anything goes up: the memories that look like they carry a secret, and a no by default.
 fn secrets(screen: &mut dyn Screen, data: &Path) -> Result<(), String> {
     let (found, in_log) = match cloud::tainted(data) {
@@ -871,6 +1099,17 @@ pub fn restore(
     code: impl FnOnce() -> Result<String, String>,
     allow_http: bool,
 ) -> Result<Config, String> {
+    restore_as(screen, env, code, allow_http, None)
+}
+
+/// `restore`, as `device` when this device already has its name (the key it just got).
+fn restore_as(
+    screen: &mut dyn Screen,
+    env: &Env,
+    code: impl FnOnce() -> Result<String, String>,
+    allow_http: bool,
+    device: Option<String>,
+) -> Result<Config, String> {
     use clio_memory::cloud::restore as r;
     let data = &env.data;
     // a write-ahead log without its file goes aside too: a new memory.db beside it can break
@@ -924,7 +1163,10 @@ pub fn restore(
             return fail(screen, "memoria", "cancelado: no se tocó nada");
         }
     }
-    cfg.device = device_beside(screen, &writer, cloud::device_name(&hostname()))?;
+    cfg.device = match device {
+        Some(name) => name,
+        None => device_beside(screen, &writer, cloud::device_name(&hostname()))?,
+    };
     let left_out = fetched.tainted.len();
     let in_log: Vec<(i64, String)> = fetched
         .tainted
@@ -1092,7 +1334,7 @@ pub(crate) fn start_again() -> String {
 }
 
 /// Where `restore` sets aside the memory a device already had.
-const ASIDE: &str = "antes-de-unir";
+pub(crate) const ASIDE: &str = "antes-de-unir";
 
 /// `memory.db` and its `-wal` and `-shm` into `ASIDE/<now>/`, so no earlier one is overwritten.
 fn set_aside(data: &Path) -> Result<PathBuf, String> {
@@ -1129,41 +1371,29 @@ fn stays_in_the_cloud(n: usize) -> String {
     )
 }
 
-/// A name for this device other than `writer`'s, `default` first: two devices with one name
-/// could not be told apart in the cloud. `<name>-2` is offered next, shortened so the cleaning
-/// cannot cut the `-2` off; a default that still is the writer's is refused, not asked forever.
+/// A name for this device other than `writer`'s, without asking: `name`, else `<name>-2`
+/// (shortened so the cleaning cannot cut the `-2` off). Two devices with one name could not be
+/// told apart in the cloud; a name that still cannot differ is refused.
 pub(crate) fn device_beside(
     screen: &mut dyn Screen,
     writer: &str,
-    mut default: String,
+    name: String,
 ) -> Result<String, String> {
-    loop {
-        let name = ask_device(screen, &default)?;
-        if name != writer {
-            return Ok(name);
-        }
-        let mut stem = name;
-        default = loop {
-            let next = cloud::device_name(&format!("{stem}-2"));
-            if next.ends_with("-2") || stem.is_empty() {
-                break next;
-            }
-            stem.pop();
-        };
-        let shown = crate::output::from_cloud(writer);
-        if default == writer {
-            return fail(
-                screen,
-                "nube",
-                format!(
-                    "«{shown}» es el equipo que ya escribe en esta nube y este equipo necesita otro nombre: no se escribió nada"
-                ),
-            );
-        }
-        screen.note(&format!(
-            "«{shown}» es el equipo que ya escribe en esta nube: este necesita otro nombre."
-        ));
+    if name != writer {
+        return Ok(name);
     }
+    let next = cloud::numbered_name(&name, 2);
+    if next == writer {
+        let shown = crate::output::from_cloud(writer);
+        return fail(
+            screen,
+            "nube",
+            format!(
+                "«{shown}» es el equipo que ya escribe en esta nube y este equipo necesita otro nombre: no se escribió nada"
+            ),
+        );
+    }
+    Ok(next)
 }
 
 /// What a pass came to, in a line: `Err` when it did not reach the cloud.
@@ -1247,6 +1477,7 @@ pub fn remove(data: &Path) -> Result<Vec<String>, String> {
         format!("  wrangler delete --name {}", wrangler::NAME),
         format!("  wrangler d1 delete {}", wrangler::NAME),
         "Si no los borras, `clio-memory setup cloud` vuelve a usarlos.".into(),
+        "Si este equipo entró con su propia llave, esa llave sigue valiendo en la nube (está en la tabla device_keys de la base).".into(),
     ])
 }
 

@@ -1369,16 +1369,21 @@ mod tests {
     fn with_two_accounts_the_chosen_one_gets_the_cloud() {
         let (_t, env, bin) = two_accounts();
         let mut s = Script {
-            // the cloud's question first (create), then the account
-            inputs: vec!["1".into(), "2".into()],
+            // the cloud's question first (with my account, as Wrangler has a session), then the
+            // account, then making it there (that account has no cloud yet)
+            inputs: vec!["1".into(), "2".into(), "1".into()],
             ..Script::default()
         };
         cloud_run(&mut s, &env, false, true);
         // the accounts are a menu of their own, after the cloud's question
-        assert_eq!(s.chosen.len(), 2, "{:?}", s.chosen);
+        assert_eq!(s.chosen.len(), 3, "{:?}", s.chosen);
         assert_eq!(
             crate::cloud_flow::key_of(&s.chosen[1]),
             Some("cloud.account")
+        );
+        assert_eq!(
+            crate::cloud_flow::key_of(&s.chosen[2]),
+            Some("cloud.no_cloud_here")
         );
         let cuenta = s
             .steps

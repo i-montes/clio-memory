@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import wasm from "../pkg/clio_memory_hive_bg.wasm";
 import { initSync, Hive } from "../pkg/clio_memory_hive.js";
-import { authorized, state, putTables, postOps, setWriter, exportPage, HttpError } from "../../worker.js";
+import { authorized, state, putTables, postOps, setWriter, exportPage, HttpError, WORKER_VERSION } from "../../worker.js";
 
 initSync({ module: wasm });
 
@@ -141,7 +141,7 @@ const ROUTES = new Set(["GET /v1/state", "GET /v1/copy", "POST /v1/call", "POST 
 
 export default {
   async fetch(request, env) {
-    if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
+    if (!(await authorized(request, env))) return json({ error: "unauthorized" }, 401);
     const { pathname } = new URL(request.url);
     const protocol = request.headers.get("x-clio-protocol");
     // A machine of delivery 1 speaks protocol 1: it is told to update, and nothing is written.
@@ -157,6 +157,10 @@ export default {
         return json({ error: String(e?.message ?? e) }, 500);
       }
     }
-    return env.MEMORY.get(env.MEMORY.idFromName("memoria")).fetch(request);
+    const out = await env.MEMORY.get(env.MEMORY.idFromName("memoria")).fetch(request);
+    // The hive's state says its Worker's version too, as delivery 1's does: `setup` deploys it
+    // again when it is older than the binary's (device keys came in version 2).
+    if (pathname === "/v1/state" && out.ok) return json({ ...(await out.json()), worker_version: WORKER_VERSION });
+    return out;
   },
 };

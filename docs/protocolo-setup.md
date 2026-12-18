@@ -26,8 +26,15 @@ Los `text` están en español. `key` es estable y es lo que Clio debe usar para 
 
 Claves de hoy:
 
-- **Preguntas:** `cloud.question` (la de la nube), `cloud.link_code` (secret), `cloud.account`, `cloud.device`, `cloud.upload_secrets`, `cloud.set_aside`, `cloud.restore_without_secrets` y `cloud.take_over`.
-- **Opciones de `cloud.question`:** `cloud.create`, `cloud.join` y `cloud.none`.
+- **Preguntas:** `cloud.question` (la de la nube), `cloud.menu` (la de `setup cloud`), `cloud.link_code` (secret), `cloud.account`, `cloud.no_cloud_here`, `cloud.upload_secrets`, `cloud.set_aside`, `cloud.restore_without_secrets` y `cloud.take_over`.
+- **Opciones de `cloud.question`:** la primera es `cloud.connect_account` si hay `wrangler` en el `PATH` con sesión de Cloudflare, o `cloud.create` si no; luego `cloud.join` y `cloud.none`. `cloud.menu` tiene las dos primeras.
+- **Opciones de `cloud.no_cloud_here`:** `cloud.create_here` y `cloud.join`. Sale tras `cloud.connect_account` cuando la cuenta elegida no tiene la nube.
+
+Desde la v0.21.0:
+
+- `cloud.device` ya no existe. El equipo toma el nombre de la máquina; si otro equipo ya lo tiene, se le agrega `-2`, `-3`…
+- Antes de mirar si hay sesión de Wrangler, sale un `note` («Buscando tu sesión de Cloudflare…»), y también antes de preparar la llave del equipo. Así Clio tiene algo que mostrar mientras corre Wrangler.
+- `cloud.connect_account` usa la nube que ya está en la cuenta de Cloudflare sin pedir el código de enlace. El equipo recibe su propia llave, y en la base solo queda su sha256. Si la cuenta no tiene la nube, pregunta `cloud.no_cloud_here`.
 
 ## Lo que entra (stdin, una línea JSON por respuesta)
 
@@ -44,6 +51,7 @@ Claves de hoy:
 
 ```
 → {"kind":"hello","protocol":1}
+→ {"kind":"note","text":"Buscando tu sesión de Cloudflare…"}
 → {"kind":"choose","id":1,"key":"cloud.question","text":"¿Guardar tu memoria también en Cloudflare? …","options":[{"key":"cloud.create",…},{"key":"cloud.join",…},{"key":"cloud.none",…}],"default":2}
 ← {"id":1,"answer":1}
 → {"kind":"note","text":"Para conectar este equipo necesitas el código de enlace …"}

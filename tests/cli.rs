@@ -1343,12 +1343,21 @@ fn uninstall_data_deletes_only_the_memorys_files() {
         "memory.db-shm",
         "memory.db.lock",
         "memory.db.sleep.lock",
+        // the cloud's link (it holds the key) and its state
+        "cloud.json",
+        "cloud-state.json",
+        // the file a join to the hive set aside
+        "memory.db.antes-de-la-colmena",
+        "memory.db.antes-de-la-colmena-wal",
     ];
     for name in ours {
         std::fs::write(m.data.join(name), "de la memoria").unwrap();
     }
     std::fs::create_dir_all(m.data.join("sleep")).unwrap();
     std::fs::write(m.data.join("sleep/state.json"), "{}").unwrap();
+    // the memory a join set aside
+    std::fs::create_dir_all(m.data.join("antes-de-unir/1")).unwrap();
+    std::fs::write(m.data.join("antes-de-unir/1/memory.db"), "de antes").unwrap();
     // ...beside what Clio keeps in the same folder.
     let foreign = [
         ("vault.bin", &b"\x00secreto\xff"[..]),
@@ -1367,6 +1376,13 @@ fn uninstall_data_deletes_only_the_memorys_files() {
         assert!(!m.data.join(name).exists(), "{name}");
     }
     assert!(!m.data.join("sleep").exists());
+    assert!(!m.data.join("antes-de-unir").exists());
+    // what stays in Cloudflare is said, with how to delete it
+    assert!(
+        out(&o).contains("wrangler d1 delete clio-memory"),
+        "{}",
+        out(&o)
+    );
     for (name, bytes) in foreign {
         assert_eq!(std::fs::read(m.data.join(name)).unwrap(), bytes, "{name}");
     }

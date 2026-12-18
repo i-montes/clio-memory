@@ -255,6 +255,10 @@ mod tests {
             key_of("¿Este equipo pasa a ser el que escribe? «ark» dejará de subir."),
             Some("cloud.take_over")
         );
+        assert_eq!(
+            key_of(crate::cloud_flow::CONNECT_ACCOUNT),
+            Some("cloud.connect_account")
+        );
         assert_eq!(key_of("Cuenta A"), None);
     }
 }

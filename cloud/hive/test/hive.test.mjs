@@ -38,6 +38,7 @@ assert.equal(r.body.protocol, 2);
 
 r = await req("GET", "/v1/state");
 assert.equal(r.status, 200);
+assert.equal(r.body.worker_version, 2, "the hive says its Worker's version");
 assert.equal(r.body.protocol, 2);
 assert.equal(r.body.model, MODEL);
 const seq0 = r.body.seq;

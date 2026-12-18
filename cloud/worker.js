@@ -2,7 +2,7 @@
 // in D1. Runs on Cloudflare Workers: no node: imports here.
 
 const PROTOCOL = 1;
-const WORKER_VERSION = 1;
+const WORKER_VERSION = 2;
 const EXPORT_FORMAT = 'clio-memory-export';
 const EXPORT_FORMAT_VERSION = '1.1.0';
 const SCHEMA_VERSION = 2;
@@ -66,10 +66,41 @@ function sameToken(a, b) {
   return diff === 0;
 }
 
-export function authorized(request, env) {
-  const m = /^Bearer (.*)$/.exec(request.headers.get('authorization') ?? '');
-  return Boolean(env.CLIO_TOKEN) && m !== null && sameToken(m[1], env.CLIO_TOKEN);
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+// Device keys found in D1 lately, by their hash: a call of the hive does not read D1 each time.
+// Only a key that was found is kept; a wrong one reads D1 every time.
+const KNOWN_FOR_MS = 60_000;
+const known = new Map();
+
+// The Worker's CLIO_TOKEN, or a device's own key (its sha256 in device_keys). A database without
+// that table yet (an older schema, or a deploy before its schema) knows no device key: a no.
+export async function authorized(request, env) {
+  const m = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '');
+  if (m === null) return false;
+  if (env.CLIO_TOKEN && sameToken(m[1], env.CLIO_TOKEN)) return true;
+  if (!env.DB) return false;
+  const hash = await sha256Hex(m[1]);
+  const seen = known.get(hash);
+  if (seen !== undefined && Date.now() - seen < KNOWN_FOR_MS) return true;
+  let row = null;
+  try {
+    row = await env.DB.prepare('SELECT 1 AS ok FROM device_keys WHERE hash = ?').bind(hash).first();
+  } catch {
+    return false;
+  }
+  if (row === null) {
+    known.delete(hash);
+    return false;
+  }
+  known.set(hash, Date.now());
+  return true;
+}
+
+export { WORKER_VERSION };
 
 // The keys whose integers may go past ±2^53 (times and quotas, which an import can set). Ids and
 // links must be safe integers: a record with another one is refused.
@@ -439,7 +470,7 @@ const ROUTES = {
 
 export default {
   async fetch(request, env) {
-    if (!authorized(request, env)) return json({ error: 'unauthorized' }, 401);
+    if (!(await authorized(request, env))) return json({ error: 'unauthorized' }, 401);
     const protocol = request.headers.get('x-clio-protocol');
     if (protocol !== null && protocol !== String(PROTOCOL)) return json({ error: 'protocol', protocol: PROTOCOL }, 426);
     const url = new URL(request.url);

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::temis::{check_url_of, remove_file, write_private};
 
 pub const PROTOCOL: u32 = 1;
-pub const WORKER_VERSION: u32 = 1;
+pub const WORKER_VERSION: u32 = 2;
 /// What the hive speaks (delivery 2): one engine in the cloud answers every tool call.
 pub const HIVE_PROTOCOL: u32 = 2;
 
@@ -144,6 +144,28 @@ pub fn device_name(raw: &str) -> String {
         n if n.is_empty() => "equipo".into(),
         n => n,
     }
+}
+
+/// `name` with the number `n` after it (`<name>-<n>`), shortened first so the cleaning cannot cut
+/// the number off; `n` 1 is the name itself.
+pub fn numbered_name(name: &str, n: u32) -> String {
+    if n <= 1 {
+        return device_name(name);
+    }
+    let end = format!("-{n}");
+    let mut stem = device_name(name);
+    loop {
+        let next = device_name(&format!("{stem}{end}"));
+        if next.ends_with(&end) || stem.is_empty() {
+            return next;
+        }
+        stem.pop();
+    }
+}
+
+/// The names this machine tries in the cloud, in order: its own, then `-2`, `-3`… up to `-50`.
+pub fn device_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    (1..=50).map(move |n| numbered_name(name, n))
 }
 
 /// What a person carries to another machine.

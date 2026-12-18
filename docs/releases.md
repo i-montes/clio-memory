@@ -17,6 +17,17 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.21.2
+
+Lo que encontró la prueba contra Cloudflare de verdad (un Worker y una colmena de la v0.20.0, actualizados por un equipo de la v0.21.1 que se une por Wrangler):
+
+- **El nombre repetido ya pasa a `-2`, `-3`… también en Cloudflare.**
+  - Con `--json`, Wrangler da el motivo de un error como JSON en stdout («UNIQUE constraint failed: device_keys.device»), y clio-memory solo leía las últimas líneas. Un segundo equipo con el mismo hostname fallaba en vez de numerarse.
+  - Pasaba lo mismo con «no such table», que `has_key` espera de una base anterior a las llaves. Por eso el equipo que escribe no podía actualizar su nube v1.
+  - El Wrangler falso de las pruebas ahora responde como el real.
+- **Unirse a la colmena detiene el demonio que ya corría.** Seguía contestando desde el archivo de este equipo, porque no leyó la colmena al arrancar. Lo que se guardaba después de unirse se quedaba aquí. La nube clásica ya lo detenía.
+- **`antes-de-unir/` y sus carpetas son 0700,** como el resto de la carpeta de datos. También se cierran las que dejó una versión anterior con 0755. El `clio doctor` de Clio las marcaba.
+
 ### v0.21.1
 
 - **Un intento fallido de unirse por Wrangler no deja su llave en la nube.**

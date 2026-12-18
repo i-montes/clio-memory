@@ -251,7 +251,15 @@ fn aside(data: &Path) -> PathBuf {
         .map(|e| e.unwrap().path())
         .collect();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
-    dirs.pop().unwrap()
+    let dir = dirs.pop().unwrap();
+    // only its owner reads them, as the rest of the data folder
+    #[cfg(unix)]
+    for d in [&dir, &data.join("antes-de-unir")] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", d.display());
+    }
+    dir
 }
 
 #[test]

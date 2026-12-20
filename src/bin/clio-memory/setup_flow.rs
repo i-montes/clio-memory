@@ -1544,6 +1544,7 @@ mod tests {
                     valid_to: None,
                     title: title.map(str::to_owned),
                     category: None,
+                    channel: None,
                 })
                 .expect("propose")
                 .memory

@@ -180,7 +180,7 @@ Un agente usa la memoria por las herramientas MCP `memory_*` o, si no las tiene,
 
 | Herramienta | Orden | Qué hace |
 |---|---|---|
-| `memory_search`, `memory_get`, `memory_timeline`, `memory_context` | `m search TEXT [--limit N]`, `m get ID`, `m timeline ID [--before N] [--after N]`, `m context` | Leen (datos marcados, con presupuesto) |
+| `memory_search`, `memory_get`, `memory_timeline`, `memory_context` | `m search TEXT [--limit N] [--channel C]`, `m get ID`, `m timeline ID [--before N] [--after N]`, `m context` | Leen (datos marcados, con presupuesto) |
 | `memory_save` | `m save [--kind semantic\|procedural] [--title T] [--category C] [--project-only] TEXT` | Guarda un recuerdo, activo en el acto (`memory_propose`, su nombre viejo, se acepta una versión más) |
 | `memory_update` | `m update ID [--title T] [--category C] TEXT` | Corrige un recuerdo: lo reemplaza y el viejo queda en el registro |
 | `memory_forget` | `m forget ID` | Lo manda a la cuarentena |
@@ -239,6 +239,12 @@ El proyecto sale de la carpeta donde arranca el cliente:
 - si no, la carpeta misma.
 
 Si el agente arranca en tu carpeta personal (o más arriba), no hay proyecto y todo va a lo personal.
+
+El canal sale de la variable `CLIO_MEMORY_CHANNEL` (Clio la pone en cada canal: `principal`, `contador`…). Sin ella no hay canal y todo sigue como antes. Con ella:
+- cada memoria que guarda la sesión dice qué canal la escribió;
+- una búsqueda lee todos los canales, con los del propio primero. `memory_search` con `channel` (o `m search --channel C`) lee solo ese canal;
+- el último resumen de sesión que da `memory_context` es el del canal. Los bloques de la persona y lo fijado llegan a todos los canales;
+- corregir, olvidar o unir una memoria de otro canal se rechaza, salvo desde `principal`. Una corrección conserva el canal de la memoria original.
 
 ## Para ti: la línea de comandos
 

@@ -208,6 +208,7 @@ fn opts(min_vector_score: f32, min_text_coverage: f64) -> RecallOpts {
         model_floor: false,
         min_text_coverage,
         token_budget: None,
+        prefer_channel: None,
     }
 }
 

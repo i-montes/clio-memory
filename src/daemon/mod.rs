@@ -214,6 +214,7 @@ impl Daemon {
             let project;
             (project, note) = project_in(&self.data, cwd, &self.home, env);
             let mut session = Session::new(self.data.clone(), project, actor_of(client))
+                .with_channel(req["channel_env"].as_str())
                 .with_model(self.model.clone())
                 .with_clock(self.clock.clone())
                 .with_backlog(self.backlog.clone());

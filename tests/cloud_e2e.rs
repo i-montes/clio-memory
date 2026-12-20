@@ -77,7 +77,15 @@ fn same_records(local: Vec<Value>, mut cloud: Vec<Value>) {
 
 fn local_memories(path: &Path) -> Vec<Value> {
     let conn = rusqlite::Connection::open(path).unwrap();
-    let mut stmt = conn.prepare("SELECT * FROM memories ORDER BY id").unwrap();
+    // Not the channel: D1's readable copy has no such column (it rides in each operation's record).
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, scope, kind, content, content_hash, topic_key, origin, actor, session,
+                    episode, source, state, valid_from, valid_to, known_since, replaced_by,
+                    supersedes, title, category
+             FROM memories ORDER BY id",
+        )
+        .unwrap();
     let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     stmt.query_map([], |r| {
         let mut row = serde_json::Map::new();

@@ -942,6 +942,7 @@ fn cloud_pending_lists_and_drops_the_writes_that_wait() {
             at: 1,
             project: None,
             actor: "mcp:prueba".into(),
+            channel: None,
             hashes: Vec::new(),
         },
     )

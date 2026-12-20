@@ -17,6 +17,20 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### Sin publicar
+
+- **El canal de cada memoria (esquema 3).** Clio tendrá canales («principal», «contador»…) sobre una sola memoria. Cada memoria guarda qué canal la escribió, en la columna `memories.channel`. Las anteriores quedan sin canal.
+  - El canal de una sesión sale de `CLIO_MEMORY_CHANNEL`, como el proyecto sale de `CLIO_PROJECT`: en `mcp`, en `m` y a través del demonio. Sin la variable todo sigue igual.
+  - Una búsqueda lee todos los canales, con lo del propio primero. `memory_search` acepta `channel` (y `m search`, `--channel C`) para leer uno solo. Cada línea dice `· canal X`.
+  - En `memory_context`, el último resumen es el del canal propio, y no salen los resúmenes de los demás. Los bloques de la persona y lo fijado llegan siempre.
+  - Un canal que no es `principal` no corrige, ni olvida, ni une una memoria de otro canal. Una corrección conserva el canal de la original. Una sesión sin canal sigue como hoy.
+  - En la biblioteca: `Proposal::channel`, `MemoryRow::channel`, `SearchOpts::channel` (filtra) y `RecallOpts::prefer_channel` (ordena). `SearchOpts` y `RecallOpts` dejan de ser `Copy`. `Memory::with_channel`, `Session::with_channel` y `search_all(query, limit, channel)`.
+- **El archivo pasa al esquema 3** con el primer proceso que lo abre para escribir, en una transacción. **Un motor anterior ya no lo abre** (`SchemaTooNew`): Clio tiene que salir con esta versión.
+- **El export pasa al formato 1.3.0** (esquema 3). Un clio-memory anterior no lo importa. Los exports anteriores se siguen importando.
+- **La nube.** El Worker pasa a la versión 4: `clio-memory update` (o `setup cloud`) lo despliega en el equipo que escribe.
+  - La colmena gana la columna al abrirse y recibe el canal de cada llamada. Las escrituras pendientes lo guardan.
+  - El canal viaja dentro de cada operación. La copia legible de D1 no tiene esa columna.
+
 ### v0.22.0
 
 - **Sectores.** Grupos de memorias con nombre y color (`#rrggbb`), de cualquier proyecto; una memoria puede estar en varios. Los escribe solo la persona, desde la biblioteca:

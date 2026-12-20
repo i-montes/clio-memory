@@ -36,6 +36,7 @@ fn row(id: i64, scope: ScopeId, actor: ActorId, content: &str, from: i64) -> Mem
         supersedes: None,
         title: None,
         category: None,
+        channel: None,
     }
 }
 
@@ -416,13 +417,13 @@ fn nearest_respects_scope_state_and_time() {
     assert_eq!(near(&s, a, "m", &e0, &default), [1, 4]);
     let as_of = SearchOpts {
         as_of: Some(150),
-        ..default
+        ..default.clone()
     };
     assert_eq!(near(&s, a, "m", &e0, &as_of), [1, 3, 4]);
     let known = SearchOpts {
         as_of: Some(150),
         known_at: Some(100),
-        ..default
+        ..default.clone()
     };
     assert_eq!(near(&s, a, "m", &e0, &known), [1, 3]);
     assert_eq!(near(&s, b, "m", &e0, &default), [5]);
@@ -1097,16 +1098,16 @@ fn the_copy_in_memory_ranks_exactly_like_the_scan() {
     let variants = [
         SearchOpts {
             include_quarantine: true,
-            ..default
+            ..default.clone()
         },
         SearchOpts {
             as_of: Some(100),
-            ..default
+            ..default.clone()
         },
         SearchOpts {
             as_of: Some(100),
             known_at: Some(60),
-            ..default
+            ..default.clone()
         },
         default,
     ];

@@ -70,7 +70,7 @@ fn a_save_is_active_and_a_session_reads_every_project() {
     let beta = Memory::open_read(t.path(), &EmbedModel::none(), Some("beta"), "agente")
         .unwrap()
         .unwrap();
-    let (found, _) = beta.search_all("Postgres", 5).unwrap();
+    let (found, _) = beta.search_all("Postgres", 5, None).unwrap();
     assert_eq!(found[0].id, o.memory);
     assert_eq!(beta.place_label(&found[0]), "proyecto alfa");
 }
@@ -104,7 +104,12 @@ fn forget_then_revert_own_and_never_anothers_change() {
         .unwrap()
         .memory;
     let op = m.forget(id).unwrap();
-    assert!(m.search_all("servidor compose", 5).unwrap().0.is_empty());
+    assert!(
+        m.search_all("servidor compose", 5, None)
+            .unwrap()
+            .0
+            .is_empty()
+    );
     assert_eq!(m.forgotten().unwrap()[0].id, id);
     m.revert_own(op).unwrap();
     assert_eq!(m.get(id).unwrap().state, State::Active);

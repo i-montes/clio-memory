@@ -122,6 +122,7 @@ fn build(path: &Path, n: usize) -> Duration {
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         })
         .expect("the measurement cannot go on");
         if i % 5000 == 4999 {

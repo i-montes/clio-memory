@@ -401,6 +401,7 @@ fn memory_from(r: &Row<'_>) -> rusqlite::Result<MemoryRow> {
             Some(c) => Some(dec(&c).map_err(|e| conv_err(18, e))?),
             None => None,
         },
+        channel: r.get(19)?,
     })
 }
 
@@ -541,6 +542,7 @@ impl Reader {
                     ":as_of": opts.as_of,
                     ":known_at": opts.known_at,
                     ":kind": opts.kind.map(|k| enc(&k)),
+                    ":channel": opts.channel,
                 },
                 |r| r.get::<_, i64>(0),
             )?
@@ -711,6 +713,7 @@ impl SqliteStore {
             ":as_of": opts.as_of,
             ":known_at": opts.known_at,
             ":kind": opts.kind.map(|k| enc(&k)),
+            ":channel": opts.channel,
         })?;
         // Bounded min-heap: the worst kept candidate sits on top, so each row costs O(log k).
         let mut best: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
@@ -1554,7 +1557,7 @@ impl Store for SqliteStore {
              WHERE m.scope = ?1 AND m.state = 'Active' AND m.category IS NOT NULL ORDER BY m.id"
         ))?;
         let rows = stmt.query_map([scope.0], |r| {
-            Ok((memory_from(r)?, r.get::<_, Option<i64>>(19)?))
+            Ok((memory_from(r)?, r.get::<_, Option<i64>>(20)?))
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -2086,12 +2089,13 @@ impl Store for SqliteStore {
                 ":as_of": opts.as_of,
                 ":known_at": opts.known_at,
                 ":kind": opts.kind.map(|k| enc(&k)),
+                ":channel": opts.channel,
                 ":limit": limit,
             },
             |r| {
                 Ok(Hit {
                     memory: memory_from(r)?,
-                    score: r.get(19)?,
+                    score: r.get(20)?,
                 })
             },
         )?;

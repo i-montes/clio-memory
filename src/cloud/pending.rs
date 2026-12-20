@@ -38,6 +38,9 @@ pub struct Pending {
     pub at: i64,
     pub project: Option<String>,
     pub actor: String,
+    /// The channel it was written in; none in a write kept before channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// Each memory it changes, with its `content_hash` as the copy had it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hashes: Vec<(i64, String)>,
@@ -179,6 +182,7 @@ pub fn upload(data: &Path, remote: &Remote) -> Result<Option<String>, String> {
         let who = Caller {
             project: p.project.as_deref(),
             actor: &p.actor,
+            channel: p.channel.as_deref(),
         };
         match remote.call_pending(&who, &p) {
             Err(e) if e == OFFLINE => {
@@ -284,6 +288,7 @@ mod tests {
             at: 100,
             project: Some("pruebas".into()),
             actor: "mcp:prueba".into(),
+            channel: None,
             hashes: Vec::new(),
         }
     }

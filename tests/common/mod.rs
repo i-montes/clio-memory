@@ -233,6 +233,7 @@ pub fn prop(scope: ScopeId, actor: ActorId, content: &str) -> Proposal {
         valid_to: None,
         title: None,
         category: None,
+        channel: None,
     }
 }
 

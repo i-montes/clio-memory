@@ -343,6 +343,7 @@ fn a_file_of_schema_1_is_upgraded_by_its_first_writer_and_never_by_a_reader() {
         c.execute_batch(
             "DROP INDEX memories_episode; DROP TABLE pins; DROP TABLE reviews; DROP TABLE relations;
              ALTER TABLE memories DROP COLUMN title; ALTER TABLE memories DROP COLUMN category;
+             DROP INDEX memories_channel; ALTER TABLE memories DROP COLUMN channel;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -360,7 +361,7 @@ fn a_file_of_schema_1_is_upgraded_by_its_first_writer_and_never_by_a_reader() {
     };
     assert_eq!(user_version(&path), 1, "the reader changed nothing");
     let e = Engine::open(&path, OpenMode::ReadWrite, clock.clone()).unwrap();
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), 3);
     let row = e.get(kept).unwrap();
     assert_eq!(
         (row.content.as_str(), row.title.clone()),
@@ -376,6 +377,46 @@ fn a_file_of_schema_1_is_upgraded_by_its_first_writer_and_never_by_a_reader() {
             .checks
             .iter()
             .all(|c| c.name != "schema_version" || c.ok)
+    );
+}
+
+// Schema 3 adds the channel: a file of schema 2 is upgraded by its first writer, never by a reader,
+// and its memories come without one.
+#[test]
+fn a_file_of_schema_2_gains_the_channel_with_its_first_writer() {
+    let f = fixture();
+    let kept = f
+        .engine
+        .propose(prop(f.scope, f.person, "un dato de antes"))
+        .unwrap()
+        .memory;
+    let path = f.path.clone();
+    drop(f.engine);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "DROP INDEX memories_channel; ALTER TABLE memories DROP COLUMN channel;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let clock = std::sync::Arc::new(FixedClock::new(5000));
+    let e = Engine::open(&path, OpenMode::ReadOnly, clock.clone())
+        .err()
+        .expect("a reader refuses an older file");
+    assert!(matches!(e, Error::SchemaTooOld(2)), "{e:?}");
+    let e = Engine::open(&path, OpenMode::ReadWrite, clock).unwrap();
+    assert_eq!(e.get(kept).unwrap().channel, None);
+    let mut p = prop(f.scope, f.person, "un dato del contador");
+    p.channel = Some("contador".into());
+    let id = e.propose(p).unwrap().memory;
+    assert_eq!(e.get(id).unwrap().channel.as_deref(), Some("contador"));
+    assert!(
+        e.doctor()
+            .unwrap()
+            .checks
+            .iter()
+            .all(|c| c.ok || c.name != "schema_version")
     );
 }
 

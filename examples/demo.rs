@@ -27,6 +27,7 @@ fn main() -> Result<()> {
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         })
     };
     propose(ana, Origin::User, "Vive en Medellín", Some("residencia"))?;

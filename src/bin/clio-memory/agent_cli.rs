@@ -48,6 +48,9 @@ pub fn parse(
             if let Some(n) = rest.flag("--limit")? {
                 args.insert("limit".into(), number("--limit", &n)?.into());
             }
+            if let Some(c) = rest.flag("--channel")? {
+                args.insert("channel".into(), c.into());
+            }
             args.insert("query".into(), text(rest.positionals()?, stdin)?.into());
             "memory_search"
         }

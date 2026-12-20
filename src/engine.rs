@@ -1115,6 +1115,7 @@ impl Engine {
             valid_to: loose.valid_to,
             title: None,
             category: None,
+            channel: None,
         })
     }
 
@@ -1547,6 +1548,7 @@ impl Engine {
                 .map(|t| normalize(&t.split_whitespace().collect::<Vec<_>>().join(" ")))
                 .filter(|t| !t.is_empty()),
             category: p.category,
+            channel: p.channel,
         };
         let verdict = {
             let _s = span!("rules");
@@ -2231,6 +2233,11 @@ impl Engine {
                 .map(|t| normalize(&t.split_whitespace().collect::<Vec<_>>().join(" ")))
                 .filter(|t| !t.is_empty()),
             category: None,
+            // the channel they all share; none when they come from different ones
+            channel: first
+                .channel
+                .clone()
+                .filter(|c| rows.iter().all(|r| r.channel.as_ref() == Some(c))),
         };
         let mut changes = Vec::with_capacity(rows.len() + 1);
         for r in &rows {
@@ -2831,9 +2838,13 @@ impl Engine {
             abstained &= r.abstained;
             hits.extend(r.hits);
         }
+        let other = |h: &RecallHit| {
+            opts.prefer_channel.is_some() && h.memory.channel != opts.prefer_channel
+        };
         hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
+            other(a)
+                .cmp(&other(b))
+                .then(b.score.total_cmp(&a.score))
                 .then(a.memory.id.cmp(&b.memory.id))
         });
         hits.truncate(opts.search.limit);
@@ -2922,7 +2933,7 @@ impl Engine {
         let pool = opts.search.limit.saturating_mul(5).max(50);
         let pool_opts = SearchOpts {
             limit: pool,
-            ..opts.search
+            ..opts.search.clone()
         };
 
         let lang = self.store.scope_language(scope)?;
@@ -3191,7 +3202,7 @@ impl Engine {
         if let Some(q) = opts.query.as_deref() {
             let recall_opts = RecallOpts {
                 token_budget: None,
-                ..opts.recall
+                ..opts.recall.clone()
             };
             let found = self.recall(scope, q, &recall_opts)?;
             let rows: Vec<MemoryRow> = found

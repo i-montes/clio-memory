@@ -305,6 +305,8 @@ fn floats(v: &Value) -> Option<Vec<f32>> {
 struct Caller {
     project: Option<String>,
     actor: String,
+    /// The caller's channel, cleaned (`channel_name`): what it saves says so.
+    channel: Option<String>,
     /// The machine has the hive's model: its vectors count, and so do the notes that need one.
     model: bool,
     /// The machine that calls, as it names itself; every operation it makes keeps it.
@@ -325,6 +327,9 @@ impl Caller {
         Ok(Self {
             project: req["project"].as_str().map(str::to_owned),
             actor: actor.to_owned(),
+            channel: req["channel"]
+                .as_str()
+                .and_then(agent::memory::channel_name),
             model,
             device: req["device"]
                 .as_str()
@@ -358,7 +363,8 @@ impl Caller {
             self.project.clone(),
             self.actor.clone(),
             clock,
-        ))
+        )
+        .with_channel(self.channel.as_deref()))
     }
 }
 

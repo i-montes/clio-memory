@@ -232,6 +232,17 @@ pub struct MemoryRow {
     pub channel: Option<String>,
 }
 
+/// The main channel: what was written without a channel is its, and only it changes what
+/// another channel wrote.
+pub const MAIN_CHANNEL: &str = "principal";
+
+impl MemoryRow {
+    /// The channel it belongs to: its own, or the main one when it has none.
+    pub fn owner(&self) -> &str {
+        self.channel.as_deref().unwrap_or(MAIN_CHANNEL)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     pub memory: MemoryId,

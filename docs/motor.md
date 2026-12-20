@@ -40,10 +40,10 @@ PURGE also removes a memory's pin, review and relations. A file of schema 1 is u
 
 ## Channels (schema 3)
 
-A memory may carry the **channel** that wrote it (`Proposal::channel`, `MemoryRow::channel`, column `memories.channel` with the index `memories_channel(scope, channel)`). It is optional: rows written before have none, and a snapshot without it reads as none. It is kept in the log, so it survives `rebuild_projection` and travels in exports (format 1.3). A replacement takes the channel of its proposal; the sleep's merge keeps the one its sources share, or none.
+A memory may carry the **channel** that wrote it (`Proposal::channel`, `MemoryRow::channel`, column `memories.channel` with the index `memories_channel(scope, channel)`). It is optional: rows written before have none, and a snapshot without it reads as none. A memory without a channel belongs to the main one, `principal` (`MAIN_CHANNEL`, `MemoryRow::owner`). It is kept in the log, so it survives `rebuild_projection` and travels in exports (format 1.3). A replacement takes the channel of its proposal; the sleep's merge keeps the one its sources share, or none.
 
-- `SearchOpts::channel` narrows text and vector search to one channel (the shared `visibility` predicate); `None` reads every channel.
-- `RecallOpts::prefer_channel` puts that channel's hits first in `recall_many`, before the cut at `limit`.
+- `SearchOpts::channel` narrows text and vector search to one channel (the shared `visibility` predicate; `principal` also takes the memories without one); `None` reads every channel.
+- `RecallOpts::prefer_channel` puts that channel's hits first in `recall_many` (by `owner`), before the cut at `limit`.
 - Blocks and pins are not filtered: `block_current` and `pinned` do not look at the channel.
 
 A file of schema 2 is upgraded like one of schema 1: in one transaction, by the first process that opens it for writing. A hive (`SqlHostStore`, which has no `user_version`) gains the column and the index when it is opened without them.

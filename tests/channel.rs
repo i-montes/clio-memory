@@ -84,7 +84,11 @@ fn an_export_from_before_channels_still_imports() {
 fn a_search_narrows_to_one_channel_or_puts_its_own_first() {
     let f = fixture();
     let theirs = in_channel(&f, Some("principal"), "el servidor usa compose");
-    let none = in_channel(&f, None, "el servidor usa compose en producción");
+    let none = in_channel(
+        &f,
+        None,
+        "en producción, detrás del proxy y con los registros de cada día guardados aparte durante un año, el servidor usa compose",
+    );
     let own = in_channel(
         &f,
         Some("contador"),
@@ -93,14 +97,19 @@ fn a_search_narrows_to_one_channel_or_puts_its_own_first() {
     let ids = |r: Recall| r.hits.iter().map(|h| h.memory.id).collect::<Vec<_>>();
     let mut opts = RecallOpts::default();
     let all = ids(f.engine.recall(f.scope, "servidor compose", &opts).unwrap());
-    assert_eq!(all.len(), 3, "{all:?}");
-    assert_ne!(
-        all[0], own,
-        "the test needs its own memory not to be the best match"
+    assert_eq!(
+        all,
+        [theirs, own, none],
+        "the test needs its own memory between the other two"
     );
     opts.search.channel = Some("contador".into());
     let narrowed = ids(f.engine.recall(f.scope, "servidor compose", &opts).unwrap());
     assert_eq!(narrowed, [own]);
+    // what was written before the channels is the main channel's
+    opts.search.channel = Some("principal".into());
+    let mut main = ids(f.engine.recall(f.scope, "servidor compose", &opts).unwrap());
+    main.sort();
+    assert_eq!(main, [theirs, none]);
     let opts = RecallOpts {
         prefer_channel: Some("contador".into()),
         ..RecallOpts::default()
@@ -111,6 +120,15 @@ fn a_search_narrows_to_one_channel_or_puts_its_own_first() {
         .unwrap());
     assert_eq!(first[0], own, "{first:?}");
     assert!(first.contains(&theirs) && first.contains(&none));
+    let opts = RecallOpts {
+        prefer_channel: Some("principal".into()),
+        ..RecallOpts::default()
+    };
+    let main = ids(f
+        .engine
+        .recall_many(&[f.scope], "servidor compose", &opts)
+        .unwrap());
+    assert_eq!(main[2], own, "{main:?}");
 }
 
 #[test]
@@ -200,11 +218,18 @@ fn only_the_main_channel_corrects_or_forgets_another_channels_memory() {
     assert!(e.contains("canal contador"), "{e}");
     let e = viajes.forget(a).unwrap_err();
     assert!(e.contains("canal contador"), "{e}");
-    // what nobody's channel wrote, any channel may correct
-    viajes
+    // what was written before the channels is the main channel's
+    let e = viajes
         .update(old, &plain("el arriendo se paga el 2"), "s", false)
-        .unwrap();
+        .unwrap_err();
+    assert!(e.contains("canal principal"), "{e}");
+    assert!(viajes.forget(old).is_err());
     drop(viajes);
+    let old = as_channel(t.path(), Some("principal"))
+        .update(old, &plain("el arriendo se paga el 2"), "s", false)
+        .unwrap()
+        .memory;
+    as_channel(t.path(), None).forget(old).unwrap();
     as_channel(t.path(), Some("contador")).forget(a).unwrap();
     let b = saved("la factura de febrero está pagada");
     as_channel(t.path(), Some("principal")).forget(b).unwrap();
@@ -296,6 +321,24 @@ fn each_channel_gets_its_own_last_summary_and_every_channel_the_core() {
     let principal = ids("principal");
     assert_eq!(principal[..3], [core, theirs, pinned], "{principal:?}");
     assert!(!principal.contains(&own), "{principal:?}");
+    // a summary from before the channels is the main channel's
+    let legacy = as_channel(t.path(), None)
+        .save(
+            &Draft::plain(
+                "Objetivo: ordenar fotos · Hecho: álbum",
+                MemoryType::Episodic,
+            ),
+            "s",
+            Place::Personal,
+            false,
+        )
+        .unwrap()
+        .memory;
+    let principal = ids("principal");
+    assert_eq!(principal[..3], [core, legacy, pinned], "{principal:?}");
+    let contador = ids("contador");
+    assert_eq!(contador[..3], [core, own, pinned], "{contador:?}");
+    assert!(!contador.contains(&legacy), "{contador:?}");
 }
 
 #[test]

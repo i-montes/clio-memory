@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 
 #[cfg(not(target_family = "wasm"))]
 use crate::model::MemoryRow;
-use crate::model::{MemoryId, SearchOpts};
+use crate::model::{MAIN_CHANNEL, MemoryId, SearchOpts};
 
 pub(crate) const MEM_COLS: &str = "id, scope, kind, content, content_hash, topic_key, origin, actor, session, \
     episode, source, state, valid_from, valid_to, known_since, replaced_by, supersedes, title, category, \
@@ -35,7 +35,8 @@ pub(crate) fn prefixed(cols: &str, alias: &str) -> String {
         .join(", ")
 }
 
-/// SQL conditions (over alias `m`, named params `:as_of`, `:known_at`, `:kind`, `:channel`)
+/// SQL conditions (over alias `m`, named params `:as_of`, `:known_at`, `:kind`, `:channel`; a
+/// memory without a channel is the main channel's)
 /// deciding which memories a read may see. Text and vector search share it so they can never
 /// disagree. Without `as_of`/`known_at` only active memories match; with either, replaced ones
 /// count too (they were true once). Quarantine only with `include_quarantine`.
@@ -54,7 +55,8 @@ pub(crate) fn visibility(opts: &SearchOpts) -> String {
                   AND (SELECT r.known_since FROM memories r WHERE r.id = m.replaced_by) > :known_at))))
          AND (:known_at IS NULL OR m.known_since <= :known_at)
          AND (:kind IS NULL OR m.kind = :kind)
-         AND (:channel IS NULL OR m.channel = :channel)",
+         AND (:channel IS NULL OR m.channel = :channel
+              OR (m.channel IS NULL AND :channel = '{MAIN_CHANNEL}'))",
         states.join(", ")
     )
 }

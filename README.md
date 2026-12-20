@@ -240,11 +240,11 @@ El proyecto sale de la carpeta donde arranca el cliente:
 
 Si el agente arranca en tu carpeta personal (o más arriba), no hay proyecto y todo va a lo personal.
 
-El canal sale de la variable `CLIO_MEMORY_CHANNEL` (Clio la pone en cada canal: `principal`, `contador`…). Sin ella no hay canal y todo sigue como antes. Con ella:
+El canal sale de la variable `CLIO_MEMORY_CHANNEL` (Clio la pone en cada canal: `principal`, `contador`…). Sin ella no hay canal y todo sigue como antes. Lo guardado antes de los canales cuenta como de `principal`. Con ella:
 - cada memoria que guarda la sesión dice qué canal la escribió;
 - una búsqueda lee todos los canales, con los del propio primero. `memory_search` con `channel` (o `m search --channel C`) lee solo ese canal;
 - el último resumen de sesión que da `memory_context` es el del canal. Los bloques de la persona y lo fijado llegan a todos los canales;
-- corregir, olvidar o unir una memoria de otro canal se rechaza, salvo desde `principal`. Una corrección conserva el canal de la memoria original.
+- corregir, olvidar o unir una memoria de otro canal (o una sin canal) se rechaza, salvo desde `principal`. Una corrección conserva el canal de la memoria original.
 
 ## Para ti: la línea de comandos
 

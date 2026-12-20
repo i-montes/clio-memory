@@ -173,8 +173,7 @@ pub const AGENT_TEXT_CHARS: usize = 1200;
 pub const TITLE_CHARS: usize = 120;
 /// Where a client's channel comes from, as its project from `CLIO_PROJECT`.
 pub const CHANNEL_ENV: &str = "CLIO_MEMORY_CHANNEL";
-/// The main channel: the only one that corrects or forgets what another channel wrote.
-pub const MAIN_CHANNEL: &str = "principal";
+pub use crate::MAIN_CHANNEL;
 
 /// A channel's name in the form it is kept: NFC, lowercase, blanks to `-`, only letters, digits,
 /// `-` and `_`, at most 40 characters; none when nothing is left of it.
@@ -852,13 +851,14 @@ impl Memory {
         }
     }
 
-    /// Whether this session may correct, forget or merge `row`: not one another channel wrote,
-    /// unless the session is the main channel (or has none, as a client outside the channels).
+    /// Whether this session may correct, forget or merge `row`: not another channel's (one
+    /// without a channel is the main channel's), unless the session is the main channel or has none.
     pub fn may_change(&self, row: &MemoryRow) -> Res<()> {
-        match (&self.channel, &row.channel) {
-            (Some(own), Some(other)) if own != MAIN_CHANNEL && own != other => Err(format!(
-                "m{} es del canal {other}: corregirla u olvidarla se pide en el canal {MAIN_CHANNEL}",
-                row.id.0
+        match &self.channel {
+            Some(own) if own != MAIN_CHANNEL && own != row.owner() => Err(format!(
+                "m{} es del canal {}: corregirla u olvidarla se pide en el canal {MAIN_CHANNEL}",
+                row.id.0,
+                row.owner()
             )),
             _ => Ok(()),
         }
@@ -1091,7 +1091,9 @@ impl Memory {
         // A channel's last summary is its own, however much the others wrote since; another
         // channel's summary is not shown to it.
         let theirs = |r: &MemoryRow| {
-            self.channel.is_some() && r.kind == MemoryType::Episodic && r.channel != self.channel
+            self.channel
+                .as_deref()
+                .is_some_and(|c| r.kind == MemoryType::Episodic && r.owner() != c)
         };
         let lookback;
         let pool = match &self.channel {

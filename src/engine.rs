@@ -2839,7 +2839,9 @@ impl Engine {
             hits.extend(r.hits);
         }
         let other = |h: &RecallHit| {
-            opts.prefer_channel.is_some() && h.memory.channel != opts.prefer_channel
+            opts.prefer_channel
+                .as_deref()
+                .is_some_and(|c| h.memory.owner() != c)
         };
         hits.sort_by(|a, b| {
             other(a)

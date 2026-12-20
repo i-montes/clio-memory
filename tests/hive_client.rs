@@ -167,6 +167,50 @@ fn the_hives_refusal_and_silence_come_back_as_errors() {
     );
 }
 
+/// The channel goes with each call, and with a write that waited for the connection.
+#[test]
+fn the_channel_goes_to_the_hive_also_with_a_write_that_waited() {
+    let (s, seen, dir) = session(None, |_, _| {
+        Ok((200, json!({"answer": "saved m7", "embed": [], "seq": 3})))
+    });
+    let mut s = s.with_channel(Some("Contador"));
+    s.call(
+        "memory_save",
+        &json!({"text": "uno dos", "kind": "semantic"}),
+    )
+    .unwrap();
+    assert_eq!(seen.lock().unwrap()[0].1["channel"], "contador");
+    let args = json!({"text": "tres", "kind": "semantic"});
+    let p = clio_memory::cloud::pending::Pending {
+        id: String::new(),
+        nonce: String::new(),
+        tool: "memory_save".into(),
+        args: args.as_object().cloned().unwrap(),
+        at: 1,
+        project: None,
+        actor: "mcp:claude".into(),
+        channel: Some("contador".into()),
+        hashes: Vec::new(),
+    };
+    clio_memory::cloud::pending::add(dir.path(), p).unwrap();
+    let sent: Seen = Arc::default();
+    let log = sent.clone();
+    let remote = Remote::with_call(
+        cfg(),
+        Box::new(move |_, _, path, body| {
+            let body: Value = serde_json::from_str(body.unwrap_or("null")).unwrap();
+            log.lock().unwrap().push((path.to_owned(), body));
+            Ok((
+                200,
+                json!({"answer": "saved m8", "embed": [], "seq": 4}).to_string(),
+            ))
+        }),
+    );
+    clio_memory::cloud::pending::upload(dir.path(), &remote).unwrap();
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent[0].1["channel"], "contador", "{sent:?}");
+}
+
 #[test]
 fn the_project_is_answered_here() {
     let (mut s, seen, _dir) = session(None, |_, _| panic!("no call"));

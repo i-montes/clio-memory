@@ -855,3 +855,38 @@ fn restore_time() {
         t.elapsed().as_secs_f64() * 1000.0
     );
 }
+
+/// A hive made before channels gains the column when an engine opens it, and a search narrowed to
+/// one channel answers as over the file.
+#[test]
+fn a_hive_from_before_channels_gains_them() {
+    let host = Arc::new(MemHost::new());
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+    let first = Engine::over_sql(Box::new(Shared(host.clone())), clock.clone()).unwrap();
+    let scope = first.create_scope("main", "es").unwrap();
+    let person = first
+        .register_actor("ana", ActorKind::Person, Quota::default())
+        .unwrap();
+    let before = first
+        .propose(prop(scope, person, "el servidor usa compose"))
+        .unwrap()
+        .memory;
+    drop(first);
+    host.batch("DROP INDEX memories_channel; ALTER TABLE memories DROP COLUMN channel;")
+        .unwrap();
+    let e = Engine::over_sql(Box::new(Shared(host.clone())), clock).unwrap();
+    assert_eq!(e.get(before).unwrap().channel, None);
+    let mut p = prop(scope, person, "el servidor de facturas usa compose");
+    p.channel = Some("contador".into());
+    let own = e.propose(p).unwrap().memory;
+    let mut opts = RecallOpts::default();
+    opts.search.channel = Some("contador".into());
+    let found: Vec<MemoryId> = e
+        .recall(scope, "servidor compose", &opts)
+        .unwrap()
+        .hits
+        .iter()
+        .map(|h| h.memory.id)
+        .collect();
+    assert_eq!(found, [own]);
+}

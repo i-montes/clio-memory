@@ -61,6 +61,7 @@ impl Dirs {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLIO_MEMORY_AGENT")
             .env_remove("CLIO_PROJECT")
+            .env_remove("CLIO_MEMORY_CHANNEL")
             .env_remove("CLIO_MEMORY_NO_DAEMON")
             .current_dir(dir);
         if !self.daemon {
@@ -197,6 +198,29 @@ fn the_project_is_the_folder_it_runs_in() {
     for (dir, name) in [(&a, "alfa"), (&b, "beta")] {
         let out = t.run(dir, &["project"], &[], "");
         assert_eq!((out.code, out.stdout.trim()), (0, name), "{out:?}");
+    }
+}
+
+#[test]
+fn the_channel_comes_from_clio_memory_channel_with_the_daemon_and_without() {
+    for t in [Dirs::new(), Dirs::with_daemon()] {
+        let env = [("CLIO_MEMORY_CHANNEL", "contador")];
+        let out = t.run(&t.home, &["save", "la factura usa compose"], &env, "");
+        assert!(out.stdout.starts_with("saved"), "{out:?}");
+        let got = t.run(
+            &t.home,
+            &["search", "--channel", "contador", "factura compose"],
+            &env,
+            "",
+        );
+        assert!(got.stdout.contains("· canal contador"), "{got:?}");
+        let other = t.run(
+            &t.home,
+            &["search", "--channel", "viajes", "factura"],
+            &env,
+            "",
+        );
+        assert!(other.stdout.contains("nothing relevant"), "{other:?}");
     }
 }
 

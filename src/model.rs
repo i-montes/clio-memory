@@ -227,6 +227,20 @@ pub struct MemoryRow {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<Category>,
+    /// The channel that wrote it (schema 3); none before channels, or from a caller without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
+/// The main channel: what was written without a channel is its, and only it changes what
+/// another channel wrote.
+pub const MAIN_CHANNEL: &str = "principal";
+
+impl MemoryRow {
+    /// The channel it belongs to: its own, or the main one when it has none.
+    pub fn owner(&self) -> &str {
+        self.channel.as_deref().unwrap_or(MAIN_CHANNEL)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,6 +297,8 @@ pub struct Proposal {
     /// Short and searchable; checked like the content (size, secrets).
     pub title: Option<String>,
     pub category: Option<Category>,
+    /// The channel that writes it, kept with the memory.
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,7 +325,7 @@ impl Default for Quota {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchOpts {
     pub include_quarantine: bool,
     /// What was true at this time (validity axis).
@@ -317,6 +333,8 @@ pub struct SearchOpts {
     /// What the system knew at this time (knowledge axis).
     pub known_at: Option<i64>,
     pub kind: Option<MemoryType>,
+    /// Only what this channel wrote; `None` reads every channel.
+    pub channel: Option<String>,
     pub limit: usize,
 }
 
@@ -327,6 +345,7 @@ impl Default for SearchOpts {
             as_of: None,
             known_at: None,
             kind: None,
+            channel: None,
             limit: 10,
         }
     }
@@ -351,9 +370,11 @@ pub enum OpenMode {
 }
 
 /// Options for `recall`. `search.limit` is the number of results returned.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecallOpts {
     pub search: SearchOpts,
+    /// `recall_many` puts what this channel wrote first (the caller's own); the rest follows.
+    pub prefer_channel: Option<String>,
     /// Minimum cosine for a vector match to count as relevant, for a model without its own
     /// (see `model_floor`).
     pub min_vector_score: f32,
@@ -375,6 +396,7 @@ impl Default for RecallOpts {
     fn default() -> Self {
         Self {
             search: SearchOpts::default(),
+            prefer_channel: None,
             min_vector_score: 0.30,
             model_floor: true,
             min_text_coverage: 0.5,

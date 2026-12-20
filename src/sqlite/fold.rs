@@ -20,8 +20,8 @@ pub fn apply_change(conn: &Connection, after: &MemoryRow) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO memories(id, scope, kind, content, content_hash, topic_key, origin,
             actor, session, episode, source, state, valid_from, valid_to, known_since, replaced_by,
-            supersedes, title, category)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            supersedes, title, category, channel)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         params![
             after.id.0,
             after.scope.0,
@@ -42,6 +42,7 @@ pub fn apply_change(conn: &Connection, after: &MemoryRow) -> Result<()> {
             after.supersedes.map(|m| m.0),
             after.title,
             after.category.map(|c| enc(&c)),
+            after.channel,
         ],
     )?;
     // The title is searched with the content.

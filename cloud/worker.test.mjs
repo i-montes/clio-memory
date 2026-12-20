@@ -76,7 +76,7 @@ test('a device key opens the cloud, by its hash; another key does not', async ()
   c.DB.exec(`INSERT INTO device_keys(hash, device, at) VALUES ('${hash}', 'portatil', 1)`);
   const r = await c.call('GET', '/v1/state', undefined, key);
   assert.equal(r.status, 200);
-  assert.equal(r.body.worker_version, 3);
+  assert.equal(r.body.worker_version, 4);
   assert.equal((await c.call('GET', '/v1/state', undefined, 'otra-clave')).status, 401);
   assert.equal((await c.call('GET', '/v1/state', undefined, hash)).status, 401, 'the hash is not a key');
   // the key's name is taken once
@@ -95,7 +95,7 @@ test('an empty cloud says so', async () => {
   const { status, body } = await call('GET', '/v1/state');
   assert.equal(status, 200);
   assert.deepEqual(body, {
-    protocol: 1, worker_version: 3, writer: null, last_op: 0, last_op_hash: null,
+    protocol: 1, worker_version: 4, writer: null, last_op: 0, last_op_hash: null,
     last_decision: 0, tables: {},
   });
 });
@@ -199,7 +199,7 @@ test('export gives back what came in, by pages', async () => {
   assert.deepEqual(pages.at(-1).slice(-8).map((r) => r.type), ['block', 'block_memory', 'feedback', 'pin', 'review', 'relation', 'sector', 'sector_memory']);
   assert.deepEqual(
     { ...header, exported_at: 0 },
-    { type: 'header', format: 'clio-memory-export', format_version: '1.2.0', schema_version: 2, exported_at: 0 },
+    { type: 'header', format: 'clio-memory-export', format_version: '1.3.0', schema_version: 3, exported_at: 0 },
   );
   assert.ok(Number.isInteger(header.exported_at) && header.exported_at > 1.7e9 && header.exported_at < 1e11);
   assert.deepEqual(got, sent);

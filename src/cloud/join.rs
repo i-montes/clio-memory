@@ -70,6 +70,7 @@ pub fn bring(
                 &Caller {
                     project: None,
                     actor: STAND_IN,
+                    channel: None,
                 },
                 e,
             )
@@ -127,7 +128,12 @@ fn save_each(remote: &Remote, engine: &Engine) -> Result<Brought, String> {
             if let Some(Value::String(c)) = m.category.map(|c| json!(c)) {
                 args.insert("category".into(), json!(c.to_lowercase()));
             }
-            match remote.call(&Caller { project, actor }, None, "memory_save", &args, None) {
+            let who = Caller {
+                project,
+                actor,
+                channel: m.channel.as_deref(),
+            };
+            match remote.call(&who, None, "memory_save", &args, None) {
                 Ok(_) => saved += 1,
                 Err(why) if why == super::remote::OFFLINE || why.starts_with("la colmena") => {
                     return Err(why);

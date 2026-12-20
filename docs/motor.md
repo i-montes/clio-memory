@@ -38,9 +38,19 @@ A memory may carry a **title** (short, searched with the content, checked for si
 
 PURGE also removes a memory's pin, review and relations. A file of schema 1 is upgraded in one transaction by the first process that opens it for writing; a read-only open of it fails with `SchemaTooOld` and never changes it. Exports of schema 1 (format 1.0) still restore.
 
+## Channels (schema 3)
+
+A memory may carry the **channel** that wrote it (`Proposal::channel`, `MemoryRow::channel`, column `memories.channel` with the index `memories_channel(scope, channel)`). It is optional: rows written before have none, and a snapshot without it reads as none. A memory without a channel belongs to the main one, `principal` (`MAIN_CHANNEL`, `MemoryRow::owner`). It is kept in the log, so it survives `rebuild_projection` and travels in exports (format 1.3). A replacement takes the channel of its proposal; the sleep's merge keeps the one its sources share, or none.
+
+- `SearchOpts::channel` narrows text and vector search to one channel (the shared `visibility` predicate; `principal` also takes the memories without one); `None` reads every channel.
+- `RecallOpts::prefer_channel` puts that channel's hits first in `recall_many` (by `owner`), before the cut at `limit`.
+- Blocks and pins are not filtered: `block_current` and `pinned` do not look at the channel.
+
+A file of schema 2 is upgraded like one of schema 1: in one transaction, by the first process that opens it for writing. A hive (`SqlHostStore`, which has no `user_version`) gains the column and the index when it is opened without them.
+
 ## Sectors
 
-A sector is a group of memories the person names and colors (`#rrggbb`), across projects; a memory can be in several. Only a person writes them: `create_sector`, `update_sector` (name and color), `delete_sector` (its memories stay), `change_sector(id, add, remove)`. `sectors()` lists them with their memories, each followed to its current version, so an update keeps it in; an archived, forgotten or purged one drops out, and a purge deletes its places. `sectors_of(memory)` says which sectors a memory is in. The name is trimmed, unique case aside, at most 60 characters, and refused when it looks like a key; at most 100 sectors and 10,000 memories in each. Like blocks and pins, they are configuration, not part of the log: no revert. Their tables (`sectors`, `sector_memories`) are created on every open for writing, with no schema version of their own, so the file stays at schema 2. They travel as `sector` and `sector_memory` lines (export format 1.2) and go up to a Worker of version 3 or later.
+A sector is a group of memories the person names and colors (`#rrggbb`), across projects; a memory can be in several. Only a person writes them: `create_sector`, `update_sector` (name and color), `delete_sector` (its memories stay), `change_sector(id, add, remove)`. `sectors()` lists them with their memories, each followed to its current version, so an update keeps it in; an archived, forgotten or purged one drops out, and a purge deletes its places. `sectors_of(memory)` says which sectors a memory is in. The name is trimmed, unique case aside, at most 60 characters, and refused when it looks like a key; at most 100 sectors and 10,000 memories in each. Like blocks and pins, they are configuration, not part of the log: no revert. Their tables (`sectors`, `sector_memories`) are created on every open for writing, with no schema version of their own (they did not move the file off schema 2). They travel as `sector` and `sector_memory` lines (export format 1.2) and go up to a Worker of version 3 or later.
 
 ## Remembering and purging
 

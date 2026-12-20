@@ -20,7 +20,7 @@ use crate::model::{
 use crate::restore::{RestoreTx, restore_record};
 use crate::sql::{
     Candidate, DDL, HIVE_TABLES, MEM_COLS, OP_COLS, SECTOR_TABLES, SYSTEM_ACTOR, V2_TABLES,
-    VERSION, dec, enc, prefixed, visibility,
+    V2_TO_V3, VERSION, dec, enc, prefixed, visibility,
 };
 use crate::stem::{fts_query, stem_text};
 use crate::store::{NewDecision, NewJob, Store};
@@ -168,6 +168,7 @@ fn memory_from(r: &[SqlValue]) -> Result<MemoryRow> {
         supersedes: c.opt_i64(16)?.map(MemoryId),
         title: c.opt_text(17)?,
         category: c.opt_text(18)?.map(|s| dec(&s)).transpose()?,
+        channel: c.opt_text(19)?,
     })
 }
 
@@ -289,25 +290,31 @@ struct VecCopy {
 }
 
 impl SqlHostStore {
-    /// Creates the schema when the database has none.
-    // shortcut: no schema version (a Durable Object has no PRAGMA user_version); the first change to a
-    // hive that already has data needs one.
+    /// Creates the schema when the database has none, and adds what a later schema brings to one
+    /// made before it. A Durable Object has no `PRAGMA user_version`: what is there says the
+    /// schema (the channel's index is made with its column, schema 3).
     pub fn new(host: Box<dyn SqlHost>, cache: SqlCache) -> Result<Self> {
         let store = Self {
             host,
             cache,
             device: None,
         };
-        let found = store.scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
+        let found = store.rows(
+            "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'),
+                    (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'memories_channel')",
             &[],
         )?;
-        if found == 0 {
+        let has = |i: usize| found.first().map_or(Ok(0), |r| Cols(r).i64(i));
+        let (tables, channel) = (has(0)?, has(1)?);
+        if tables == 0 {
             store.tx(|| {
                 store.host.batch(DDL)?;
                 store.host.batch(V2_TABLES)?;
                 store.host.batch(HIVE_TABLES)
             })?;
+        }
+        if channel == 0 {
+            store.tx(|| store.host.batch(V2_TO_V3))?;
         }
         store.host.batch(SECTOR_TABLES)?;
         Ok(store)
@@ -519,8 +526,8 @@ impl SqlHostStore {
         self.host.execute(
             "INSERT OR REPLACE INTO memories(id, scope, kind, content, content_hash, topic_key, origin,
                 actor, session, episode, source, state, valid_from, valid_to, known_since, replaced_by,
-                supersedes, title, category)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                supersedes, title, category, channel)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             p![
                 after.id.0,
                 after.scope.0,
@@ -541,6 +548,7 @@ impl SqlHostStore {
                 after.supersedes.map(|m| m.0),
                 after.title.clone(),
                 after.category.map(|c| enc(&c)),
+                after.channel.clone(),
             ],
         )?;
         let searched = match &after.title {
@@ -647,11 +655,12 @@ fn id_list(ids: &[MemoryId]) -> String {
 }
 
 /// Opts bound in the order their names first appear in `visibility`.
-fn visibility_params(opts: &SearchOpts) -> [SqlValue; 3] {
+fn visibility_params(opts: &SearchOpts) -> [SqlValue; 4] {
     [
         opts.as_of.into(),
         opts.known_at.into(),
         opts.kind.map(|k| enc(&k)).into(),
+        opts.channel.clone().into(),
     ]
 }
 
@@ -1085,7 +1094,7 @@ impl Store for SqlHostStore {
             p![scope.0],
         )?
         .iter()
-        .map(|r| Ok((memory_from(r)?, Cols(r).opt_i64(19)?)))
+        .map(|r| Ok((memory_from(r)?, Cols(r).opt_i64(20)?)))
         .collect()
     }
 
@@ -1518,7 +1527,7 @@ impl Store for SqlHostStore {
         .map(|r| {
             Ok(Hit {
                 memory: memory_from(r)?,
-                score: Cols(r).f64(19)?,
+                score: Cols(r).f64(20)?,
             })
         })
         .collect()
@@ -1580,7 +1589,7 @@ impl Store for SqlHostStore {
             .map(|r| {
                 Ok(Hit {
                     memory: memory_from(r)?,
-                    score: Cols(r).f64(19)?,
+                    score: Cols(r).f64(20)?,
                 })
             })
             .collect()

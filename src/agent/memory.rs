@@ -171,6 +171,22 @@ pub const PROJECT_PREFIX: &str = "proyecto:";
 pub const AGENT_TEXT_CHARS: usize = 1200;
 /// The longest title.
 pub const TITLE_CHARS: usize = 120;
+/// Where a client's channel comes from, as its project from `CLIO_PROJECT`.
+pub const CHANNEL_ENV: &str = "CLIO_MEMORY_CHANNEL";
+pub use crate::MAIN_CHANNEL;
+
+/// A channel's name in the form it is kept: NFC, lowercase, blanks to `-`, only letters, digits,
+/// `-` and `_`, at most 40 characters; none when nothing is left of it.
+pub fn channel_name(name: &str) -> Option<String> {
+    let kept: String = crate::normalize::normalize(name)
+        .to_lowercase()
+        .replace(' ', "-")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        .take(40)
+        .collect();
+    Some(kept).filter(|n| !n.is_empty())
+}
 
 /// Where a memory lives (spec `2026-11-04-memory-engram-design.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +260,8 @@ pub struct Memory {
     writable: bool,
     embeddings: bool,
     embed_error: Option<String>,
+    /// The channel of the session (`with_channel`), when it has one.
+    channel: Option<String>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -534,6 +552,7 @@ impl Memory {
             writable: true,
             embeddings,
             embed_error,
+            channel: None,
         }
         .with_others())
     }
@@ -597,9 +616,19 @@ impl Memory {
                 writable: false,
                 embeddings,
                 embed_error,
+                channel: None,
             }
             .with_others(),
         ))
+    }
+
+    /// In channel `channel` (cleaned by `channel_name`): what it saves says so, a search puts what
+    /// it wrote first, its context's last summary is its own, and unless it is `principal` it
+    /// does not change another channel's memories. `None`, or a name with nothing left: no channel.
+    #[must_use]
+    pub fn with_channel(mut self, channel: Option<&str>) -> Self {
+        self.channel = channel.and_then(channel_name);
+        self
     }
 
     pub fn engine(&self) -> &Engine {
@@ -680,13 +709,15 @@ impl Memory {
     ) -> Res<Outcome> {
         self.need_write()?;
         let row = self.get(old)?;
+        self.may_change(&row)?;
         let place = self
             .place_of(row.scope)
             .ok_or("esa memoria no es de este lugar")?;
         let mut p = self.agent_proposal(draft, session, place, tainted);
-        // In the old one's own scope (another project's, too) and of its kind.
+        // In the old one's own scope (another project's, too), of its kind and of its channel.
         p.scope = row.scope;
         p.kind = row.kind;
+        p.channel = row.channel;
         let o = self.engine.replace(old, p).map_err(|e| explain(&e))?;
         if o.kind == OpKind::Update {
             // Best effort: the correction is made; a relation that does not follow is a note lost.
@@ -764,7 +795,7 @@ impl Memory {
     /// record kept; the person's revert brings it back.
     pub fn forget(&self, id: MemoryId) -> Res<OpId> {
         self.need_write()?;
-        self.get(id)?; // only a memory of this link's places
+        self.may_change(&self.get(id)?)?; // only a memory of this link's places
         self.engine
             .forget(id, self.actors.own, "olvidado por el agente")
             .map_err(|e| explain(&e))
@@ -816,6 +847,20 @@ impl Memory {
                 .map(|t| clip(&clean_text(t), TITLE_CHARS))
                 .filter(|t| !t.is_empty()),
             category: draft.category,
+            channel: self.channel.clone(),
+        }
+    }
+
+    /// Whether this session may correct, forget or merge `row`: not another channel's (one
+    /// without a channel is the main channel's), unless the session is the main channel or has none.
+    pub fn may_change(&self, row: &MemoryRow) -> Res<()> {
+        match &self.channel {
+            Some(own) if own != MAIN_CHANNEL && own != row.owner() => Err(format!(
+                "m{} es del canal {}: corregirla u olvidarla se pide en el canal {MAIN_CHANNEL}",
+                row.id.0,
+                row.owner()
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -942,13 +987,21 @@ impl Memory {
             .collect()
     }
 
-    /// `search` over every place the session reads.
-    pub fn search_all(&self, query: &str, limit: usize) -> Res<(Vec<MemoryRow>, bool)> {
+    /// `search` over every place the session reads: only what `channel` wrote, or every channel
+    /// with the session's own first.
+    pub fn search_all(
+        &self,
+        query: &str,
+        limit: usize,
+        channel: Option<&str>,
+    ) -> Res<(Vec<MemoryRow>, bool)> {
         let opts = RecallOpts {
             search: SearchOpts {
                 limit,
+                channel: channel.and_then(channel_name),
                 ..SearchOpts::default()
             },
+            prefer_channel: self.channel.clone(),
             ..RecallOpts::default()
         };
         let r = self
@@ -1035,7 +1088,25 @@ impl Memory {
                 push(r, &mut out);
             }
         }
-        if let Some(summary) = recent.iter().find(|r| r.kind == MemoryType::Episodic) {
+        // A channel's last summary is its own, however much the others wrote since; another
+        // channel's summary is not shown to it.
+        let theirs = |r: &MemoryRow| {
+            self.channel
+                .as_deref()
+                .is_some_and(|c| r.kind == MemoryType::Episodic && r.owner() != c)
+        };
+        let lookback;
+        let pool = match &self.channel {
+            Some(_) => {
+                lookback = self.engine.recent(home, CONTEXT_LOOKBACK).map_err(fail)?;
+                &lookback
+            }
+            None => &recent,
+        };
+        if let Some(summary) = pool
+            .iter()
+            .find(|r| r.kind == MemoryType::Episodic && !theirs(r))
+        {
             push(summary.clone(), &mut out);
         }
         for scope in self.reading_scopes() {
@@ -1071,7 +1142,7 @@ impl Memory {
                 push(r, &mut out);
             }
         }
-        for r in recent.into_iter().take(8) {
+        for r in recent.into_iter().filter(|r| !theirs(r)).take(8) {
             push(r, &mut out);
         }
         if let Some(lessons) = self.scope_of(Place::Lessons) {

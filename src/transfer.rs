@@ -13,7 +13,7 @@ use crate::model::{
 };
 
 /// Semver of the file format. A reader accepts the same major version and not a newer minor.
-pub const EXPORT_FORMAT_VERSION: &str = "1.2.0";
+pub const EXPORT_FORMAT_VERSION: &str = "1.3.0";
 pub(crate) const EXPORT_FORMAT: &str = "clio-memory-export";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,8 +192,8 @@ pub(crate) struct LooseMemory {
 }
 
 /// Accepts the same major version and not a newer minor (the patch never matters), and the schema
-/// this build writes or an older one (schema 2 only added fields and records an older export does
-/// not have); never a newer one.
+/// this build writes or an older one (schemas 2 and 3 only added fields and records an older
+/// export does not have); never a newer one.
 pub(crate) fn check_header(
     format: &str,
     format_version: &str,

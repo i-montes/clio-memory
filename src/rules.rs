@@ -71,6 +71,7 @@ mod tests {
             supersedes: None,
             title: None,
             category: None,
+            channel: None,
         }
     }
 

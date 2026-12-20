@@ -155,6 +155,7 @@ fn apply(cli: &Cli) -> Result<ExitCode, String> {
                     valid_to: None,
                     title: None,
                     category: None,
+                    channel: None,
                 })
                 .map_err(fail)?;
             line(&format!(

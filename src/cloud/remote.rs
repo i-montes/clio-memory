@@ -32,6 +32,8 @@ pub struct Remote {
 pub struct Caller<'a> {
     pub project: Option<&'a str>,
     pub actor: &'a str,
+    /// The caller's channel: what it saves says so (schema 3).
+    pub channel: Option<&'a str>,
 }
 
 impl Remote {
@@ -247,6 +249,9 @@ impl Remote {
         });
         if let Some(e) = embedder {
             req["model"] = json!(e.model_id());
+        }
+        if let Some(c) = who.channel {
+            req["channel"] = json!(c);
         }
         req
     }

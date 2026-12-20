@@ -2,10 +2,12 @@
 // in D1. Runs on Cloudflare Workers: no node: imports here.
 
 const PROTOCOL = 1;
-const WORKER_VERSION = 3;
+// 4: the export says schema 3 (each snapshot may carry its channel), and the hive's engine knows
+// channels.
+const WORKER_VERSION = 4;
 const EXPORT_FORMAT = 'clio-memory-export';
-const EXPORT_FORMAT_VERSION = '1.2.0';
-const SCHEMA_VERSION = 2;
+const EXPORT_FORMAT_VERSION = '1.3.0';
+const SCHEMA_VERSION = 3;
 
 // D1's limits (developers.cloudflare.com/d1/platform/limits): 50 queries per Worker invocation on
 // the free plan and 1,000 on paid, each statement of a batch counted; 100 KB per SQL statement;

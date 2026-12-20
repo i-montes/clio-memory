@@ -8,10 +8,11 @@ use serde::de::DeserializeOwned;
 
 #[cfg(not(target_family = "wasm"))]
 use crate::model::MemoryRow;
-use crate::model::{MemoryId, SearchOpts};
+use crate::model::{MAIN_CHANNEL, MemoryId, SearchOpts};
 
 pub(crate) const MEM_COLS: &str = "id, scope, kind, content, content_hash, topic_key, origin, actor, session, \
-    episode, source, state, valid_from, valid_to, known_since, replaced_by, supersedes, title, category";
+    episode, source, state, valid_from, valid_to, known_since, replaced_by, supersedes, title, category, \
+    channel";
 pub(crate) const OP_COLS: &str =
     "id, scope, kind, memory, changes, actor, reason, at, reverts, trace_id";
 
@@ -34,10 +35,11 @@ pub(crate) fn prefixed(cols: &str, alias: &str) -> String {
         .join(", ")
 }
 
-/// SQL conditions (over alias `m`, named params `:as_of`, `:known_at`, `:kind`) deciding which
-/// memories a read may see. Text and vector search share it so they can never disagree.
-/// Without `as_of`/`known_at` only active memories match; with either, replaced ones count too
-/// (they were true once). Quarantine only with `include_quarantine`.
+/// SQL conditions (over alias `m`, named params `:as_of`, `:known_at`, `:kind`, `:channel`; a
+/// memory without a channel is the main channel's)
+/// deciding which memories a read may see. Text and vector search share it so they can never
+/// disagree. Without `as_of`/`known_at` only active memories match; with either, replaced ones
+/// count too (they were true once). Quarantine only with `include_quarantine`.
 pub(crate) fn visibility(opts: &SearchOpts) -> String {
     let mut states = vec!["'Active'"];
     if opts.as_of.is_some() || opts.known_at.is_some() {
@@ -52,7 +54,9 @@ pub(crate) fn visibility(opts: &SearchOpts) -> String {
               OR (:known_at IS NOT NULL AND m.replaced_by IS NOT NULL
                   AND (SELECT r.known_since FROM memories r WHERE r.id = m.replaced_by) > :known_at))))
          AND (:known_at IS NULL OR m.known_since <= :known_at)
-         AND (:kind IS NULL OR m.kind = :kind)",
+         AND (:kind IS NULL OR m.kind = :kind)
+         AND (:channel IS NULL OR m.channel = :channel
+              OR (m.channel IS NULL AND :channel = '{MAIN_CHANNEL}'))",
         states.join(", ")
     )
 }
@@ -118,7 +122,7 @@ pub(crate) fn scrub(row: &mut MemoryRow) {
     row.category = None;
 }
 
-pub(crate) const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 3;
 
 pub(crate) const DDL: &str = "
 CREATE TABLE scopes(
@@ -187,7 +191,7 @@ CREATE INDEX jobs_ready ON jobs(state, run_after, priority);
 CREATE INDEX memories_hash ON memories(scope, content_hash);
 CREATE INDEX memories_topic ON memories(scope, kind, topic_key);
 CREATE VIRTUAL TABLE memories_fts USING fts5(text, tokenize='unicode61 remove_diacritics 2');
-"; // the tables of schema 2 (V2_TABLES) are created after this, on a fresh file and on an upgrade
+"; // what schemas 2 and 3 add (V2_TABLES, V2_TO_V3) comes after this, on a fresh file and on an upgrade
 
 /// What schema 2 adds: the person's pins and reviews, and judged relations between memories.
 /// Choices and judgments, like feedback: not part of the log, untouched by rebuilds.
@@ -226,6 +230,13 @@ ALTER TABLE operations ADD COLUMN device TEXT;
 pub(crate) const V1_TO_V2: &str = "
 ALTER TABLE memories ADD COLUMN title TEXT;
 ALTER TABLE memories ADD COLUMN category TEXT;
+";
+
+/// Schema 3: the channel that wrote each memory (old rows have none; the log's snapshots read it
+/// as absent). Also on a fresh file, and on a hive that lacks it.
+pub(crate) const V2_TO_V3: &str = "
+ALTER TABLE memories ADD COLUMN channel TEXT;
+CREATE INDEX memories_channel ON memories(scope, channel);
 ";
 
 /// The operations that touched memory `?1`, oldest first.

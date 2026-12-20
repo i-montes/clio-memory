@@ -118,7 +118,8 @@ memory (what an agent runs; see the skill):
                               read it from stdin
   m context [--hook]          what to know when starting or resuming (--hook: for a session-start
                               hook, silent when there is no memory to read)
-  m search TEXT [--limit N]   memories about TEXT
+  m search TEXT [--limit N] [--channel C]
+                              memories about TEXT (only channel C's with --channel)
   m get ID                    one memory
   m timeline ID [--before N] [--after N]
                               the memories saved around one

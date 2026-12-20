@@ -46,7 +46,7 @@ fn a_new_model_gets_vectors_for_everything_and_the_old_ones_stay_apart() {
     let m = Memory::open_read(t.path(), &new, None, "agente")
         .unwrap()
         .unwrap();
-    let (rows, _) = m.search_all("servidor compose", 3).unwrap();
+    let (rows, _) = m.search_all("servidor compose", 3, None).unwrap();
     assert_eq!(rows[0].content, "el servidor usa compose");
 }
 

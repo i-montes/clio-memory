@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::agent::caller::Caller;
+use crate::agent::memory::CHANNEL_ENV;
 use crate::agent::{EmbedModel, project};
 use crate::daemon::{Launch, TOO_LONG, request};
 use crate::tools::{Session, TOOLS, schema};
@@ -178,7 +179,8 @@ pub enum Asked {
 }
 
 /// One tool call to the daemon of `data` (started with `launch` if none runs), as `client` in
-/// its `session`, from `cwd` (and `CLIO_PROJECT` when set). Neither name may be empty.
+/// its `session`, from `cwd` (and `CLIO_PROJECT` and `CLIO_MEMORY_CHANNEL` when set). Neither name
+/// may be empty.
 pub fn ask_daemon(
     data: &Path,
     launch: &Launch,
@@ -198,6 +200,9 @@ pub fn ask_daemon(
     });
     if let Ok(env) = std::env::var(project::PROJECT_ENV) {
         body["project_env"] = env.into();
+    }
+    if let Ok(env) = std::env::var(CHANNEL_ENV) {
+        body["channel_env"] = env.into();
     }
     match request(data, Some(launch), &body) {
         // An answer with `error` is the protocol failing, not the tool.
@@ -248,6 +253,7 @@ pub fn call_once(
         eprintln!("{WHO}: {n}");
     }
     let mut s = Session::new(data.to_path_buf(), project, actor_of(&caller.agent))
+        .with_channel(std::env::var(CHANNEL_ENV).ok().as_deref())
         .with_model(EmbedModel::of_home(home));
     let answer = s.call(tool, args);
     if let Err(why) = s.finish() {
@@ -286,6 +292,7 @@ impl State {
                 eprintln!("clio-memory mcp: {n}");
             }
             Session::new(data.clone(), project, actor_of(&client))
+                .with_channel(std::env::var(CHANNEL_ENV).ok().as_deref())
                 .with_model(EmbedModel::of_home(home))
         })
     }

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{GRANITE, ModelSpec, POTION, RUNTIME_DIR, TEMIS, runtime_for};
+use super::{GRANITE, ModelSpec, POTION, RUNTIME_DIR, TEMIS, TEMIS_BEFORE_DIR, runtime_for};
 
 /// The model the person picks. `None` is "no model": the memory searches by text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,8 +71,14 @@ pub fn up_to_date(home: &Path, choice: ModelChoice) -> bool {
 pub fn to_remove(home: &Path, choice: ModelChoice) -> Vec<(PathBuf, u64)> {
     let dirs: &[&str] = match choice {
         ModelChoice::Granite => &[],
-        ModelChoice::Potion => &[GRANITE.dir, RUNTIME_DIR, TEMIS.dir],
-        ModelChoice::None => &[GRANITE.dir, RUNTIME_DIR, TEMIS.dir, POTION.dir],
+        ModelChoice::Potion => &[GRANITE.dir, RUNTIME_DIR, TEMIS.dir, TEMIS_BEFORE_DIR],
+        ModelChoice::None => &[
+            GRANITE.dir,
+            RUNTIME_DIR,
+            TEMIS.dir,
+            TEMIS_BEFORE_DIR,
+            POTION.dir,
+        ],
     };
     dirs.iter()
         .map(|d| home.join(d))

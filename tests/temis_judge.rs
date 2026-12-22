@@ -49,7 +49,7 @@ fn home_with(m: &Path) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let models = home.path().join(".cache/clio-models");
     std::fs::create_dir_all(&models).unwrap();
-    std::os::unix::fs::symlink(m, models.join("temis-0.2.0")).unwrap();
+    std::os::unix::fs::symlink(m, models.join("temis-0.3.0")).unwrap();
     home
 }
 
@@ -116,7 +116,7 @@ fn a_corrupt_model_fails_each_question_and_three_turn_the_judge_off() {
     // is not Temis': it loads (the model is only read at the first question), and every question
     // is refused by its sha256.
     let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join(".cache/clio-models/temis-0.2.0");
+    let dir = home.path().join(".cache/clio-models/temis-0.3.0");
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["config.json", "tokenizer.json"] {
         std::fs::copy(m.join(f), dir.join(f)).unwrap();

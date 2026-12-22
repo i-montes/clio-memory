@@ -107,7 +107,7 @@ impl LocalTemis {
         })
     }
 
-    /// `temis-0.2.0`: `name` lowercased, a dash and `semver`, from `config.json`.
+    /// `temis-0.3.0`: `name` lowercased, a dash and `semver`, from `config.json`.
     pub fn model_id(&self) -> &str {
         &self.id
     }
@@ -224,7 +224,7 @@ pub(crate) struct Request {
 }
 
 /// `api.DecideRequest` (without the 20-question cap) plus the `api.decide` model check.
-/// `model_id` is the loaded model's id (`temis-0.2.0`); `temis-latest` and `temis` are aliases.
+/// `model_id` is the loaded model's id (`temis-0.3.0`); `temis-latest` and `temis` are aliases.
 pub(crate) fn request(body: &Value, model_id: &str) -> Result<Request, String> {
     let Some(body) = body.as_object() else {
         return Err("the request must be an object".into());

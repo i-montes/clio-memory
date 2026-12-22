@@ -1158,6 +1158,35 @@ mod tests {
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
     }
 
+    // A home with the Temis of before (every file there) gets this version's: `is_installed` looks
+    // at the files' presence, so each version has its own folder. The old one stays whole.
+    #[test]
+    fn an_older_judge_is_brought_up_to_date() {
+        let (t, env) = home();
+        granite_installed(&env);
+        runtime_installed(&env);
+        let old = env.home.join(clio_memory::setup::TEMIS_BEFORE_DIR);
+        std::fs::create_dir_all(&old).expect("folder");
+        for f in TEMIS.files {
+            std::fs::write(old.join(f.local), "0.2.0").expect("file");
+        }
+        let mut s = Script {
+            model: Some(ModelChoice::Granite),
+            ..Script::default()
+        };
+        ask(&mut s, &env, &failing_curl(t.path()));
+        let log = std::fs::read_to_string(t.path().join("curl.log")).expect("curl.log");
+        let url = TEMIS.url("decisor.int8.onnx").expect("url");
+        assert!(url.ends_with("/temis.int8.onnx"), "{url}");
+        assert!(log.contains(&url), "{log}");
+        for f in TEMIS.files {
+            assert_eq!(std::fs::read(old.join(f.local)).expect("old"), b"0.2.0");
+        }
+        // The cut download left nothing: the next `setup` tries again.
+        let new = std::fs::read_dir(env.home.join(TEMIS.dir)).expect("new folder");
+        assert_eq!(new.count(), 0);
+    }
+
     // No runtime on disk (its install failed, or none is published here): Temis could not run, so
     // it is not downloaded.
     #[test]

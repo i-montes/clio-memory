@@ -446,7 +446,7 @@ fn rerun_clean(name: &str) -> bool {
 
 /// The three files of Temis, fake: the model is 10 bytes.
 fn fake_model(home: &Path) {
-    let dir = home.join(".cache/clio-models/temis-0.2.0");
+    let dir = home.join(".cache/clio-models/temis-0.3.0");
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
         std::fs::write(dir.join(f), "0123456789").unwrap();

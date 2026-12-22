@@ -115,7 +115,7 @@ fn granite_is_pinned_by_revision_and_hash() {
 #[test]
 fn temis_is_pinned_by_revision_and_hash() {
     assert_eq!(TEMIS.repo, "imontes/temis");
-    assert_eq!(TEMIS.rev, "23fd289bc372ca24d676257194d1924013a2809a");
+    assert_eq!(TEMIS.rev, "fb795071066ff72c8199d68b6f9d55433129d83f");
     let names: Vec<_> = TEMIS.files.iter().map(|f| f.local).collect();
     assert_eq!(
         names,
@@ -123,7 +123,7 @@ fn temis_is_pinned_by_revision_and_hash() {
     );
     assert_eq!(
         TEMIS.url("config.json").unwrap(),
-        "https://huggingface.co/imontes/temis/resolve/23fd289bc372ca24d676257194d1924013a2809a/config.json"
+        "https://huggingface.co/imontes/temis/resolve/fb795071066ff72c8199d68b6f9d55433129d83f/config.json"
     );
-    assert_eq!(TEMIS.files.iter().map(|f| f.size).sum::<u64>(), 175535908);
+    assert_eq!(TEMIS.files.iter().map(|f| f.size).sum::<u64>(), 175535898);
 }

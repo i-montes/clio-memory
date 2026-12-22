@@ -180,18 +180,18 @@ pub const POTION: ModelSpec = ModelSpec {
 };
 
 /// The label people see for Temis, the judge model.
-pub const TEMIS_LABEL: &str = "Temis 0.2.0";
+pub const TEMIS_LABEL: &str = "Temis 0.3.0";
 
 /// Temis, the judge model that Clio runs on this ONNX Runtime; Granite's setup brings it.
 pub const TEMIS: ModelSpec = ModelSpec {
     repo: "imontes/temis",
-    rev: "23fd289bc372ca24d676257194d1924013a2809a",
-    dir: ".cache/clio-models/temis-0.2.0",
+    rev: "fb795071066ff72c8199d68b6f9d55433129d83f",
+    dir: ".cache/clio-models/temis-0.3.0",
     files: &[
         ModelFile {
-            remote: "decisor.int8.onnx",
+            remote: "temis.int8.onnx",
             local: "decisor.int8.onnx",
-            sha256: "8fc29cb129100f8fc6e7e43a4998bbdb84dc45e961ff728f8be65ad7ba32dfe1",
+            sha256: "6b8b7833880b344efd49f2e12835ee93335c9f787e700713fbb8aa8ca10c9e6c",
             size: 168701606,
         },
         ModelFile {
@@ -203,11 +203,15 @@ pub const TEMIS: ModelSpec = ModelSpec {
         ModelFile {
             remote: "config.json",
             local: "config.json",
-            sha256: "86f89f1587082dd34cb8bef92e4b1477a58cbb284fc6dabe389ad5083d7486cb",
-            size: 3206,
+            sha256: "101cbfa453f5984abf2128dcfa7af88e1788a26b58d35ef938197e27f085c907",
+            size: 3196,
         },
     ],
 };
+
+/// Where versions 0.17 to 0.23 left Temis 0.2.0. An update leaves it: a Clio on an older engine still
+/// judges with it.
+pub const TEMIS_BEFORE_DIR: &str = ".cache/clio-models/temis-0.2.0";
 
 /// One run of `setup claude-code`.
 pub struct ClaudeCode<'a> {

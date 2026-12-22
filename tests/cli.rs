@@ -2705,7 +2705,7 @@ fn doctor_says_whether_temis_is_set_without_calling_it() {
 fn doctor_says_the_local_judge() {
     let m = machine();
     let log = fake_temis_curl(&m.bin);
-    let dir = m.home.join(".cache/clio-models/temis-0.2.0");
+    let dir = m.home.join(".cache/clio-models/temis-0.3.0");
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["config.json", "tokenizer.json", "decisor.int8.onnx"] {
         std::fs::write(dir.join(f), "x").unwrap();
@@ -2724,7 +2724,7 @@ fn doctor_says_the_local_judge() {
     let o = m.temis(&["doctor"], "");
     // Present is enough: `doctor` never loads the model.
     assert!(
-        out(&o).contains("info temis: local (Temis 0.2.0)"),
+        out(&o).contains("info temis: local (Temis 0.3.0)"),
         "{}{}",
         out(&o),
         err(&o)

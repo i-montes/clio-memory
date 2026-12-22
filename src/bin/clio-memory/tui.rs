@@ -764,7 +764,7 @@ mod tests {
         assert_eq!(size(&GRANITE), "347 MB");
         // 271 + 18 616 131 + 512 361 560 bytes.
         assert_eq!(size(&POTION), "531 MB");
-        // 168 701 606 + 6 831 096 + 3 206 bytes.
+        // 168 701 606 + 6 831 096 + 3 196 bytes.
         assert_eq!(size(&TEMIS), "176 MB");
         assert_eq!(mb(271), "271 B");
         assert_eq!(mb(18_616), "18,6 KB");
@@ -777,7 +777,7 @@ mod tests {
         let hint = granite_hint();
         assert!(hint.starts_with("347 MB el modelo"), "{hint}");
         assert!(
-            hint.contains("ONNX Runtime y el juez Temis 0.2.0 (176 MB)"),
+            hint.contains("ONNX Runtime y el juez Temis 0.3.0 (176 MB)"),
             "{hint}"
         );
         assert!(!hint.contains("CUDA"), "{hint}");

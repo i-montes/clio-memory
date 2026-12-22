@@ -61,3 +61,18 @@ Dos preguntas, con el texto con que Temis fue entrenado:
 - **Con textos idénticos responde bajo** (0,40 a 0,84). No importa: una copia exacta nunca llega a Temis, la resuelve el motor al guardar y el sueño por vectores (≥ 0,97).
 - **Las contradicciones que ve no son de fiar.** Marcó `conflicts_with` con 0,96 en «El cumpleaños de Camilo, su socio, es el 2 de agosto» frente a «Su cumpleaños es el 14 de marzo», con 0,91 en dos hechos distintos sobre las citas, y con 0,84 en una paráfrasis. Tres falsas de 20 pares sin contradicción. Por eso el sueño no anota relaciones de Temis: su `conflicts_with` solo sirve para **no doblar** un par y dejarlo para revisar.
 - 28 pares son pocos y los escribió la misma mano que los recuerdos. El umbral es una primera medida; hay que repetirla cuando haya uso real.
+
+## Con el Temis local, 0.2.0 y 0.3.0 (2026-12-22)
+
+Las mismas 84 preguntas, hechas en esta máquina al Decider de Python de Temis con cada modelo publicado (el que corre `src/temis_local`, comprobado contra él en los goldens). Se dobla si algún sentido llega al umbral:
+
+| umbral | exactas 0.2.0 | exactas 0.3.0 | paráfrasis 0.2.0 | paráfrasis 0.3.0 | solo parecidas (las dos) |
+|---|---|---|---|---|---|
+| 0.5 | 5 de 8 | 8 de 8 | 9 de 12 | 12 de 12 | 0 de 8 |
+| 0.7 | 5 de 8 | 8 de 8 | 7 de 12 | 12 de 12 | 0 de 8 |
+| **0.8** | 5 de 8 | 8 de 8 | 7 de 12 | 12 de 12 | 0 de 8 |
+| 0.9 | 4 de 8 | 8 de 8 | 6 de 12 | 12 de 12 | 0 de 8 |
+| 0.95 | 2 de 8 | 7 de 8 | 1 de 12 | 8 de 12 | 0 de 8 |
+
+- La 0.3.0 separa mejor: la paráfrasis más baja queda en 0,90 y el par solo parecido más alto en 0,10 (con la 0.2.0, 0,10 y 0,41). El umbral sigue en 0,80.
+- Su `conflicts_with` sigue sin ser de fiar: 2 falsos de 20 (una paráfrasis, con 0,74, y un par parecido, con 0,79). El sueño no dobla esa paráfrasis: la deja para revisar.

@@ -17,6 +17,14 @@ La etiqueta, sin la `v`, debe ser igual a `version` en `Cargo.toml`. Si no lo es
 
 ## Notas de versiones
 
+### v0.24.0
+
+- **El juez local pasa a Temis 0.3.0** (`imontes/temis`, revisión `fb795071066ff72c8199d68b6f9d55433129d83f`, fijado por sha256; 176 MB, como la anterior). El demonio responde con `temis-0.3.0`.
+  - En los 28 pares de `bench/recall`, con el umbral de siempre (0,80), el sueño dobla 12 de 12 paráfrasis (la 0.2.0, 7 de 12) y 0 de 8 pares que solo se parecen ([bench/temis/results.md](../bench/temis/results.md)).
+- **Se actualiza sola:** `clio-memory update` (o `setup`, o `setup model`) la baja, y no toca lo demás. Va en su propia carpeta, `~/.cache/clio-models/temis-0.3.0`, porque `setup` mira si los archivos están, no su suma. Si la descarga falla, sale un «Ojo» y el próximo `setup` lo intenta otra vez; mientras tanto no hay juez local en esta versión.
+- **La carpeta `temis-0.2.0` se queda** (176 MB): un Clio con un motor anterior todavía juzga con ella. Cuando Clio también esté actualizado, se puede borrar a mano. También se borra con `uninstall --models`, o al elegir potion o ninguno en la pantalla de `setup`.
+- En la biblioteca: `setup::TEMIS` cambia de carpeta, revisión y sumas; el modelo se llama `temis.int8.onnx` en Hugging Face y sigue siendo `decisor.int8.onnx` en el disco. Nueva `setup::TEMIS_BEFORE_DIR`.
+
 ### v0.23.0
 
 - **El canal de cada memoria (esquema 3).** Clio tendrá canales («principal», «contador»…) sobre una sola memoria. Cada memoria guarda qué canal la escribió, en la columna `memories.channel`. Las anteriores quedan sin canal y cuentan como del canal `principal`.

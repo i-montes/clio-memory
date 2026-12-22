@@ -711,7 +711,7 @@ fn decide_answers_as_local_temis() {
     // A config or tokenizer that is not Temis' (corrupt, swapped): no judge, as without the files.
     let t = tempfile::tempdir().unwrap();
     let d = daemon(t.path());
-    let dir = t.path().join("home/.cache/clio-models/temis-0.2.0");
+    let dir = t.path().join("home/.cache/clio-models/temis-0.3.0");
     std::fs::create_dir_all(&dir).unwrap();
     let mut onnx = vec![0x08u8];
     onnx.resize(1 << 20, 0);
@@ -736,7 +736,7 @@ fn decide_answers_as_local_temis() {
     let d = daemon(t.path());
     let models = t.path().join("home/.cache/clio-models");
     std::fs::create_dir_all(&models).unwrap();
-    std::os::unix::fs::symlink(&m, models.join("temis-0.2.0")).unwrap();
+    std::os::unix::fs::symlink(&m, models.join("temis-0.3.0")).unwrap();
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/temis_goldens.json"

@@ -15,11 +15,11 @@ import os
 import sys
 from pathlib import Path
 
-REV = "23fd289bc372ca24d676257194d1924013a2809a"
+REV = "fb795071066ff72c8199d68b6f9d55433129d83f"
 PIN = {  # the pinned files of HF imontes/temis
-    "decisor.int8.onnx": "8fc29cb129100f8fc6e7e43a4998bbdb84dc45e961ff728f8be65ad7ba32dfe1",
+    "decisor.int8.onnx": "6b8b7833880b344efd49f2e12835ee93335c9f787e700713fbb8aa8ca10c9e6c",
     "tokenizer.json": "86c1dfbab59efebe083ddf7dfcec3c869f8315f3e6102c3bb7335f65fca7356f",
-    "config.json": "86f89f1587082dd34cb8bef92e4b1477a58cbb284fc6dabe389ad5083d7486cb",
+    "config.json": "101cbfa453f5984abf2128dcfa7af88e1788a26b58d35ef938197e27f085c907",
 }
 
 ap = argparse.ArgumentParser()
